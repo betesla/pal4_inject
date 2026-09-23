@@ -1,3 +1,3 @@
 # PAL4Plus（P4P）下一版本发布说明（草案）
 
-v0.2.5 的正式说明见 [release_notes_v0.2.5.md](release_notes_v0.2.5.md)。后续更新内容从这里继续整理。
+v0.2.6 的正式说明见 [release_notes_v0.2.6.md](release_notes_v0.2.6.md)。后续更新内容从这里继续整理。

@@ -122,6 +122,23 @@ struct GamepadKeyMirrorPlan {
     std::uint8_t release_updates = 0;
 };
 
+struct GamepadCombatSubstitutionState {
+    // Keep consumed face buttons suppressed until released, even if LT is
+    // released first or the click changes the active UI.
+    std::array<bool, 3> consumed{};
+};
+
+struct GamepadCombatSubstitutionPlan {
+    std::array<bool, kXbox360ButtonCount> buttons{};
+    int slot = -1;  // Left, middle, right; -1 means no new click.
+};
+
+GamepadCombatSubstitutionPlan BuildGamepadCombatSubstitutionPlan(
+    bool combat_visible,
+    const std::array<bool, kXbox360ButtonCount>& current,
+    const std::array<bool, kXbox360ButtonCount>& previous,
+    GamepadCombatSubstitutionState& state) noexcept;
+
 struct GamepadCombatWheelNavigationPlan {
     std::array<GamepadDpadDirection, 5> directions{};
     std::size_t count = 0;

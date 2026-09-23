@@ -88,6 +88,7 @@ struct GamepadRuntime {
     bool combat_action_wheel_visible = false;
     DWORD last_combat_ui_query_tick = 0;
     std::array<GamepadRepeatState, kXbox360ButtonCount> button_repeat{};
+    GamepadCombatSubstitutionState combat_substitution{};
     GamepadModernControlState modern_controls{};
     bool cursor_hide_requested = false;
     bool cursor_hidden_applied = false;
@@ -758,17 +759,18 @@ void UpdateMappedButtons(
         return;
     }
     std::array<bool, kXbox360ButtonCount> pressed_buttons{};
+    std::array<bool, kXbox360ButtonCount> previous_buttons{};
     for (std::size_t index = 0; index < kXbox360ButtonCount; ++index) {
         pressed_buttons[index] = IsButtonPressed(
             current,
             static_cast<Xbox360Button>(index));
+        previous_buttons[index] = IsButtonPressed(
+            previous,
+            static_cast<Xbox360Button>(index));
     }
-    const bool space_held = IsMappedGamepadActionPressed(
-        mapping,
-        GamepadAction::confirm,
-        pressed_buttons);
     GamepadInputContext input_context = DetermineContext(*runtime);
     constexpr std::array context_sensitive_buttons{
+        Xbox360Button::a,
         Xbox360Button::b,
         Xbox360Button::x,
         Xbox360Button::y,
@@ -808,6 +810,31 @@ void UpdateMappedButtons(
             GetRuntimeState().SetLastError(error);
         }
     }
+    const auto substitution = BuildGamepadCombatSubstitutionPlan(
+        combat_navigation_visible && input_context == GamepadInputContext::gameplay,
+        pressed_buttons,
+        previous_buttons,
+        runtime->combat_substitution);
+    pressed_buttons = substitution.buttons;
+    if (substitution.slot >= 0) {
+        constexpr std::array targets{
+            CombatActionButton::substitution_left,
+            CombatActionButton::substitution_middle,
+            CombatActionButton::substitution_right,
+        };
+        ReleaseDirectKeyboardHolds(runtime);
+        std::string error;
+        const bool dispatched = TryActivateCombatActionButton(
+            targets[static_cast<std::size_t>(substitution.slot)], &error);
+        if (!error.empty()) {
+            GetRuntimeState().SetLastError(error);
+        }
+        LogGamepadEvent(std::string("combat_substitution slot=") +
+            std::to_string(substitution.slot + 1) +
+            " dispatched=" + (dispatched ? "1" : "0"));
+    }
+    const bool space_held = IsMappedGamepadActionPressed(
+        mapping, GamepadAction::confirm, pressed_buttons);
     for (std::size_t index = 0; index < kXbox360ButtonCount; ++index) {
         const auto button = static_cast<Xbox360Button>(index);
         const auto action = ResolveGamepadActionForContext(
@@ -851,7 +878,7 @@ void UpdateMappedButtons(
             continue;
         }
         runtime->button_repeat[index] = {};
-        if (IsButtonJustPressed(current, previous, button)) {
+        if (pressed && !previous_buttons[index]) {
             ExecuteImmediateAction(runtime, action);
         }
     }
@@ -1236,6 +1263,7 @@ void UpdateConnectionState(
     runtime->combat_action_wheel_visible = false;
     runtime->last_combat_ui_query_tick = 0;
     runtime->button_repeat = {};
+    runtime->combat_substitution = {};
     ReleaseDirectKeyboardHolds(runtime);
     ReleaseGameplayHolds(runtime);
 }

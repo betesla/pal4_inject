@@ -780,6 +780,7 @@ void DrawControlsPage(LauncherUiState* const state) {
         }
         ImGui::EndTable();
     }
+    ImGui::TextWrapped("战斗换人：按住 LT，X / A / B 分别对应左 / 中 / 右侧换人按钮。");
     ImGui::SeparatorText("摇杆与十字键（只读）");
     constexpr std::array directional_controls{
         std::pair{"左摇杆", "3D：移动 / 战斗：行动轮，回中选攻击"},

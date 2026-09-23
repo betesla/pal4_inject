@@ -34,6 +34,9 @@ struct CombatNavigationUiState {
 enum class CombatActionButton : std::uint8_t {
     attack = 0,
     defend,
+    substitution_left,
+    substitution_middle,
+    substitution_right,
 };
 
 struct SystemMenuNavigationState {

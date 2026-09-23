@@ -78,6 +78,12 @@ constexpr auto kSaveWindowRules = std::to_array<Rule>({
     {"bottom_right", "SaveWindow/youxia", "", Mode::right_edge, true},
 });
 
+// Bg and Frame are siblings. Extend only the screen tint, keeping the board,
+// timer, question and close button together in the original centered frame.
+constexpr auto kPuzzleWindowRules = std::to_array<Rule>({
+    {"background", "puzzleWindow/Bg", "", Mode::stretch_between_edges, true},
+});
+
 constexpr auto kPicturePreviewRules = std::to_array<Rule>({
     {"top_left", "picturePreviewWindow/zuoshang", "", Mode::left_edge, true},
     {"top_center", "picturePreviewWindow/shang", "", Mode::stretch_between_edges, true},
@@ -276,6 +282,8 @@ constexpr auto kProfiles = std::to_array<WidescreenUiProfile>({
      kLoadWindowRules.data(), kLoadWindowRules.size()},
     {"ingame_save", "SaveWindow/Root", Policy::remove,
      kSaveWindowRules.data(), kSaveWindowRules.size()},
+    {"ingame_puzzle", "puzzleWindow/Root", Policy::remove,
+     kPuzzleWindowRules.data(), kPuzzleWindowRules.size()},
     {"title_cast", "CastWindow/Root", Policy::preserve, nullptr, 0},
     {"title_introduction", "IntroductionWindow/Root", Policy::preserve, nullptr, 0},
     {"title_help", "HelpWindow/Root", Policy::preserve, nullptr, 0},

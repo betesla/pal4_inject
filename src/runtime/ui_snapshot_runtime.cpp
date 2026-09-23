@@ -557,9 +557,16 @@ constexpr std::array<std::string_view, 2> kTradeMenuRoots{
 };
 
 constexpr std::string_view kSaveMenuRoot = "SaveWindow/Root";
-
-constexpr std::array<std::string_view, 11> kPrimaryMenuNavigationRoots{
+// Script choices remain attached to the gameplay desktop without the system toolbar.
+constexpr std::string_view kSelectDialogRoot = "SelectDialog/di";
+constexpr std::string_view kPuzzleMenuRoot = "puzzleWindow/Root";
+constexpr std::array<std::string_view, 3> kStandaloneMenuRoots{
     kSaveMenuRoot,
+    kSelectDialogRoot,
+    kPuzzleMenuRoot,
+};
+
+constexpr std::array<std::string_view, 10> kPrimaryMenuNavigationRoots{
     "MainWindow/Root",
     "loadWindow/Root",
     "HelpWindow/Root",
@@ -688,6 +695,7 @@ void PopulateSystemMenuUiState(
         (close_button && close_button->visible && close_button->enabled);
     state->menu_navigation_visible =
         HasVisibleNamedNode(tree.root, kPrimaryMenuNavigationRoots) ||
+        HasVisibleNamedNode(tree.root, kStandaloneMenuRoots) ||
         HasVisibleNamedNode(tree.root, kTradeMenuRoots);
 }
 
@@ -766,12 +774,15 @@ bool QueryStandaloneGamepadMenuState(
         }
         state->trade_visible = state->trade_visible || root_visible;
     }
-    bool save_visible = false;
-    if (!IsNamedWindowVisibleOnActiveGuiSheet(
-            bindings, kSaveMenuRoot.data(), &save_visible, error)) {
-        return false;
+    state->visible = state->trade_visible;
+    for (const auto name : kStandaloneMenuRoots) {
+        bool root_visible = false;
+        if (!IsNamedWindowVisibleOnActiveGuiSheet(
+                bindings, name.data(), &root_visible, error)) {
+            return false;
+        }
+        state->visible = state->visible || root_visible;
     }
-    state->visible = state->trade_visible || save_visible;
     if (error) {
         error->clear();
     }
@@ -1003,9 +1014,27 @@ bool TryActivateCombatActionButton(
         return false;
     }
 
-    const char* const button_name = button == CombatActionButton::attack
-        ? "CombatActionConsoleWindow/BtnAttack"
-        : "CombatActionConsoleWindow/BtnDefend";
+    const char* button_name = nullptr;
+    switch (button) {
+    case CombatActionButton::attack:
+        button_name = "CombatActionConsoleWindow/BtnAttack";
+        break;
+    case CombatActionButton::defend:
+        button_name = "CombatActionConsoleWindow/BtnDefend";
+        break;
+    case CombatActionButton::substitution_left:
+        button_name = "CombatRoleState/BtnSubstitution1";
+        break;
+    case CombatActionButton::substitution_middle:
+        button_name = "CombatRoleState/BtnSubstitution2";
+        break;
+    case CombatActionButton::substitution_right:
+        button_name = "CombatRoleState/BtnSubstitution3";
+        break;
+    default:
+        if (error) *error = "unknown combat action button";
+        return false;
+    }
     return TryDispatchVisiblePushButton(bindings, button_name, error);
 }
 

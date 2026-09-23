@@ -224,14 +224,14 @@ void TestLooseFileOverlayPaths() {
 void TestMainMenuBrandingPlan() {
     using namespace pal4::inject;
     assert(kOriginalMainMenuVersionText == "PAL4 v1.1");
-    assert(kInjectedMainMenuVersionText == "PAL V1.2.5");
+    assert(kInjectedMainMenuVersionText == "PAL V1.2.6");
     assert(kMainMenuVersionSlotSize == 12);
     assert(kOriginalMainMenuVersionSlot[0] == 'P');
     assert(kOriginalMainMenuVersionSlot[3] == '4');
     assert(kOriginalMainMenuVersionSlot[9] == 0);
     assert(kInjectedMainMenuVersionSlot[3] == ' ');
     assert(kInjectedMainMenuVersionSlot[4] == 'V');
-    assert(kInjectedMainMenuVersionSlot[9] == '5');
+    assert(kInjectedMainMenuVersionSlot[9] == '6');
     assert(kInjectedMainMenuVersionSlot[10] == 0);
     assert(kInjectedMainMenuVersionSlot[11] == 0);
     assert(ida::kMainMenuVersionText == 0x8B9494);
@@ -1584,6 +1584,80 @@ void TestGamepadTradeMenuNavigation() {
     assert(!axes.down && !axes.up && !axes.left && !axes.right);
     axes = BuildGamepadUiNavigationAxes({});
     assert(!axes.down && !axes.up && !axes.left && !axes.right);
+}
+
+void TestGamepadCombatSubstitution() {
+    using namespace pal4::inject;
+    using Buttons = std::array<bool, kXbox360ButtonCount>;
+    const auto index = [](Xbox360Button button) { return static_cast<std::size_t>(button); };
+    constexpr std::array faces{Xbox360Button::x, Xbox360Button::a, Xbox360Button::b};
+    const auto mapping = DefaultXbox360GamepadMapping();
+    const auto lt = index(Xbox360Button::left_trigger);
+    for (std::size_t slot = 0; slot < faces.size(); ++slot) {
+        GamepadCombatSubstitutionState state{};
+        Buttons previous{}, current{};
+        current[lt] = true;
+        auto plan = BuildGamepadCombatSubstitutionPlan(true, current, previous, state);
+        assert(plan.slot == -1);
+        previous = current;
+        current[index(faces[slot])] = true;
+        plan = BuildGamepadCombatSubstitutionPlan(true, current, previous, state);
+        assert(plan.slot == static_cast<int>(slot));
+        assert(!plan.buttons[index(faces[slot])] && !plan.buttons[lt]);
+        assert(!IsMappedGamepadActionPressed(mapping, GamepadAction::confirm, plan.buttons));
+
+        // A failed/unavailable target must still consume the chord. Holding it
+        // does not retry the click or leak the original face-button action.
+        previous = current;
+        plan = BuildGamepadCombatSubstitutionPlan(true, current, previous, state);
+        assert(plan.slot == -1 && !plan.buttons[index(faces[slot])]);
+        // Release LT first; the resulting UI may no longer be a combat screen.
+        current[lt] = false;
+        plan = BuildGamepadCombatSubstitutionPlan(false, current, previous, state);
+        assert(plan.slot == -1 && !plan.buttons[index(faces[slot])]);
+        assert(!IsMappedGamepadActionPressed(mapping, GamepadAction::confirm, plan.buttons));
+        previous = current;
+        current[lt] = true;
+        plan = BuildGamepadCombatSubstitutionPlan(true, current, previous, state);
+        assert(plan.slot == -1 && !plan.buttons[index(faces[slot])]);
+
+        previous = current;
+        current[index(faces[slot])] = false;
+        BuildGamepadCombatSubstitutionPlan(true, current, previous, state);
+        previous = current;
+        current[index(faces[slot])] = true;
+        plan = BuildGamepadCombatSubstitutionPlan(true, current, previous, state);
+        assert(plan.slot == static_cast<int>(slot));
+        // Releasing everything restores normal A/X/B and non-combat LT paging.
+        BuildGamepadCombatSubstitutionPlan(false, Buttons{}, current, state);
+        plan = BuildGamepadCombatSubstitutionPlan(false, current, Buttons{}, state);
+        assert(plan.slot == -1 && plan.buttons == current);
+        current[lt] = false;
+        plan = BuildGamepadCombatSubstitutionPlan(true, current, Buttons{}, state);
+        assert(plan.slot == -1 && plan.buttons == current);
+    }
+
+    GamepadCombatSubstitutionState state{};
+    Buttons current{};
+    current[lt] = true;
+    for (auto face : faces) current[index(face)] = true;
+    // Simultaneous face buttons select only the leftmost slot and consume all
+    // three, so a single sample cannot submit three character changes.
+    auto plan = BuildGamepadCombatSubstitutionPlan(true, current, Buttons{}, state);
+    assert(plan.slot == 0);
+    for (auto face : faces) assert(!plan.buttons[index(face)]);
+
+    state = {};
+    Buttons previous{};
+    previous[index(Xbox360Button::a)] = true;
+    current = previous;
+    current[lt] = true;
+    plan = BuildGamepadCombatSubstitutionPlan(true, current, previous, state);
+    // Adding LT to an already-held A releases Space, but needs a fresh face
+    // press before changing a character.
+    assert(plan.slot == -1 && !plan.buttons[index(Xbox360Button::a)]);
+    const auto release = BuildGamepadKeyMirrorPlan(false, true, 3);
+    assert(release.release_updates > 0 && release.press_updates == 0);
 }
 
 void TestGamepadLogic() {
@@ -3403,6 +3477,7 @@ int main() {
     TestInjectSettingsRoundTrip();
     TestGamepadLogic();
     TestGamepadTradeMenuNavigation();
+    TestGamepadCombatSubstitution();
     TestFieldSaveMenuLayoutAndInput();
     TestGiTalkVoiceVolume();
     TestBorderlessWindowPlan();

@@ -229,6 +229,36 @@ bool IsMappedGamepadActionPressed(
     return false;
 }
 
+GamepadCombatSubstitutionPlan BuildGamepadCombatSubstitutionPlan(
+    const bool combat_visible,
+    const std::array<bool, kXbox360ButtonCount>& current,
+    const std::array<bool, kXbox360ButtonCount>& previous,
+    GamepadCombatSubstitutionState& state) noexcept {
+    GamepadCombatSubstitutionPlan plan{};
+    plan.buttons = current;
+    constexpr std::array faces{Xbox360Button::x, Xbox360Button::a, Xbox360Button::b};
+    const auto trigger = ButtonIndex(Xbox360Button::left_trigger);
+    const bool modifier = combat_visible && current[trigger];
+    if (modifier) {
+        plan.buttons[trigger] = false;
+    }
+    for (std::size_t slot = 0; slot < faces.size(); ++slot) {
+        const auto index = ButtonIndex(faces[slot]);
+        if (!current[index]) {
+            state.consumed[slot] = false;
+        } else if (modifier) {
+            if (!state.consumed[slot] && !previous[index] && plan.slot < 0) {
+                plan.slot = static_cast<int>(slot);
+            }
+            state.consumed[slot] = true;
+        }
+        if (state.consumed[slot]) {
+            plan.buttons[index] = false;
+        }
+    }
+    return plan;
+}
+
 GamepadKeyMirrorPlan BuildGamepadKeyMirrorPlan(
     const bool pressed,
     const bool was_pressed,
