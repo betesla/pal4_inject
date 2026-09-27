@@ -62,6 +62,8 @@ std::string FormatInjectPersistedSettings(const InjectPersistedSettings& setting
     out << "vr_msaa_samples=" << settings.vr.msaa_samples << '\n';
     out << "vr_anisotropy=" << settings.vr.anisotropy << '\n';
     out << "vr_lock_story_camera=" << (settings.vr.lock_story_camera ? "1" : "0") << '\n';
+    out << "vr_gpu_transfer=" << (settings.vr.gpu_transfer ? "1" : "0") << '\n';
+    out << "vr_snap_story_camera=" << (settings.vr.snap_story_camera ? "1" : "0") << '\n';
     out << "script_mode=" << ToString(settings.script_mode) << '\n';
     out << "msaa_level=" << ToString(settings.msaa_level) << '\n';
     out << "bink_scaling_mode=" << ToString(settings.bink_scaling_mode) << '\n';
@@ -144,8 +146,12 @@ bool ParseInjectPersistedSettings(
             version = std::atoi(value.c_str());
             continue;
         }
-        if (key == "vr_enabled" || key == "vr_lock_story_camera") {
-            bool& target = key == "vr_enabled" ? out->vr.enabled : out->vr.lock_story_camera;
+        if (key == "vr_enabled" || key == "vr_lock_story_camera" ||
+            key == "vr_snap_story_camera" || key == "vr_gpu_transfer") {
+            bool& target = key == "vr_enabled" ? out->vr.enabled :
+                (key == "vr_gpu_transfer" ? out->vr.gpu_transfer :
+                 (key == "vr_snap_story_camera" ? out->vr.snap_story_camera :
+                                                 out->vr.lock_story_camera));
             if (value == "1" || value == "true" || value == "on") {
                 target = true;
             } else if (value == "0" || value == "false" || value == "off") {

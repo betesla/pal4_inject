@@ -81,6 +81,7 @@ struct GamepadRuntime {
     bool hold_space = false;
     bool raw_space_held = false;
     VrInputGate vr_input_gate;
+    VrUiChord vr_ui_chord;
     GamepadDpadNavigationMode dpad_navigation_mode =
         GamepadDpadNavigationMode::gameplay_shortcuts;
     DirectionRepeatState dpad_repeat{};
@@ -594,7 +595,12 @@ void ExecuteImmediateAction(
         break;
     case GamepadAction::place_marker:
         if (DetermineContext(*runtime) == GamepadInputContext::gameplay) {
-            TapInjectedKey('V');
+            // PAL4's outer WndProc toggles dialogue voice on V key-up.
+            // Route the game action through its UI seam, bypassing that hotkey.
+            if (VrEnabled())
+                TapUiSeamKey('V');
+            else
+                TapInjectedKey('V');
         }
         break;
     case GamepadAction::maze_skill:
@@ -1283,6 +1289,7 @@ void TickGamepadInputCore() {
     auto& runtime = GetGamepadRuntime();
 
     if (!state.GamepadEnabled()) {
+        runtime.vr_ui_chord.Reset();
         RequestGamepadCursorHidden(&runtime, false);
         ReleaseDirectKeyboardHolds(&runtime);
         ReleaseGameplayHolds(&runtime);
@@ -1291,6 +1298,7 @@ void TickGamepadInputCore() {
         return;
     }
     if (!EnsureXInputLoaded(&runtime)) {
+        runtime.vr_ui_chord.Reset();
         UpdateConnectionState(&runtime, false);
         state.SetGamepadContext(GamepadInputContext::gameplay);
         return;
@@ -1298,6 +1306,7 @@ void TickGamepadInputCore() {
 
     XINPUT_STATE current{};
     if (runtime.get_state(0, &current) != ERROR_SUCCESS) {
+        runtime.vr_ui_chord.Reset();
         UpdateConnectionState(&runtime, false);
         state.SetGamepadContext(GamepadInputContext::gameplay);
         return;
@@ -1311,6 +1320,7 @@ void TickGamepadInputCore() {
         XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE,
         kTriggerThreshold);
     if (!runtime.vr_input_gate.Accept(VrGamepadInputAllowed(), input_activity)) {
+        runtime.vr_ui_chord.Reset();
         ReleaseDirectKeyboardHolds(&runtime);
         ReleaseGameplayHolds(&runtime);
         runtime.previous_state = current;
@@ -1328,6 +1338,13 @@ void TickGamepadInputCore() {
     }
     const auto mapping = state.GetGamepadMapping();
     const DWORD now_ms = GetTickCount();
+    if (VrEnabled()) {
+        const auto chord = runtime.vr_ui_chord.Update(current.Gamepad.wButtons, now_ms);
+        current.Gamepad.wButtons = chord.buttons;
+        if (chord.toggle) ToggleVrUi();
+    } else {
+        runtime.vr_ui_chord.Reset();
+    }
     const XINPUT_STATE previous = runtime.previous_state;
 
     SynchronizeSystemMenuShellVisibility(&runtime);

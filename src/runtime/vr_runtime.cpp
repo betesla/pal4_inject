@@ -5,8 +5,11 @@
 #include "pal4inject/runtime_paths.h"
 #include "runtime_state.h"
 #include "vr_eye_target.h"
+#include "vr_frame_pacing.h"
+#include "vr_gpu_bridge.h"
 #include "vr_input.h"
 #include "vr_session.h"
+#include "vr_story_camera.h"
 #include "vr_texture_bridge.h"
 #include <algorithm>
 #include <chrono>
@@ -31,13 +34,22 @@ ShutdownFn original_shutdown{};
 MinimapDrawFn original_minimap{};
 UiDrawFn original_effect{};
 SamplerStateFn original_sampler{};
+using DeviceReleaseFn = int(__cdecl *)();
+DeviceReleaseFn original_device_release{};
 
 struct Runtime {
     VrSettings settings{};
     VrSession session;
     VrTextureBridge bridge;
+    VrEyeTarget eye_target;
+    VrGpuBridge gpu_bridge;
+    bool gpu_attempted{}, gpu_active{}, gpu_frame{};
+    std::string gpu_error;
+    ComPtr<IDirect3DTexture9> hud_texture;
+    ComPtr<IDirect3DSurface9> hud_surface;
     bool frame_started{}, tracking{}, stereo{}, hud{}, rendering{}, force_theater{}, stopped{};
     bool pending_recenter{}, submitted{};
+    bool ui_visible{true};
     void *minimap_self{}, *minimap_camera{}, *effect_self{}, *effect_camera{};
     ULONGLONG retry_at{};
     uint64_t frames{}, stereo_frames{};
@@ -48,6 +60,12 @@ struct Runtime {
     uint32_t eye_width{}, eye_height{};
     int eye_samples{}, applied_anisotropy{1};
     bool anisotropic_supported{};
+    vrmath::RwMatrix pending_shot{};
+    void *shot_camera{};
+    uint64_t story_cuts{}, device_resets{};
+    bool desktop_mirrored{};
+    double readback_ms{}, upload_ms{}, world_ms{}, desktop_ms{}, frame_work_ms{};
+    std::chrono::steady_clock::time_point work_start;
 };
 // Explicit shutdown runs on the game's render thread, never inside DllMain.
 Runtime &State() {
@@ -67,7 +85,15 @@ IDirect3DDevice9 *Device() {
 void Publish(const char *mode) {
     auto &s = State();
     std::lock_guard lock(status_mutex);
+    const auto timing = s.session.Timing();
     status = {{"vr_requested", s.settings.enabled ? "1" : "0"},
+              {"vr_frame_pacing", VrFramePacingActive() ? "steamvr" : "native"},
+              {"vr_display_hz", std::to_string(s.session.DisplayFrequency())},
+              {"vr_compositor_interval_ms", std::to_string(timing.m_flClientFrameIntervalMs)},
+              {"vr_compositor_gpu_ms", std::to_string(timing.m_flTotalRenderGpuMs)},
+              {"vr_reprojection_flags", std::to_string(timing.m_nReprojectionFlags)},
+              {"vr_motion_smoothing",
+               (timing.m_nReprojectionFlags & vr::VRCompositor_ReprojectionMotion) ? "1" : "0"},
               {"vr_active", s.submitted && !s.session.Diagnostic() ? "1" : "0"},
               {"vr_force_theater", s.force_theater ? "1" : "0"},
               {"vr_input_available", s.session.InputAvailable() ? "1" : "0"},
@@ -77,19 +103,34 @@ void Publish(const char *mode) {
               {"vr_frames", std::to_string(s.frames)},
               {"vr_stereo_frames", std::to_string(s.stereo_frames)},
               {"vr_transfer_ms", std::to_string(s.transfer_ms)},
+              {"vr_readback_ms", std::to_string(s.readback_ms)},
+              {"vr_upload_ms", std::to_string(s.upload_ms)},
+              {"vr_world_cpu_ms", std::to_string(s.world_ms)},
+              {"vr_desktop_cpu_ms", std::to_string(s.desktop_ms)},
+              {"vr_frame_work_ms", std::to_string(s.frame_work_ms)},
+              {"vr_desktop_mirrored", s.desktop_mirrored ? "1" : "0"},
+              {"vr_buffer_allocations", std::to_string(s.bridge.Allocations())},
+              {"vr_device_resets", std::to_string(s.device_resets)},
+              {"vr_story_cuts", std::to_string(s.story_cuts)},
+              {"vr_story_camera", !s.settings.lock_story_camera
+                                      ? "native"
+                                      : (s.settings.snap_story_camera ? "snap" : "fixed")},
               {"vr_eye_width", std::to_string(s.eye_width)},
               {"vr_eye_height", std::to_string(s.eye_height)},
               {"vr_msaa_applied", std::to_string(s.eye_samples)},
               {"vr_anisotropy_applied", std::to_string(s.applied_anisotropy)},
               {"vr_story_locked", s.story_locked ? "1" : "0"},
               {"vr_ui_anchor", "room"},
+              {"vr_ui_visible", s.ui_visible ? "1" : "0"},
               {"vr_world_scale", std::to_string(100.0F / s.settings.units_per_meter)},
-              {"vr_transfer_path", "d3d9_readback_d3d11"},
+              {"vr_transfer_path", s.gpu_frame ? "d3d9on12_gpu" : "d3d9_readback_d3d11"},
+              {"vr_gpu_error", s.gpu_error},
               {"vr_error", s.last_error}};
 }
 void Report(const std::string &message) {
     auto &s = State();
     s.submitted = false;
+    SetVrFramePacingActive(false);
     if (message != s.last_error) {
         GetRuntimeState().AppendEventLog("vr_error=" + message);
         s.last_error = message;
@@ -111,13 +152,14 @@ bool HooksAvailable() {
         if (h.id == HookId::vr_world_draw || h.id == HookId::vr_ui_draw ||
             h.id == HookId::vr_show_raster || h.id == HookId::vr_shutdown ||
             h.id == HookId::vr_minimap_draw || h.id == HookId::vr_screen_effect_draw ||
-            h.id == HookId::vr_sampler_state) {
+            h.id == HookId::vr_sampler_state || h.id == HookId::vr_camera_task_init ||
+            h.id == HookId::vr_device_release) {
             if (h.installed &&
                 (h.mode == HookMode::replace_with_fallback || h.mode == HookMode::replace_strict))
                 ++count;
         }
     }
-    return count == 7;
+    return count == 9;
 }
 bool BeginFrame() {
     auto &s = State();
@@ -127,9 +169,12 @@ bool BeginFrame() {
         return s.tracking;
     s.frame_started = true;
     s.stereo = false;
+    s.gpu_frame = false;
     s.hud = false;
     s.tracking = false;
     s.transfer_ms = 0;
+    s.readback_ms = s.upload_ms = s.world_ms = s.desktop_ms = 0;
+    s.desktop_mirrored = false;
     if (!HooksAvailable()) {
         s.session.ClearFrame();
         Report("VR hooks are incomplete or disabled; desktop rendering retained");
@@ -156,6 +201,7 @@ bool BeginFrame() {
     if (!s.session.WaitFrame(s.pending_recenter, &error)) {
         if (s.session.QuitRequested()) {
             s.session.Shutdown();
+            s.gpu_bridge.Shutdown();
             s.bridge.Shutdown();
             s.stopped = true;
         }
@@ -164,6 +210,8 @@ bool BeginFrame() {
     }
     s.pending_recenter = false;
     s.tracking = true;
+    SetVrFramePacingActive(!s.session.Diagnostic());
+    s.work_start = std::chrono::steady_clock::now();
     return true;
 }
 bool IsExploration() {
@@ -268,6 +316,8 @@ bool Capture(IDirect3DDevice9 *d, IDirect3DSurface9 *source, VrTextureBridge::Sl
         return false;
     }
     s.transfer_ms += s.bridge.LastTransferMs();
+    s.readback_ms += s.bridge.LastReadbackMs();
+    s.upload_ms += s.bridge.LastUploadMs();
     return true;
 }
 
@@ -304,9 +354,15 @@ void __fastcall HookWorldDraw(void *self, void *, void *argument_camera) {
     }
     vrmath::RwMatrix base{};
     std::memcpy(&base, static_cast<unsigned char *>(frame) + 16, sizeof(base));
+    const bool cut =
+        s.settings.lock_story_camera && s.settings.snap_story_camera && s.shot_camera == camera;
     const auto observer =
         s.comfort.Select(base, reinterpret_cast<std::uintptr_t>(static_cast<void **>(self)[4]),
-                         s.settings.lock_story_camera && StoryOwnsCamera(), GetTickCount64());
+                         s.settings.lock_story_camera && (cut || StoryOwnsCamera()),
+                         GetTickCount64(), cut ? &s.pending_shot : nullptr);
+    if (cut)
+        ++s.story_cuts;
+    s.shot_camera = nullptr;
     s.story_locked = s.comfort.Locked();
     float saved_window[2]{}, saved_offset[2]{};
     std::memcpy(saved_window, bytes + 104, sizeof(saved_window));
@@ -323,7 +379,7 @@ void __fastcall HookWorldDraw(void *self, void *, void *argument_camera) {
     d->GetDepthStencilSurface(&depth);
     uint32_t recommended_width{}, recommended_height{};
     s.session.RecommendedSize(&recommended_width, &recommended_height);
-    VrEyeTarget eye_target;
+    auto &eye_target = s.eye_target;
     std::string target_error;
     if (!eye_target.Create(d, recommended_width, recommended_height, s.settings.render_scale,
                            s.settings.msaa_samples, &target_error)) {
@@ -351,6 +407,13 @@ void __fastcall HookWorldDraw(void *self, void *, void *argument_camera) {
     s.rendering = true;
     EndCamera(camera);
     EndDeviceScene(d);
+    if (s.settings.gpu_transfer && !s.session.Diagnostic() && !s.gpu_attempted) {
+        s.gpu_attempted = true;
+        s.gpu_active = s.gpu_bridge.Initialize(d, &s.gpu_error);
+        GetRuntimeState().AppendEventLog(s.gpu_active ? "vr_gpu_bridge ready"
+                                                      : "vr_gpu_fallback=" + s.gpu_error);
+    }
+    s.gpu_frame = s.gpu_active;
     bool good = true;
     for (int eye = 0; eye < 2 && good; ++eye) {
         float l{}, r{}, t{}, b{};
@@ -395,12 +458,28 @@ void __fastcall HookWorldDraw(void *self, void *, void *argument_camera) {
             for (int i = 0; i < 4; ++i)
                 HookSamplerState(stage, sampler_states[i], saved_samplers[stage][i]);
         d->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS, TRUE);
+        const auto draw_start = std::chrono::steady_clock::now();
         original_world(self, argument_camera);
+        s.world_ms +=
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - draw_start)
+                .count();
         s.eye_rendering = false;
         EndCamera(camera);
         EndDeviceScene(d);
-        good = Capture(d, eye_target.Surface(),
-                       eye == 0 ? VrTextureBridge::left : VrTextureBridge::right, true);
+        if (s.gpu_frame) {
+            const auto start = std::chrono::steady_clock::now();
+            good = s.gpu_bridge.Capture(d, eye_target.Surface(), eye, &s.gpu_error);
+            s.transfer_ms +=
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+                    .count();
+            if (!good) {
+                s.gpu_active = false; // Use the compatibility bridge next frame.
+                Report(s.gpu_error);
+            }
+        } else {
+            good = Capture(d, eye_target.Surface(),
+                           eye == 0 ? VrTextureBridge::left : VrTextureBridge::right, false);
+        }
     }
     d->SetDepthStencilSurface(nullptr);
     d->SetRenderTarget(0, target.Get());
@@ -417,13 +496,24 @@ void __fastcall HookWorldDraw(void *self, void *, void *argument_camera) {
     Resolve<void *(__cdecl *)(void *, const float *)>(ida::kVrRwCameraSetViewOffset)(camera,
                                                                                      saved_offset);
     ClearCamera(camera);
+    EndDeviceScene(d);
+    s.desktop_mirrored =
+        good &&
+        s.bridge.Mirror(d, s.gpu_frame ? s.gpu_bridge.MirrorSurface() : eye_target.Surface(),
+                        target.Get());
     const bool restored = BeginCamera(camera);
     if (!restored) {
         Report("desktop camera restore BeginUpdate failed");
         good = false;
     } else {
         BaselineRenderStates();
-        original_world(self, argument_camera);
+        if (!s.desktop_mirrored) {
+            const auto draw_start = std::chrono::steady_clock::now();
+            original_world(self, argument_camera);
+            s.desktop_ms = std::chrono::duration<double, std::milli>(
+                               std::chrono::steady_clock::now() - draw_start)
+                               .count();
+        }
     }
     s.stereo = good;
     s.rendering = false;
@@ -513,17 +603,26 @@ void *__fastcall HookUiDraw(void *self, void *, void *camera) {
     auto *d = Device();
     if (!d)
         return fallback();
-    ComPtr<IDirect3DSurface9> saved_rt, saved_depth, hud_surface;
-    ComPtr<IDirect3DTexture9> hud_texture;
+    ComPtr<IDirect3DSurface9> saved_rt, saved_depth;
+    auto &hud_surface = s.hud_surface;
+    auto &hud_texture = s.hud_texture;
     D3DSURFACE_DESC desc{};
     D3DVIEWPORT9 viewport{};
     if (FAILED(d->GetRenderTarget(0, &saved_rt)) || FAILED(saved_rt->GetDesc(&desc)) ||
         FAILED(d->GetViewport(&viewport)))
         return fallback();
     d->GetDepthStencilSurface(&saved_depth);
-    if (FAILED(d->CreateTexture(desc.Width, desc.Height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8,
-                                D3DPOOL_DEFAULT, &hud_texture, nullptr)) ||
-        FAILED(hud_texture->GetSurfaceLevel(0, &hud_surface)))
+    D3DSURFACE_DESC old_desc{};
+    if (hud_surface)
+        hud_surface->GetDesc(&old_desc);
+    if (old_desc.Width != desc.Width || old_desc.Height != desc.Height) {
+        hud_surface.Reset();
+        hud_texture.Reset();
+    }
+    if (!hud_texture &&
+        (FAILED(d->CreateTexture(desc.Width, desc.Height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8,
+                                 D3DPOOL_DEFAULT, &hud_texture, nullptr)) ||
+         FAILED(hud_texture->GetSurfaceLevel(0, &hud_surface))))
         return fallback();
     d->SetDepthStencilSurface(nullptr);
     if (FAILED(d->SetRenderTarget(0, hud_surface.Get()))) {
@@ -542,14 +641,15 @@ void *__fastcall HookUiDraw(void *self, void *, void *camera) {
     DrawPendingHud();
     void *result = original_ui(self, camera);
     EndDeviceScene(d);
-    s.hud = Capture(d, hud_surface.Get(), VrTextureBridge::hud, false);
+    s.hud = !s.ui_visible || Capture(d, hud_surface.Get(), VrTextureBridge::hud, false);
     d->SetRenderTarget(0, saved_rt.Get());
     d->SetDepthStencilSurface(saved_depth.Get());
     d->SetViewport(&viewport);
     d->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, separate);
     d->SetRenderState(D3DRS_SRCBLENDALPHA, source);
     d->SetRenderState(D3DRS_DESTBLENDALPHA, destination);
-    if (!StartDeviceScene(d) || !CompositeHud(d, hud_texture.Get(), desc.Width, desc.Height)) {
+    if (!StartDeviceScene(d) ||
+        (s.ui_visible && !CompositeHud(d, hud_texture.Get(), desc.Width, desc.Height))) {
         s.hud = false;
         Report("desktop HUD compositing failed");
     }
@@ -570,14 +670,27 @@ int __cdecl HookShowRaster(void *camera) {
             EndDeviceScene(d);
             if (s.stereo) {
                 bool panel_ok = true;
-                if (s.hud)
+                if (s.hud && s.ui_visible)
                     panel_ok = s.session.ShowPanel(s.bridge.Texture(VrTextureBridge::hud), false,
                                                    s.settings, &error, s.story_locked);
                 else
                     s.session.HidePanel();
-                if (panel_ok)
-                    submitted = s.session.Submit(s.bridge.Texture(VrTextureBridge::left),
-                                                 s.bridge.Texture(VrTextureBridge::right), &error);
+                if (panel_ok) {
+                    if (s.gpu_frame) {
+                        submitted =
+                            s.session.Submit(s.gpu_bridge.Texture(0), s.gpu_bridge.Texture(1),
+                                             &error, vr::TextureType_DirectX12);
+                        if (!s.gpu_bridge.FinishSubmission(&s.gpu_error) || !submitted) {
+                            s.gpu_active = false;
+                            if (!error.empty())
+                                s.gpu_error = error;
+                        }
+                    } else {
+                        submitted =
+                            s.session.Submit(s.bridge.Texture(VrTextureBridge::left),
+                                             s.bridge.Texture(VrTextureBridge::right), &error);
+                    }
+                }
             } else {
                 ComPtr<IDirect3DSurface9> backbuffer;
                 if (SUCCEEDED(d->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &backbuffer)) &&
@@ -591,6 +704,9 @@ int __cdecl HookShowRaster(void *camera) {
             }
         }
         if (submitted) {
+            s.frame_work_ms = std::chrono::duration<double, std::milli>(
+                                  std::chrono::steady_clock::now() - s.work_start)
+                                  .count();
             s.submitted = true;
             ++s.frames;
             if (s.stereo)
@@ -627,22 +743,60 @@ int __cdecl HookShowRaster(void *camera) {
     s.hud = false;
     return original_show ? original_show(camera) : 0;
 }
+void ReleaseCachedTargets() {
+    auto &s = State();
+    s.gpu_bridge.ReleaseD3d9Resources();
+    s.eye_target.Release();
+    s.hud_surface.Reset();
+    s.hud_texture.Reset();
+    s.bridge.ReleaseD3d9Resources();
+}
+int __cdecl HookDeviceRelease() {
+    ReleaseCachedTargets();
+    ++State().device_resets;
+    GetRuntimeState().IncrementHookCall(HookId::vr_device_release);
+    return original_device_release ? original_device_release() : 0;
+}
 LONG __cdecl HookShutdown() {
     auto &s = State();
     s.stopped = true;
+    SetVrFramePacingActive(false);
     s.tracking = false;
     s.submitted = false;
     GetRuntimeState().IncrementHookCall(HookId::vr_shutdown);
     AppendCriticalHookEventLog("vr_shutdown render-thread cleanup");
     s.session.Shutdown();
+    ReleaseCachedTargets();
+    s.gpu_bridge.Shutdown();
     s.bridge.Shutdown();
     Publish("stopped");
     return original_shutdown ? original_shutdown() : 0;
 }
 } // namespace
+void InitializeVrGraphicsFactory() {
+    auto &s = State();
+    if (!s.settings.enabled)
+        return;
+    std::string pacing_error;
+    const bool pacing = InstallVrFramePacing(GetRuntimeState().MainModuleBase(), &pacing_error);
+    GetRuntimeState().AppendEventLog(pacing ? "vr_frame_pacing installed" : pacing_error);
+    if (!s.settings.gpu_transfer)
+        return;
+    const bool installed = InstallVrD3d9On12(GetRuntimeState().MainModuleBase(), &s.gpu_error);
+    GetRuntimeState().AppendEventLog(installed ? "vr_d3d9on12_factory installed"
+                                               : "vr_d3d9on12_factory=" + s.gpu_error);
+}
 void ConfigureVr(const VrSettings &settings) {
     State().settings = settings;
     Publish(settings.enabled ? "waiting" : "off");
+}
+bool VrStoryCutsEnabled() {
+    const auto &s = State();
+    return s.settings.enabled && s.settings.lock_story_camera && s.settings.snap_story_camera;
+}
+void QueueVrStoryShot(void *camera, const vrmath::RwMatrix &shot) {
+    State().shot_camera = camera;
+    State().pending_shot = shot;
 }
 bool HandleVrHotkey(unsigned message, std::uintptr_t key, std::intptr_t flags) {
     auto &s = State();
@@ -663,6 +817,15 @@ bool HandleVrHotkey(unsigned message, std::uintptr_t key, std::intptr_t flags) {
         }
     }
     return true;
+}
+void ToggleVrUi() {
+    auto &s = State();
+    if (!s.settings.enabled)
+        return;
+    s.ui_visible = !s.ui_visible;
+    if (!s.ui_visible)
+        s.session.HidePanel();
+    GetRuntimeState().AppendEventLog(s.ui_visible ? "vr_ui_visible=1" : "vr_ui_visible=0");
 }
 bool VrEnabled() {
     return State().settings.enabled;
@@ -701,6 +864,10 @@ void *GetVrReplacementForHook(HookId id) {
         return reinterpret_cast<void *>(&HookScreenEffectDraw);
     case HookId::vr_sampler_state:
         return reinterpret_cast<void *>(&HookSamplerState);
+    case HookId::vr_camera_task_init:
+        return VrStoryCameraReplacement();
+    case HookId::vr_device_release:
+        return reinterpret_cast<void *>(&HookDeviceRelease);
     default:
         return nullptr;
     }
@@ -727,6 +894,12 @@ void SetVrOriginalTrampoline(HookId id, void *trampoline) {
         break;
     case HookId::vr_sampler_state:
         original_sampler = reinterpret_cast<SamplerStateFn>(trampoline);
+        break;
+    case HookId::vr_camera_task_init:
+        SetVrStoryCameraOriginal(trampoline);
+        break;
+    case HookId::vr_device_release:
+        original_device_release = reinterpret_cast<DeviceReleaseFn>(trampoline);
         break;
     default:
         break;

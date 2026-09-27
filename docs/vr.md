@@ -23,7 +23,12 @@
 3. 使用窗口模式、32 位色；桌面可保留 1280×720，VR 默认独立使用 4× MSAA。启动器勾选 VR，然后正常加载存档。
 4. 戴好头显、面向正前方按 **F9** 回正；按 **F10** 在自动模式与强制虚拟大屏之间切换。
    键盘热键需要 PAL4 窗口收到消息；VR 关闭时不占用这些键。
-5. 手柄 A 仍为确认 / 对话下一步，左摇杆移动，右摇杆调整游戏镜头。
+5. 手柄 A 为确认 / 对话下一步，左摇杆移动，右摇杆调整游戏镜头。
+   **同时按 L3＋R3 切换场景 UI 显示**：包含字幕、头像、小地图和屏幕效果，头显与桌面镜像同步隐藏。
+   两次按压在 150 ms 内组成组合键；按住只切一次，必须双键都松开才重新武装。
+   L3 / R3 单独操作仍有效，但为识别组合键延迟最多 150 ms。UI 隐藏不暂停剧情或输入。
+   主菜单、战斗、视频及 F10 强制大屏保留完整画面，避免隐藏整张大屏；返回立体场景后沿用隐藏状态。
+   重启游戏恢复 UI 显示。
    VR 模式下手柄生成的键盘消息定向发给 PAL4，避免系统 `SendInput` 把确认键发往 SteamVR 或桌面。
    SteamVR 仪表盘打开或占用 VR 输入时，游戏暂停接收手柄映射；退出仪表盘并松开按钮、摇杆后恢复。
 
@@ -39,10 +44,10 @@ SteamVR 主动要求应用退出时释放 VR 会话，游戏保留桌面模式�
 | 小地图、淡入淡出、头像、字幕与 CEGUI | 保持原顺序绘制到透明 HUD；HUD 固定在跟踪空间，F9 回正 |
 | 主菜单、其他 PALIV 状态（包括战斗） | 位于回正方向的虚拟大屏，保留原游戏演出与操作 |
 | Bink 视频，包括探索中的视频 | 自动使用虚拟大屏 |
-| 探索状态中的脚本镜头 | 保持立体；默认锁定剧情开始前的观察位置和朝向，头部跟踪仍有效 |
+| 探索状态中的脚本镜头 | 保持立体；默认在每个脚本镜头任务开始时瞬移到该镜头终点，不播放平滑运镜，头部跟踪仍有效 |
 
 头部姿态只参与渲染，不改写角色朝向或游戏相机保存的角度。双眼绘制完成后恢复原相机，
-再画桌面视图；不会重复整个游戏帧的逻辑、音频或输入更新。
+桌面直接镜像右眼，镜像失败才重画桌面世界；不会重复整个游戏帧的逻辑、音频或输入更新。
 VR 平移有上限，但没有新增头部碰撞检测：靠墙探头仍可能看到模型内部。
 
 ## 配置
@@ -60,14 +65,18 @@ VR 平移有上限，但没有新增头部碰撞检测：靠墙探头仍可能�
 | `vr_render_scale` | 1.0 | 0.5–1.5；SteamVR 推荐每眼宽高的倍率，最高边长 4096 |
 | `vr_msaa_samples` | 4 | 0/2/4/8；按设备能力向下选择 |
 | `vr_anisotropy` | 16 | 1/2/4/8/16；受设备上限约束，1 为三线性过滤 |
-| `vr_lock_story_camera` | 1 | 0/1；剧情固定立体观察位置 |
+| `vr_lock_story_camera` | 1 | 0/1；启用剧情舒适镜头 |
+| `vr_snap_story_camera` | 1 | 0/1；舒适模式下，1 瞬移切镜、0 固定观察位置；lock=0 则原版连续运镜 |
+| `vr_gpu_transfer` | 1 | 0/1；启用 D3D9On12 双眼 GPU 直传，重启生效；不兼容时可关闭 |
 
 启动器滑块使用较保守的世界比例 / 探头范围。NaN、无穷大、尾随垃圾及越界数值被拒绝。
 面板过大时缩小宽度或加大距离；世界比例根据观看感受调整。每眼使用头显推荐分辨率乘比例，独立于桌面分辨率。增大“场景大小”会减小双眼间距对应的游戏单位，因此世界显得更大；并非已标定的真实米制尺寸。
 
-剧情识别依据玩家控制锁、未完成相机任务和场景对话框可见状态。锁住最近一个探索视点，
-连续解除这些状态 600 ms 后恢复跟随；换场景重新建立观察位置。剧情首帧前没有探索视点时，
-使用首次有效相机。角色可能走出固定视点，F10 可临时看原版大屏演出。
+剧情识别依据玩家控制锁、未完成相机任务和场景对话框可见状态。默认跟随 `.cam` 任务逐镜头切换：
+在任务开始时计算终点位置和朝向，一帧跳转到位；忽略原镜头中间的插值画面。原任务的时长、完成条件、
+脚本等待、角色演出、对白语音均保持原逻辑。连续解除剧情状态 600 ms 后恢复探索跟随；换场景重建观察位置。
+未识别的相机任务保留当前舒适视点，不保证所有非 `.cam` 连续镜头均能提取终点。
+启动器还可选固定观察位置或原版连续运镜；角色离开镜头时 F10 可看原版大屏。
 UI 在探索 / 剧情 / 大屏模式切换或 F9 时重新定位，其他时间不随转头或探头移动。
 当前仍使用完整透明 HUD 面板，并非按说话角色附着字幕；淡入淡出效果也保留在该面板上。
 
@@ -78,20 +87,29 @@ MSAA 改善几何边缘，线性 mip 与各向异性过滤改善已有 mip 链�
 
 - `vr_math`：独立的刚体矩阵、水平回正、平移限幅、RW 坐标转换、非对称 D3D 投影；
   单元测试不依赖头显。
-- `vr_comfort`：可测试的剧情相机冻结 / 释放与空间面板锚点。
-- `vr_eye_target`：每眼独立分辨率、颜色 / 深度及 MSAA 能力回退；帧内释放，不阻塞 Reset。
+- `vr_comfort`：可测试的剧情相机切镜 / 冻结 / 释放与空间面板锚点。
+- `vr_story_camera`：读取原生相机任务终点，用本地矩阵重建瞬移镜头，不改写原生任务。
+- `vr_eye_target`：每眼独立分辨率、颜色 / 深度及 MSAA 能力回退；跨帧复用，原生设备 Reset 前释放。
 - `vr_session`：固定版本 OpenVR DLL 动态装载，头显 DXGI 适配器、坐姿跟踪、事件、双眼提交、
   HUD / 大屏 overlay 与退出。仅从运行库旁加载 DLL，不搜索当前目录或 PATH。
 - `vr_texture_bridge`：普通 D3D9 的显存读回转 D3D11，支持 BGRA / XRGB、MSAA resolve，
-  保留 HUD 的预乘 alpha。D3D9 DEFAULT 资源在每次调用结束前释放，不阻塞后续 Reset。
-- `vr_runtime`：七个可选 hook、逐帧状态、相机恢复、HUD 合成和状态输出。
+  保留 HUD 的预乘 alpha。复用 resolve / SYSTEMMEM 暂存，直接从锁定表面上传，不再逐帧分配和拷贝大数组。
+  DEFAULT 资源由 pre-Reset seam 释放；D3D11 提交纹理保留。
+- `vr_gpu_bridge`：VR 启动时将 Direct3DCreate9 IAT 切到 D3D9On12 工厂，保留普通 D3D9 语义和 MANAGED 资源。
+  每眼在 GPU resolve，通过 Unwrap / Return 与 fence 交还原生资源，复制到三组双眼 D3D12 纹理，
+  直接以 OpenVR DirectX12 提交；分配器和纹理仅在 fence 完成后复用。HUD / 大屏仍走较小的 D3D11 兼容桥。
+  工厂缺失、interop / capture / Submit 失败时报告原因并退回兼容传输；D3D9On12 本身不兼容时关闭高性能选项后重启。
+- `vr_frame_pacing`：仅重定向 update_game_frame 的 1/60 秒比较操作数；真实 SteamVR 定位有效时比较阈值为 0，
+  由 WaitGetPoses 控制帧节奏。定位丢失、退出或诊断模式使用原生门槛；累计时间与传入游戏逻辑的 delta 不变。
+- `vr_runtime`：九个可选 hook、逐帧状态、相机恢复、HUD 合成和状态输出。
 - `vr_input`：仅向本进程目标窗口投递键盘消息，以及仪表盘关闭后的松键门控；无头显回归验证
   不会向其他窗口投递、不会在仪表盘按键仍按住时恢复游戏动作。
 - `gamepad_runtime`：保留原 InputManager 键状态同步；VR 时将 Win32 半边定向发给游戏窗口，
-  并依据 SteamVR 输入所有权暂停 / 恢复映射。
+  并依据 SteamVR 输入所有权暂停 / 恢复映射。`vr_input` 中的纯状态机处理 L3＋R3、单键延迟及断线 / 仪表盘重置。
+  X 的路标操作走内部 UI seam，避免窗口层 V key-up 切换对白语音。
 
 地址在 IDA 的 PAL4 `launch.exe`（image base 0x400000）验证，运行时按主模块基址重定位，
-安装前检查指纹与 x86 指令边界；七个 hook 中任意一个不可用，VR 不启用，桌面继续。
+安装前检查指纹与 x86 指令边界；九个 hook 中任意一个不可用，VR 不启用，桌面继续。
 
 | Hook / 数据 | 地址 | 作用 |
 | --- | --- | --- |
@@ -102,6 +120,10 @@ MSAA 改善几何边缘，线性 mip 与各向异性过滤改善已有 mip 链�
 | PalcolorMinimap_Draw | 0x40DF00 | 延迟至 HUD 捕获，避免小地图内容遗漏 |
 | PalScreenEffect_Draw | 0x41F950 | 保留小地图 → 屏幕效果 → CEGUI 的原始顺序 |
 | RW SetSamplerState | 0x768690 | 双眼期间强制过滤，经原包装函数同步 RenderWare 缓存，桌面绘制前恢复 |
+| CameraTask_InitFromCameraRecord | 0x592680 | 原任务初始化后提取终点并排队切镜，thiscall |
+| VideoMemoryRasterListRelease | 0x76D100 | 原生 Reset 前释放缓存的 D3D9 资源，cdecl |
+| Direct3DCreate9 IAT | 0x84180C | 核对导入指针后替换工厂，仅在 VR GPU 传输启用时 |
+| frame threshold fcomp / constant | 0x40939B / 0x841988 | 核对 D8 1D 与原操作数后重定向门槛 |
 | Actor control / Camera manager globals | 0x8E4174 / 0x90F124 | 控制锁及 active camera[12] 的任务完成状态 |
 | dialog_IsVisible | 0x4BB380 | UIFrameManager[109] 的场景对话框可见状态 |
 | D3D9 device / scene-active globals | 0x950DE8 / 0x950E18 | 读取设备并与引擎 BeginScene / EndScene 同步 |
@@ -121,11 +143,14 @@ cmake -S . -B build -A Win32 -DPAL4_INJECT_ENABLE_DEV_PUBLISH=OFF
 cmake --build build --config Debug --parallel 6
 ctest --test-dir build -C Debug --output-on-failure
 .\build\Debug\pal4_vr_tests.exe --graphics
+.\build\Debug\pal4_vr_tests.exe --gpu
 .\build\Debug\vr_probe.exe
 ```
 
 普通 CTest 不要求 SteamVR。可选 `--graphics` 使用真实 D3D9 / D3D11 设备，验证像素、透明度、
-MSAA resolve 和持有 D3D11 纹理时 D3D9 Reset。probe 必须读到有效头部姿态且双眼 Submit 成功才返回 0。
+MSAA resolve 和持有 D3D11 纹理时 D3D9 Reset。`--gpu` 要求 Windows D3D9On12，验证 MANAGED 纹理、
+两眼不同像素、三组纹理循环复用、尺寸变化、MSAA resolve 和保留 D3D12 提交纹理时的 D3D9 Reset。
+普通测试还校验帧门槛补丁的指纹拒绝、只改操作数及模式恢复。probe 必须读到有效头部姿态且双眼 Submit 成功才返回 0。
 
 `cli.exe --pid <PID> state` 提供：
 
@@ -135,7 +160,14 @@ MSAA resolve 和持有 D3D11 纹理时 D3D9 Reset。probe 必须读到有效头�
 - `vr_input_available`、`vr_force_theater`；
 - `vr_eye_width/height`、`vr_msaa_applied`、`vr_anisotropy_applied`：实际画质；
 - `vr_story_locked`、`vr_world_scale`、`vr_ui_anchor=room`：舒适模式及 UI；
-- `vr_transfer_ms` 单帧读回及上传时间，**不是整帧耗时或头显刷新率**；
+- `vr_transfer_path`：d3d9on12_gpu / d3d9_readback_d3d11，`vr_gpu_error` 解释兼容回退；
+- `vr_ui_visible`、`vr_story_camera`、`vr_story_cuts`：UI 开关、镜头模式、已应用的切镜数；
+- `vr_transfer_ms`、`vr_readback_ms`、`vr_upload_ms`：CPU 侧传输调用耗时；GPU 路径仅 HUD / 大屏有读回；
+- `vr_world_cpu_ms`、`vr_desktop_cpu_ms`、`vr_frame_work_ms`：世界绘制及 WaitGetPoses 之后到提交的 CPU 耗时；
+- `vr_desktop_mirrored`、`vr_buffer_allocations`（兼容桥）、`vr_device_resets`：缓存 / 镜像状态；
+- `vr_frame_pacing`、`vr_display_hz`、`vr_compositor_interval_ms`、`vr_compositor_gpu_ms`、
+  `vr_reprojection_flags`、`vr_motion_smoothing`：帧调度及 SteamVR 上一帧指标。
+  **局部 CPU 工作耗时不是完整帧间隔，D3D12 compositor GPU 时间也不覆盖全部 D3D9On12 工作**；
 - `vr_error` 具体初始化、跟踪、投影、传输或提交错误。
 
 Debug 可设置 `PAL4_VR_DIAGNOSTIC=1`，用固定头姿与左右眼间距验证真实游戏渲染：
@@ -143,25 +175,26 @@ Debug 可设置 `PAL4_VR_DIAGNOSTIC=1`，用固定头姿与左右眼间距验证
 此模式不连接头显，`vr_active=0`、`vr_diagnostic=1`；Release 忽略环境变量。
 检查 HUD 透明度时使用 BMP 原始 alpha 字节，部分查看器会丢弃 BMP alpha。
 
-2026-09-27 已在 VRGlass 上验证真实定位、双眼提交、探索场景；用户确认画面与转头正常。
-本机曾因前台是 ChatGPT 导致手柄确认消息发往错误窗口；改为定向窗口消息后，
-用户再次确认手柄 A 可正常交互。F9 回正、F10 大屏切换也已通过真实运行库消息路径验证。
-Debug / Release 各四组 CTest 全部通过；真实 D3D 纹理测试通过。诊断帧确认小地图内容已进入 HUD，
-其 1280×720 纹理有 848,915 个全透明像素；缺失 OpenVR loader 的 Release 进程保持桌面菜单可操作，
-并明确报告 unavailable 与 Win32 126，未崩溃。
-已验证的性能样本为 1280×720 下 Debug 传输约 10–17 ms，场景、GPU 负载及构建模式会影响结果。
-兼容桥仍需 CPU 读回，另有左右眼和桌面三次世界绘制，不能据此声称稳定达到头显原生刷新率。
-上述性能是首版样本，不代表新版高分辨率成本。性能不足时先降低 VR 每眼分辨率比例与 VR MSAA；战斗、所有剧情与长时间舒适性仍需逐场景体验验证。
+## 实机验证与已知范围
 
-本次画质 / 舒适模式更新的验证：
+2026-09-27～28 在 VRGlass 上确认定位、双眼提交、探索和剧情。用户已确认：
 
-- Debug / Release 各四组 CTest 通过；真实 D3D 测试增加 1440×1600 独立颜色 / 深度目标、
-  MSAA 捕获像素校验、释放后 Reset；相机冻结 / 解除 / 换场景、面板固定 / 回正与配置校验通过。
-- 游戏诊断图确认为 1440×1600 双眼和 1280×720 透明 HUD，角色与世界完整显示。
-- VRGlass 的实际推荐每眼尺寸为 1960×1960，运行库报告 4× MSAA、16× 各向异性过滤、
-  场景大小 2 倍。后山禁地连续提交超过 3,900 个立体帧，无 VR 错误或崩溃记录。
-- 原生相机序列已触发；运行状态保持 `third_person` 且 `vr_story_locked=1`。
-  这证明剧情识别 / 模式生效，不替代用户对画质、面板可读性和眩晕的体验判断。
-- 本机该场景的 Release 纹理传输样本约 30–34 ms，仅传输就已超过 90 Hz 的帧预算。
-  如卡顿，先尝试 `vr_render_scale=0.75`（本机为 1470×1470）和 2× MSAA；
-  CPU 读回仍是后续性能优化项，本版本不承诺原生刷新率。
+- 手柄 A 可以正常对话；UI 固定在空间中；抗锯齿和场景大小改善。
+- GPU 直传版本双眼正常，L3＋R3 可以隐藏并再次恢复 UI，快速转镜头的残影有所减轻。
+- 对白无声时，确认原生语音开关为 0；恢复后 43100 / 43101 等配音创建成功，用户确认可听到。
+  原生窗口过程在 V key-up 切换此开关，与音量倍率独立，背景音乐 / 音效不受它影响。
+
+在 1960×1960 / 眼、4× MSAA、16× AF 下，旧版兼容传输约 30–34 ms；
+复用资源及桌面镜像后传输约 16 ms、渲染工作约 21 ms。GPU 直传隐藏 UI 的有效采样为
+渲染工作中位数 3.3 ms、最大 8.16 ms，双眼 CPU 读回为 0；该轮仍受原生 60 Hz 门槛限制，实际约 59 次提交/秒。
+取消原生门槛后的另一轮剧情 / UI 显示采样为工作中位数 5.09 ms、最大 13.24 ms，实际约 76 次提交/秒；
+SteamVR 仍报告运动平滑。因此不能宣称已稳定达到 90 Hz，也不能宣称残影完全消除。
+后台暂停时状态保留最后一帧，采样必须同时确认 `vr_frames` 增长，避免将陈旧状态当作新结果。
+不同剧情 / UI、GPU 负载、SteamVR 补帧策略都会影响结果；性能不足时可降低每眼分辨率比例与 MSAA。
+本版本没有 TAA 或人为残影叠加；运动平滑会在物体遮挡边缘产生伪影，但还需结合具体场景判断所有残影来源。
+
+Debug / Release 各四组 CTest 全部通过；Release 原生图形与 GPU 图形测试均通过。
+测试覆盖数学、相机端点切换、空间 HUD、组合键、配置、原生 D3D9 / D3D11 与 D3D9On12 图像像素和 Reset。
+实机已运行多次剧情切镜，尚未穷尽所有剧情、战斗和长时间舒适性。原安装与原存档不由测试程序修改。
+
+V 配音冲突静态证据：原生 WndProc 在 0x40A5FC 判断内部键码 86 / 118，在 0x40A689～0x40A71F 切换 palGlobalData+20。内部 UI seam 的 V 按压已验证不会改变这个开关。

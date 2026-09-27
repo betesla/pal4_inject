@@ -105,6 +105,8 @@ bool HookManager::Initialize(std::string* error) {
         case HookId::vr_minimap_draw:
         case HookId::vr_screen_effect_draw:
         case HookId::vr_sampler_state:
+        case HookId::vr_camera_task_init:
+        case HookId::vr_device_release:
         case HookId::process_ui_event:
         case HookId::handle_ui_message:
         case HookId::ui_frame_manager_set_cursor:

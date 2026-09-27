@@ -3,7 +3,8 @@
 namespace pal4::inject {
 const vrmath::RwMatrix &VrComfortCamera::Select(const vrmath::RwMatrix &native,
                                                 std::uintptr_t scene, bool story,
-                                                std::uint64_t now_ms) {
+                                                std::uint64_t now_ms,
+                                                const vrmath::RwMatrix* shot) {
     if (!valid_ || scene_ != scene) {
         observer_ = native;
         scene_ = scene;
@@ -14,6 +15,7 @@ const vrmath::RwMatrix &VrComfortCamera::Select(const vrmath::RwMatrix &native,
     if (story) {
         locked_ = true;
         release_at_ = 0;
+        if (shot) observer_ = *shot;
     } else if (locked_) {
         // Keep the same viewpoint between dialogue lines and while the native
         // camera finishes restoring its exploration pose.

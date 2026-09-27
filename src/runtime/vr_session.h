@@ -14,7 +14,8 @@ class VrSession {
     bool Initialize(const std::filesystem::path &api_path, std::string *error);
     void Shutdown();
     bool WaitFrame(bool recenter, std::string *error);
-    bool Submit(void *left, void *right, std::string *error);
+    bool Submit(void *left, void *right, std::string *error,
+                vr::ETextureType type = vr::TextureType_DirectX);
     bool ShowPanel(void *texture, bool theater, const VrSettings &settings, std::string *error,
                    bool story = false);
     void RecommendedSize(uint32_t *width, uint32_t *height) const;
@@ -34,6 +35,8 @@ class VrSession {
                                !overlay_->IsDashboardVisible());
     }
     int AdapterIndex() const;
+    vr::Compositor_FrameTiming Timing() const;
+    float DisplayFrequency() const;
     vrmath::Pose RelativeHead(float max_translation) const;
     vrmath::Pose EyeToHead(int eye) const;
     void ProjectionRaw(int eye, float *l, float *r, float *t, float *b) const;

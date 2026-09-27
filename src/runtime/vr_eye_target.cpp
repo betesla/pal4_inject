@@ -13,6 +13,11 @@ VrEyeSize ChooseVrEyeSize(uint32_t width, uint32_t height, float scale, uint32_t
 }
 bool VrEyeTarget::Create(IDirect3DDevice9 *device, uint32_t width, uint32_t height, float scale,
                          int requested_samples, std::string *error) {
+    if (color_ && depth_ && owner_ == device && requested_width_ == width &&
+        requested_height_ == height && requested_scale_ == scale &&
+        requested_samples_ == requested_samples)
+        return true;
+    Release();
     D3DCAPS9 caps{};
     D3DDEVICE_CREATION_PARAMETERS creation{};
     Microsoft::WRL::ComPtr<IDirect3D9> d3d;
@@ -49,6 +54,11 @@ bool VrEyeTarget::Create(IDirect3DDevice9 *device, uint32_t width, uint32_t heig
                 SUCCEEDED(device->CreateDepthStencilSurface(size_.width, size_.height, format, msaa,
                                                             0, TRUE, &depth_, nullptr))) {
                 samples_ = samples;
+                owner_ = device;
+                requested_width_ = width;
+                requested_height_ = height;
+                requested_scale_ = scale;
+                requested_samples_ = requested_samples;
                 return true;
             }
         }
@@ -58,6 +68,11 @@ bool VrEyeTarget::Create(IDirect3DDevice9 *device, uint32_t width, uint32_t heig
     if (error)
         *error = "VR eye color/depth allocation failed";
     return false;
+}
+void VrEyeTarget::Release() {
+    color_.Reset();
+    depth_.Reset();
+    owner_ = nullptr;
 }
 bool VrEyeTarget::BindAndClear(IDirect3DDevice9 *device, D3DCOLOR color) {
     const D3DVIEWPORT9 viewport{0, 0, size_.width, size_.height, 0, 1};

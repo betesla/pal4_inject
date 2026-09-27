@@ -656,10 +656,18 @@ void DrawVideoPage(LauncherUiState* const state) {
     ImGui::Checkbox("启用 VR（下次启动生效）", &state->inject_settings.vr.enabled);
     if (state->inject_settings.vr.enabled) {
         ImGui::TextWrapped("先连接头显并启动 SteamVR。探索场景使用双眼立体画面，其他界面使用虚拟大屏。F9 回正，F10 切换大屏。仍使用普通手柄或键鼠操作。");
+        ImGui::Checkbox("GPU 高性能传输（重启生效）", &state->inject_settings.vr.gpu_transfer);
+        ImGui::TextDisabled("如出现渲染兼容问题，可关闭此项使用兼容传输。L3＋R3 隐藏 / 恢复场景 UI。");
         float world_scale = 100.0F / state->inject_settings.vr.units_per_meter;
         if (ImGui::SliderFloat("场景大小", &world_scale, 0.5F, 4.0F, "%.2f 倍"))
             state->inject_settings.vr.units_per_meter = 100.0F / world_scale;
-        ImGui::Checkbox("剧情固定观察位置（保留立体与转头）", &state->inject_settings.vr.lock_story_camera);
+        const char* story_modes[]{"瞬移切镜（推荐）", "固定观察位置", "原版连续运镜"};
+        int story_mode = !state->inject_settings.vr.lock_story_camera ? 2 :
+            (state->inject_settings.vr.snap_story_camera ? 0 : 1);
+        if (ImGui::Combo("剧情镜头", &story_mode, story_modes, 3)) {
+            state->inject_settings.vr.lock_story_camera = story_mode != 2;
+            state->inject_settings.vr.snap_story_camera = story_mode == 0;
+        }
         ImGui::SliderFloat("每眼分辨率比例", &state->inject_settings.vr.render_scale, 0.5F, 1.5F, "%.2f 倍");
         const auto quality_combo = [](const char* label, int* value, const int* choices, int count) {
             const std::string preview = *value ? std::to_string(*value) + "x" : "关闭";

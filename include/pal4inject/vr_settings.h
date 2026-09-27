@@ -10,5 +10,7 @@ struct VrSettings {
     int msaa_samples = 4;
     int anisotropy = 16;
     bool lock_story_camera = true;
+    bool snap_story_camera = true;
+    bool gpu_transfer = true;
 };
 } // namespace pal4::inject

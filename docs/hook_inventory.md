@@ -148,5 +148,8 @@
 | vr_minimap_draw | 0x40DF00 | 5 | 204 |
 | vr_screen_effect_draw | 0x41F950 | 6 | 205 |
 | vr_sampler_state | 0x768690 | 5 | 206 |
+| vr_camera_task_init | 0x592680 | 6 | 207 |
+| vr_device_release | 0x76D100 | 6 | 208 |
 
-默认 replace_with_fallback，任意安装失败不阻断普通游戏启动，但 VR 要求全部可用。世界、UI、小地图和屏幕效果为 thiscall；呈现、退出和 sampler setter 为 cdecl。设置关闭时透传原函数，VR 证据和生命周期见 [VR 文档](vr.md)。
+默认 replace_with_fallback，任意安装失败不阻断普通游戏启动，但 VR 要求全部可用。世界、UI、小地图、屏幕效果和相机任务为 thiscall；呈现、退出、sampler setter 和设备释放为 cdecl。
+另有启用 VR 时的帧门槛操作数补丁（0x40939B）和启用 GPU 传输时的 Direct3DCreate9 IAT 替换（0x84180C），均核对原值；详见 VR 文档。设置关闭时透传原函数，VR 证据和生命周期见 [VR 文档](vr.md)。

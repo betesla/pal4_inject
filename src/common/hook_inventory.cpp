@@ -6,6 +6,12 @@ namespace pal4::inject {
 
 std::vector<HookDescriptor> BuildHookInventorySkeleton() {
     return {
+        {HookId::vr_camera_task_init, ida::kVrCameraTaskInit, CallingConvention::thiscall_call,
+         HookMode::replace_with_fallback, {0x81, 0xEC, 0x18, 0x01, 0x00, 0x00},
+         6, nullptr, nullptr, 207, false},
+        {HookId::vr_device_release, ida::kVrDeviceRelease, CallingConvention::cdecl_call,
+         HookMode::replace_with_fallback, {0x8B, 0x0D, 0x18, 0x39, 0x95, 0x00},
+         6, nullptr, nullptr, 208, false},
         {HookId::vr_sampler_state, ida::kVrSamplerState, CallingConvention::cdecl_call,
          HookMode::replace_with_fallback, {0x8B, 0x4C, 0x24, 0x04, 0x56},
          5, nullptr, nullptr, 206, false},

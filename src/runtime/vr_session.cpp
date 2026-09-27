@@ -137,13 +137,13 @@ bool VrSession::WaitFrame(bool recenter, std::string *error) {
     }
     return true;
 }
-bool VrSession::Submit(void *left, void *right, std::string *error) {
+bool VrSession::Submit(void *left, void *right, std::string *error, vr::ETextureType type) {
     if (!Ready() || !left || !right)
         return Error(error, "stereo texture pair is incomplete");
     if (diagnostic_)
         return true;
-    vr::Texture_t textures[2]{{left, vr::TextureType_DirectX, vr::ColorSpace_Gamma},
-                              {right, vr::TextureType_DirectX, vr::ColorSpace_Gamma}};
+    vr::Texture_t textures[2]{{left, type, vr::ColorSpace_Gamma},
+                              {right, type, vr::ColorSpace_Gamma}};
     const auto l = compositor_->Submit(vr::Eye_Left, &textures[0]);
     const auto r = compositor_->Submit(vr::Eye_Right, &textures[1]);
     compositor_->PostPresentHandoff();
@@ -188,6 +188,18 @@ void VrSession::ClearFrame() {
     HidePanel();
     if (compositor_)
         compositor_->ClearLastSubmittedFrame();
+}
+vr::Compositor_FrameTiming VrSession::Timing() const {
+    vr::Compositor_FrameTiming timing{};
+    timing.m_nSize = sizeof(timing);
+    if (compositor_)
+        compositor_->GetFrameTiming(&timing, 1);
+    return timing;
+}
+float VrSession::DisplayFrequency() const {
+    return system_ ? system_->GetFloatTrackedDeviceProperty(vr::k_unTrackedDeviceIndex_Hmd,
+                                                            vr::Prop_DisplayFrequency_Float)
+                   : 0.0F;
 }
 int VrSession::AdapterIndex() const {
     int32_t index = diagnostic_ ? 0 : -1;

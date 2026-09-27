@@ -1,9 +1,9 @@
 #include "vr_texture_bridge.h"
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <dxgi.h>
 #include <fstream>
-#include <vector>
 
 namespace pal4::inject {
 using Microsoft::WRL::ComPtr;
@@ -53,10 +53,32 @@ bool VrTextureBridge::Initialize(int index, std::string *error) {
     return true;
 }
 void VrTextureBridge::Shutdown() {
+    ReleaseD3d9Resources();
     for (auto &t : textures_)
         t.Reset();
     context_.Reset();
     device_.Reset();
+}
+void VrTextureBridge::ReleaseD3d9Resources() {
+    for (auto &buffer : readbacks_)
+        buffer = {};
+}
+bool VrTextureBridge::Mirror(IDirect3DDevice9 *device, IDirect3DSurface9 *source,
+                             IDirect3DSurface9 *desktop) {
+    if (readbacks_[right].resolve)
+        source = readbacks_[right].resolve.Get();
+    D3DSURFACE_DESC from{}, to{};
+    if (!source || !desktop || FAILED(source->GetDesc(&from)) || FAILED(desktop->GetDesc(&to)) ||
+        to.MultiSampleType != D3DMULTISAMPLE_NONE)
+        return false;
+    const double scale = (std::min)(double(to.Width) / from.Width, double(to.Height) / from.Height);
+    const LONG w = static_cast<LONG>(from.Width * scale),
+               h = static_cast<LONG>(from.Height * scale);
+    RECT area{(static_cast<LONG>(to.Width) - w) / 2, (static_cast<LONG>(to.Height) - h) / 2, 0, 0};
+    area.right = area.left + w;
+    area.bottom = area.top + h;
+    return SUCCEEDED(device->ColorFill(desktop, nullptr, 0xFF000000)) &&
+           SUCCEEDED(device->StretchRect(source, nullptr, desktop, &area, D3DTEXF_LINEAR));
 }
 bool VrTextureBridge::SaveBmp(Slot slot, const std::filesystem::path &path, std::string *error) {
     if (slot < left || slot >= count || !device_ || !textures_[slot])
@@ -111,38 +133,39 @@ bool VrTextureBridge::Capture(IDirect3DDevice9 *dev, IDirect3DSurface9 *src, Slo
     if (desc.Format != D3DFMT_A8R8G8B8 && desc.Format != D3DFMT_X8R8G8B8)
         return !Failed(E_NOTIMPL, "VR requires a 32-bit A8R8G8B8/X8R8G8B8 game render target",
                        error);
-    ComPtr<IDirect3DSurface9> resolve, staging;
+    auto &buffer = readbacks_[slot];
+    if (buffer.owner != dev || buffer.desc.Width != desc.Width ||
+        buffer.desc.Height != desc.Height || buffer.desc.Format != desc.Format ||
+        buffer.desc.MultiSampleType != desc.MultiSampleType) {
+        buffer = {};
+        buffer.owner = dev;
+        buffer.desc = desc;
+    }
     IDirect3DSurface9 *readable = src;
     if (desc.MultiSampleType != D3DMULTISAMPLE_NONE) {
-        if (Failed(dev->CreateRenderTarget(desc.Width, desc.Height, desc.Format,
-                                           D3DMULTISAMPLE_NONE, 0, FALSE, &resolve, nullptr),
-                   "MSAA resolve allocation", error))
-            return false;
-        if (Failed(dev->StretchRect(src, nullptr, resolve.Get(), nullptr, D3DTEXF_NONE),
+        if (!buffer.resolve) {
+            if (Failed(dev->CreateRenderTarget(desc.Width, desc.Height, desc.Format,
+                                               D3DMULTISAMPLE_NONE, 0, FALSE, &buffer.resolve,
+                                               nullptr),
+                       "MSAA resolve allocation", error))
+                return false;
+            ++allocations_;
+        }
+        if (Failed(dev->StretchRect(src, nullptr, buffer.resolve.Get(), nullptr, D3DTEXF_NONE),
                    "MSAA resolve", error))
             return false;
-        readable = resolve.Get();
+        readable = buffer.resolve.Get();
     }
-    if (Failed(dev->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format,
-                                                D3DPOOL_SYSTEMMEM, &staging, nullptr),
-               "readback allocation", error))
-        return false;
-    if (Failed(dev->GetRenderTargetData(readable, staging.Get()), "D3D9 readback", error))
-        return false;
-    D3DLOCKED_RECT locked{};
-    if (Failed(staging->LockRect(&locked, nullptr, D3DLOCK_READONLY), "readback lock", error))
-        return false;
-    std::vector<uint32_t> pixels(static_cast<size_t>(desc.Width) * desc.Height);
-    for (UINT y = 0; y < desc.Height; ++y) {
-        auto *row = pixels.data() + static_cast<size_t>(y) * desc.Width;
-        std::memcpy(row,
-                    static_cast<const char *>(locked.pBits) + static_cast<size_t>(y) * locked.Pitch,
-                    static_cast<size_t>(desc.Width) * 4);
-        if (opaque || desc.Format == D3DFMT_X8R8G8B8)
-            for (UINT x = 0; x < desc.Width; ++x)
-                row[x] |= 0xFF000000U;
+    if (!buffer.staging) {
+        if (Failed(dev->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format,
+                                                    D3DPOOL_SYSTEMMEM, &buffer.staging, nullptr),
+                   "readback allocation", error))
+            return false;
+        ++allocations_;
     }
-    staging->UnlockRect();
+    const auto readback_start = std::chrono::steady_clock::now();
+    if (Failed(dev->GetRenderTargetData(readable, buffer.staging.Get()), "D3D9 readback", error))
+        return false;
     D3D11_TEXTURE2D_DESC td{};
     if (textures_[slot])
         textures_[slot]->GetDesc(&td);
@@ -160,9 +183,31 @@ bool VrTextureBridge::Capture(IDirect3DDevice9 *dev, IDirect3DSurface9 *src, Slo
                    "VR texture allocation", error))
             return false;
     }
-    context_->UpdateSubresource(textures_[slot].Get(), 0, nullptr, pixels.data(), desc.Width * 4,
-                                0);
+    D3DLOCKED_RECT locked{};
+    const bool mask_alpha = opaque || desc.Format == D3DFMT_X8R8G8B8;
+    if (Failed(buffer.staging->LockRect(&locked, nullptr, mask_alpha ? 0 : D3DLOCK_READONLY),
+               "readback lock", error))
+        return false;
+    // Drivers may defer the GPU copy until LockRect; include that wait in readback.
+    const auto upload_start = std::chrono::steady_clock::now();
+    last_readback_ms_ =
+        std::chrono::duration<double, std::milli>(upload_start - readback_start).count();
+    // Upload directly from the pitched staging surface. UpdateSubresource copies
+    // the data before returning; no extra full-image allocation/copy is needed.
+    if (mask_alpha) {
+        for (UINT y = 0; y < desc.Height; ++y) {
+            auto *row = reinterpret_cast<uint32_t *>(static_cast<char *>(locked.pBits) +
+                                                     static_cast<size_t>(y) * locked.Pitch);
+            for (UINT x = 0; x < desc.Width; ++x)
+                row[x] |= 0xFF000000U;
+        }
+    }
+    context_->UpdateSubresource(textures_[slot].Get(), 0, nullptr, locked.pBits, locked.Pitch, 0);
+    buffer.staging->UnlockRect();
     context_->Flush();
+    last_upload_ms_ =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - upload_start)
+            .count();
     last_transfer_ms_ =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     return true;

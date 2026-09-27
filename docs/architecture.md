@@ -312,4 +312,4 @@
 
 ## VR 模块
 
-vr_math 负责可测试的姿态与投影；vr_comfort 负责剧情固定视点与空间面板锚点；vr_eye_target 按 SteamVR 推荐尺寸创建帧内双眼渲染目标并协商 MSAA；vr_session 管理 OpenVR 生命周期、输入所有权与 overlay；vr_texture_bridge 管理 D3D9 到 D3D11 纹理传输；vr_runtime 组织世界双眼渲染、HUD、桌面恢复与退出。游戏逻辑只推进一次，VR 资源只在渲染线程释放。详见 [VR 架构与证据](vr.md)。
+vr_math 负责可测试的姿态与投影；vr_comfort / vr_story_camera 负责剧情瞬移视点与空间面板锚点；vr_eye_target 缓存按 SteamVR 推荐尺寸创建的双眼目标并协商 MSAA；vr_session 管理 OpenVR 生命周期、输入所有权与 overlay；vr_texture_bridge 管理兼容传输，vr_gpu_bridge 管理 D3D9On12 GPU 直传和 fence，vr_frame_pacing 解除仅 VR 会话内的 60 Hz 门槛；vr_runtime 组织世界双眼渲染、HUD、桌面恢复与退出。游戏逻辑只推进一次，VR 资源只在渲染线程释放。详见 [VR 架构与证据](vr.md)。

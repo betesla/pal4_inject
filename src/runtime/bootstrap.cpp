@@ -21,6 +21,7 @@
 #include "pal4inject/runtime_paths.h"
 #include "pal4inject/script_mode_override.h"
 #include "runtime_preferences.h"
+#include "vr_runtime.h"
 #include "runtime_state.h"
 
 namespace pal4::inject {
@@ -186,6 +187,7 @@ DWORD WINAPI RuntimeBootstrapThread(LPVOID) {
         }
     }
 
+    InitializeVrGraphicsFactory();
     const bool pipe_ok = StartIpcServer(&error);
     if (!pipe_ok) {
         state.SetLastError(error);
