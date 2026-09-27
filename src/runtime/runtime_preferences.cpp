@@ -1,4 +1,5 @@
 #include "runtime_preferences.h"
+#include "vr_runtime.h"
 
 #include "cegui_renderer_hooks.h"
 #include "d3d9_quality_hooks.h"
@@ -179,6 +180,7 @@ bool LoadPersistedRuntimePreferences(std::string* error) {
         return false;
     }
 
+    ConfigureVr(settings.vr);
     for (const auto& hook : settings.hooks) {
         GetRuntimeState().SetPreferredActiveHookMode(hook.id, hook.active_mode);
         GetRuntimeState().SetHookLogEnabled(hook.id, hook.log_enabled);

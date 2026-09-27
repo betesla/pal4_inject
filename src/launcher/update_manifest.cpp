@@ -64,6 +64,8 @@ bool IsManagedPath(const std::string_view path) noexcept {
     // executables or DLLs remain outside the explicit ownership list.
     return path == "PAL4.exe" || path == "PAL4Plus.exe" ||
         path == "pal4_inject/runtime.dll" || path == "pal4_inject/cli.exe" ||
+        path == "pal4_inject/openvr_api.dll" || path == "pal4_inject/OPENVR_LICENSE.txt" ||
+        path == "pal4_inject/vr_probe.exe" ||
         path == "pal4_inject/THIRD_PARTY_NOTICES.txt" ||
         path == "pal4_inject/rtx_remix_compatibility.conf" || path == "PAL4_inject.exe";
 }

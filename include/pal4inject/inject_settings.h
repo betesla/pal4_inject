@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "pal4inject/gamepad.h"
+#include "pal4inject/vr_settings.h"
 #include "pal4inject/types.h"
 
 namespace pal4::inject {
@@ -18,6 +19,7 @@ struct PersistedHookSetting {
 };
 
 struct InjectPersistedSettings {
+    VrSettings vr;
     ScriptMode script_mode = ScriptMode::csb;
     MsaaLevel msaa_level = MsaaLevel::off;
     BinkScalingMode bink_scaling_mode = BinkScalingMode::fit;

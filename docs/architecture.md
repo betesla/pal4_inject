@@ -309,3 +309,7 @@
   - 当前 Phase 1 修复会在 `LoadFontFile` 成功创建已知 dynamic 字体后，保持 `NativeHorzRes=800 / NativeVertRes=600`，再按中央有效 UI 区域尺寸重发 `notifyScreenResolution`
   - 不再在 `CEGUI_System_Initialize` 返回后立刻枚举字体对象，避免早期探针触发 `abort(0)` / 非正常终止
   - 上游 CEGUI 源码还显示：dynamic font glyph atlas 由 `fontName + "_auto_glyph_images"` 这类 imageset 承载，renderer 侧可以进一步按字体 atlas texture 做专项处理
+
+## VR 模块
+
+vr_math 负责可测试的姿态与投影；vr_session 管理 OpenVR 生命周期、输入所有权与 overlay；vr_texture_bridge 管理 D3D9 到 D3D11 纹理传输；vr_runtime 组织世界双眼渲染、HUD、桌面恢复与退出。游戏逻辑只推进一次，VR 资源只在渲染线程释放。详见 [VR 架构与证据](vr.md)。

@@ -28,7 +28,7 @@ $notes = Get-ReleaseNotes -Version "v0.2.3" -ReleaseNotesPath $notesPath
 if ($notes -notmatch '[\u4e00-\u9fff]') { throw "Test fixture must contain Chinese text." }
 $result = Invoke-GitHubJson -Method Post -Uri "https://example.invalid" -Headers @{} -Body @{body=$notes;name="v0.2.3"}
 Assert-ReleaseNotesMatch -Expected $notes -Actual $result.body -Platform "mock"
-Assert-ReleaseNotesMatch -Expected $notes -Actual ($notes.Replace("`n", "`r`n")) -Platform "mock"
+Assert-ReleaseNotesMatch -Expected $notes -Actual ($notes.Replace("`r`n", "`n").Replace("`n", "`r`n")) -Platform "mock"
 $rejected = $false
 try {
     Assert-ReleaseNotesMatch -Expected $notes -Actual ($notes -replace '[\u4e00-\u9fff]', '?') -Platform "mock"

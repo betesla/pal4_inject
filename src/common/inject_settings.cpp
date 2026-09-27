@@ -53,6 +53,11 @@ std::filesystem::path LegacyInjectPanelSettingsPath() {
 std::string FormatInjectPersistedSettings(const InjectPersistedSettings& settings) {
     std::ostringstream out;
     out << "version=" << kSettingsVersion << '\n';
+    out << "vr_enabled=" << (settings.vr.enabled ? "1" : "0") << '\n';
+    out << "vr_units_per_meter=" << settings.vr.units_per_meter << '\n';
+    out << "vr_max_head_translation=" << settings.vr.max_head_translation << '\n';
+    out << "vr_panel_distance=" << settings.vr.panel_distance << '\n';
+    out << "vr_panel_width=" << settings.vr.panel_width << '\n';
     out << "script_mode=" << ToString(settings.script_mode) << '\n';
     out << "msaa_level=" << ToString(settings.msaa_level) << '\n';
     out << "bink_scaling_mode=" << ToString(settings.bink_scaling_mode) << '\n';
@@ -133,6 +138,43 @@ bool ParseInjectPersistedSettings(
         const auto value = TrimAscii(trimmed.substr(equals + 1));
         if (key == "version") {
             version = std::atoi(value.c_str());
+            continue;
+        }
+        if (key == "vr_enabled") {
+            if (value == "1" || value == "true" || value == "on") {
+                out->vr.enabled = true;
+            } else if (value == "0" || value == "false" || value == "off") {
+                out->vr.enabled = false;
+            } else {
+                if (error) *error = "invalid vr_enabled value: " + value;
+                return false;
+            }
+            continue;
+        }
+        if (key == "vr_units_per_meter" || key == "vr_max_head_translation" ||
+            key == "vr_panel_distance" || key == "vr_panel_width") {
+            char* end = nullptr;
+            const float parsed = std::strtof(value.c_str(), &end);
+            float minimum = 0.5F, maximum = 6.0F;
+            float* target = &out->vr.panel_width;
+            if (key == "vr_units_per_meter") {
+                minimum = 1;
+                maximum = 1000;
+                target = &out->vr.units_per_meter;
+            } else if (key == "vr_max_head_translation") {
+                minimum = 0;
+                maximum = 2;
+                target = &out->vr.max_head_translation;
+            } else if (key == "vr_panel_distance") {
+                maximum = 5;
+                target = &out->vr.panel_distance;
+            }
+            if (!end || end == value.c_str() || *end != '\0' || !std::isfinite(parsed) ||
+                parsed < minimum || parsed > maximum) {
+                if (error) *error = "invalid " + key + " value: " + value;
+                return false;
+            }
+            *target=parsed;
             continue;
         }
         if (key == "script_mode") {

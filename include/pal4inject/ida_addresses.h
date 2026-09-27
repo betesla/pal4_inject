@@ -9,6 +9,26 @@ namespace pal4::inject::ida {
 
 inline constexpr std::uint32_t kLaunchExeBase = pal4::ida::kLaunchExeBase;
 
+// Verified in IDA for the VR rendering path; see docs/vr.md.
+inline constexpr std::uint32_t kVrWorldDraw = 0x519C50;
+inline constexpr std::uint32_t kVrUiDraw = 0x4BF240;
+inline constexpr std::uint32_t kVrShowRaster = 0x408200;
+inline constexpr std::uint32_t kVrShutdown = 0x4082C0;
+inline constexpr std::uint32_t kVrMinimapDraw = 0x40DF00;
+inline constexpr std::uint32_t kVrScreenEffectDraw = 0x41F950;
+inline constexpr std::uint32_t kVrBinkPlayerGlobal = 0x93CF40;
+inline constexpr std::uint32_t kVrBinkIsPlaying = 0x65CAD0;
+inline constexpr std::uint32_t kVrD3d9DeviceGlobal = 0x950DE8;
+inline constexpr std::uint32_t kVrD3d9SceneActiveGlobal = 0x950E18;
+inline constexpr std::uint32_t kVrRwCameraEndUpdate = 0x759E10;
+inline constexpr std::uint32_t kVrRwCameraClear = 0x759FD0;
+inline constexpr std::uint32_t kVrRwCameraSetViewWindow = 0x75A0A0;
+inline constexpr std::uint32_t kVrRwCameraSetViewOffset = 0x759E30;
+inline constexpr std::uint32_t kVrRwFrameTransform = 0x75DB60;
+inline constexpr std::uint32_t kVrRwFrameUpdateObjects = 0x75D500;
+inline constexpr std::uint32_t kVrRwD3d9SetTransform = 0x7626B0;
+inline constexpr std::uint32_t kVrFrameClearColor = 0x907928;
+
 inline constexpr std::uint32_t kProcessUiEvent = 0x411900;
 inline constexpr std::uint32_t kHandleUiMessageAndProcess = 0x4BF0E0;
 inline constexpr std::uint32_t kUiFrameManagerSetCursor = 0x4BBB70;

@@ -86,6 +86,12 @@ enum class HookId : std::uint8_t {
     ui_frame_manager_set_cursor,
     rw_camera_begin_update,
     main_camera_tail_follow_update,
+    vr_world_draw,
+    vr_ui_draw,
+    vr_show_raster,
+    vr_shutdown,
+    vr_minimap_draw,
+    vr_screen_effect_draw,
 };
 
 struct HookDescriptor {

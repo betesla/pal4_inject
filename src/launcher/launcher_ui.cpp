@@ -651,6 +651,17 @@ void DrawVideoPage(LauncherUiState* const state) {
     ImGui::TextUnformatted("渲染与过场");
     DrawBinkScalingSetting(state);
     DrawMsaaSetting(state);
+    ImGui::Spacing();
+    ImGui::SeparatorText("SteamVR 第三人称 VR");
+    ImGui::Checkbox("启用 VR（下次启动生效）", &state->inject_settings.vr.enabled);
+    if (state->inject_settings.vr.enabled) {
+        ImGui::TextWrapped("先连接头显并启动 SteamVR。探索场景使用双眼立体画面，其他界面使用虚拟大屏。F9 回正，F10 切换大屏。仍使用普通手柄或键鼠操作。");
+        ImGui::SliderFloat("世界单位 / 米", &state->inject_settings.vr.units_per_meter, 10.0F, 300.0F, "%.1f");
+        ImGui::SliderFloat("探头范围（米）", &state->inject_settings.vr.max_head_translation, 0.0F, 1.0F, "%.2f");
+        ImGui::SliderFloat("面板距离（米）", &state->inject_settings.vr.panel_distance, 0.5F, 5.0F, "%.1f");
+        ImGui::SliderFloat("面板宽度（米）", &state->inject_settings.vr.panel_width, 0.5F, 6.0F, "%.1f");
+        ImGui::TextWrapped("建议窗口模式、32 位色、先关闭 MSAA。每眼使用游戏渲染分辨率；可先用 1280×720。当前兼容传输路径需要显存读回，性能取决于实际帧时间。");
+    }
 }
 
 void DrawAudioPage(LauncherUiState* const state) {

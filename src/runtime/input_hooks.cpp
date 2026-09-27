@@ -1,4 +1,5 @@
 #include "input_hooks.h"
+#include "vr_runtime.h"
 
 #include <atomic>
 #include <cstdint>
@@ -794,7 +795,7 @@ bool __fastcall Hook_ProcessUiEvent(
     } else if (msg == WM_SETCURSOR) {
         ReassertGamepadCursorHidden();
     }
-    if (HandleGiTalkVolumeHotkeyMessage(msg, wparam, lparam)) {
+    if (HandleVrHotkey(msg, wparam, lparam) || HandleGiTalkVolumeHotkeyMessage(msg, wparam, lparam)) {
         ReadCurrentPalivEntry();
         return true;
     }
@@ -822,7 +823,7 @@ char __fastcall Hook_HandleUiMessageAndProcess(
         // this seam. Clear it again while gamepad input owns the cursor.
         ReassertGamepadCursorHidden();
     }
-    if (HandleGiTalkVolumeHotkeyMessage(msg, wparam, lparam)) {
+    if (HandleVrHotkey(msg, wparam, lparam) || HandleGiTalkVolumeHotkeyMessage(msg, wparam, lparam)) {
         ReadCurrentPalivEntry();
         return 1;
     }
@@ -1111,6 +1112,7 @@ void* GetReplacementForHook(const HookId id) {
         if (void* replacement = GetMovementCollisionReplacementForHook(id)) {
             return replacement;
         }
+        if (void* replacement = GetVrReplacementForHook(id)) return replacement;
         return GetCameraReplacementForHook(id);
     }
 }
@@ -1146,6 +1148,7 @@ void SetOriginalTrampoline(const HookId id, void* trampoline) {
         g_original_gi_talk = reinterpret_cast<GiTalkFn>(trampoline);
         break;
     default:
+        SetVrOriginalTrampoline(id, trampoline);
         SetCeguiRendererOriginalTrampoline(id, trampoline);
         SetCeguiFontOriginalTrampoline(id, trampoline);
         SetMinimapOriginalTrampoline(id, trampoline);

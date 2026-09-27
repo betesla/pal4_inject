@@ -12,6 +12,7 @@
 
 - 必需文件：`PAL4.exe`、`PAL4Plus.exe`、`pal4_inject/runtime.dll`、`pal4_inject/cli.exe`，必须成套更新。
 - schema 1 额外托管文件：`pal4_inject/rtx_remix_compatibility.conf`。当前标准发布脚本不打包此可选文件。
+- VR 分支额外托管 `pal4_inject/openvr_api.dll`、`pal4_inject/OPENVR_LICENSE.txt` 和 `pal4_inject/vr_probe.exe`；发布与更新使用同一文件清单，支持安装校验及失败回滚。
 - 随包更新 `pal4_inject/THIRD_PARTY_NOTICES.txt`，包含 JSON 与 ImGui 的完整许可。
 - 允许清理已停用的 `PAL4_inject.exe`。远程清单不能指定白名单以外的覆盖或删除路径。
 - `PAL4.exe` 随包更新并参与备份和回滚。不更新 `launch.exe`、存档、`config.cfg`、注入设置、日志或 MOD。安装事务不会改动它们；启动器会按原设置保存流程保存用户本次更改。

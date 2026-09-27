@@ -267,3 +267,7 @@ I:\PAL4\projects\pal4_inject\build\Debug\cli.exe --pid 1234 mem-write-scalar --i
     - 安全数据页写入 + 恢复
     - 代码页无 `unsafe` 写入拒绝
   - 若额外设置 `PAL4_INJECT_RUN_FULL_SCENARIOS=1`，则继续跑 `snapshot -> click` 驱动的 `NewGame` / `Exit` 完整菜单场景
+
+## SteamVR 第三人称 VR
+
+vr 分支支持 VR Glass 6DoF 等 SteamVR 头显，探索场景双眼渲染，菜单和战斗使用虚拟大屏。启动器视频页启用，F9 回正、F10 大屏，普通手柄操作。安装、配置、验证与性能说明见 [VR 文档](docs/vr.md)。

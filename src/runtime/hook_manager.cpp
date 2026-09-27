@@ -98,6 +98,12 @@ bool HookManager::Initialize(std::string* error) {
         HookRegistration registration{};
         registration.descriptor = descriptor;
         switch (descriptor.id) {
+        case HookId::vr_world_draw:
+        case HookId::vr_ui_draw:
+        case HookId::vr_show_raster:
+        case HookId::vr_shutdown:
+        case HookId::vr_minimap_draw:
+        case HookId::vr_screen_effect_draw:
         case HookId::process_ui_event:
         case HookId::handle_ui_message:
         case HookId::ui_frame_manager_set_cursor:

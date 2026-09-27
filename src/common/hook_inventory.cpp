@@ -6,6 +6,24 @@ namespace pal4::inject {
 
 std::vector<HookDescriptor> BuildHookInventorySkeleton() {
     return {
+        {HookId::vr_minimap_draw, ida::kVrMinimapDraw, CallingConvention::thiscall_call,
+         HookMode::replace_with_fallback, {0x83, 0xEC, 0x10, 0x53, 0x55, 0x56},
+         5, nullptr, nullptr, 204, false},
+        {HookId::vr_screen_effect_draw, ida::kVrScreenEffectDraw, CallingConvention::thiscall_call,
+         HookMode::replace_with_fallback, {0x56, 0x57, 0x8B, 0x7C, 0x24, 0x0C},
+         6, nullptr, nullptr, 205, false},
+        {HookId::vr_world_draw, ida::kVrWorldDraw, CallingConvention::thiscall_call,
+         HookMode::replace_with_fallback, {0x56,0x8B,0x74,0x24,0x08,0x57,0x8B,0xF9},
+         5, nullptr, nullptr, 200, false},
+        {HookId::vr_ui_draw, ida::kVrUiDraw, CallingConvention::thiscall_call,
+         HookMode::replace_with_fallback, {0x56,0x8B,0xF1,0x8B,0x8E,0x98,0x01,0x00,0x00},
+         9, nullptr, nullptr, 201, false},
+        {HookId::vr_show_raster, ida::kVrShowRaster, CallingConvention::cdecl_call,
+         HookMode::replace_with_fallback, {0xA1,0x94,0x3D,0x8E,0x00,0x8B,0x48,0x08},
+         5, nullptr, nullptr, 202, false},
+        {HookId::vr_shutdown, ida::kVrShutdown, CallingConvention::cdecl_call,
+         HookMode::replace_with_fallback, {0xE8,0x1B,0xF2,0x3A,0x00,0x6A,0x00},
+         5, nullptr, nullptr, 203, false},
         {
             HookId::process_ui_event,
             ida::kProcessUiEvent,

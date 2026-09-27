@@ -1,4 +1,6 @@
 #include "gamepad_runtime.h"
+#include "vr_runtime.h"
+#include "vr_input.h"
 
 #include <array>
 #include <cmath>
@@ -78,6 +80,7 @@ struct GamepadRuntime {
     bool hold_d = false;
     bool hold_space = false;
     bool raw_space_held = false;
+    VrInputGate vr_input_gate;
     GamepadDpadNavigationMode dpad_navigation_mode =
         GamepadDpadNavigationMode::gameplay_shortcuts;
     DirectionRepeatState dpad_repeat{};
@@ -245,6 +248,9 @@ bool SendUiSeamKey(const std::uint32_t virtual_key, const bool key_up) {
 bool SendInjectedKeyboardInput(
     const std::uint32_t virtual_key,
     const bool key_up) {
+    if (VrEnabled()) {
+        return DispatchVrKeyboardInput(virtual_key, key_up);
+    }
     INPUT input{};
     input.type = INPUT_KEYBOARD;
     input.ki.wVk = static_cast<WORD>(virtual_key);
@@ -1298,17 +1304,23 @@ void TickGamepadInputCore() {
     }
 
     UpdateConnectionState(&runtime, true);
-    if (HasGamepadInputActivity(
-            current.Gamepad.wButtons,
-            current.Gamepad.bLeftTrigger,
-            current.Gamepad.bRightTrigger,
-            current.Gamepad.sThumbLX,
-            current.Gamepad.sThumbLY,
-            current.Gamepad.sThumbRX,
-            current.Gamepad.sThumbRY,
-            XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE,
-            XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE,
-            kTriggerThreshold)) {
+    const bool input_activity = HasGamepadInputActivity(
+        current.Gamepad.wButtons, current.Gamepad.bLeftTrigger,
+        current.Gamepad.bRightTrigger, current.Gamepad.sThumbLX,
+        current.Gamepad.sThumbLY, current.Gamepad.sThumbRX, current.Gamepad.sThumbRY,
+        XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE,
+        kTriggerThreshold);
+    if (!runtime.vr_input_gate.Accept(VrGamepadInputAllowed(), input_activity)) {
+        ReleaseDirectKeyboardHolds(&runtime);
+        ReleaseGameplayHolds(&runtime);
+        runtime.previous_state = current;
+        runtime.button_repeat = {};
+        runtime.dpad_repeat = {};
+        runtime.menu_stick_repeat = {};
+        runtime.combat_stick_repeat = {};
+        return;
+    }
+    if (input_activity) {
         runtime.last_gamepad_activity_tick = GetTickCount();
         RequestGamepadCursorHidden(&runtime, true);
     } else {

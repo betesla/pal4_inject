@@ -99,6 +99,23 @@ void Parsing() {
 }
 void Transactions() {
     {
+        Fixture f;
+        for (const std::string p : {"pal4_inject/openvr_api.dll", "pal4_inject/OPENVR_LICENSE.txt",
+                                    "pal4_inject/vr_probe.exe"}) {
+            Write(f.stage / "payload" / p, "VR payload " + p);
+            f.manifest.files.push_back({p, fs::file_size(f.stage / "payload" / p),
+                                        Sha256(f.stage / "payload" / p)});
+        }
+        const auto manifest = ParseManifest(FormatManifest(f.manifest));
+        InstallTransaction(f.root, f.stage, manifest);
+        assert(Read(f.root / "pal4_inject/openvr_api.dll") == "VR payload pal4_inject/openvr_api.dll");
+        RollbackTransaction(f.root, f.stage);
+        assert(!fs::exists(f.root / "pal4_inject/openvr_api.dll"));
+        assert(!fs::exists(f.root / "pal4_inject/OPENVR_LICENSE.txt"));
+        assert(!fs::exists(f.root / "pal4_inject/vr_probe.exe"));
+        f.UserData();
+    }
+    {
         Fixture f; fs::remove(f.root/"pal4_inject/cli.exe"); Write(f.root/"PAL4_inject.exe","legacy");
         f.manifest.remove={"PAL4_inject.exe"}; InstallTransaction(f.root,f.stage,f.manifest);
         assert(Read(f.root/"PAL4.exe")=="new PAL4.exe");
@@ -143,6 +160,9 @@ void Transactions() {
 void DownloadLifecycle(const fs::path& root, const fs::path& zip, const Manifest& manifest);
 void Packages() {
     Fixture f; const auto output=f.root/"packages"; const auto script=f.root/"package-test.ps1";
+    Write(f.stage/"payload/pal4_inject/openvr_api.dll", "test OpenVR loader");
+    Write(f.stage/"payload/pal4_inject/OPENVR_LICENSE.txt", "test OpenVR license");
+    Write(f.stage/"payload/pal4_inject/vr_probe.exe", "test VR probe");
     Write(script,"param($Source,$Output,$Module)\n$ErrorActionPreference='Stop'\n. $Module\nNew-UpdatePackage -Source $Source -Output $Output -Version v9.0.0 -Notes 'fixture'\n");
     wchar_t system[MAX_PATH]{}; GetSystemDirectoryW(system,MAX_PATH); const auto ps=fs::path(system)/"WindowsPowerShell/v1.0/powershell.exe";
     assert(Finish(Spawn(ps,{L"-NoProfile",L"-ExecutionPolicy",L"Bypass",L"-File",script.wstring(),(f.stage/"payload").wstring(),output.wstring(),
@@ -152,6 +172,9 @@ void Packages() {
     DownloadLifecycle(f.root, output / manifest.package_name, manifest);
     fs::copy_file(output/manifest.package_name,stage/"package.zip"); ExtractPackage(stage,manifest,[]{return false;});
     assert(Read(stage/"payload/PAL4.exe")=="new PAL4.exe");
+    assert(Read(stage/"payload/pal4_inject/openvr_api.dll")=="test OpenVR loader");
+    assert(Read(stage/"payload/pal4_inject/OPENVR_LICENSE.txt")=="test OpenVR license");
+    assert(Read(stage/"payload/pal4_inject/vr_probe.exe")=="test VR probe");
     assert(Read(stage/"payload/PAL4Plus.exe")=="new PAL4Plus.exe"); Reject([&]{ExtractPackage(stage,manifest,[]{return false;});});
     fs::remove(f.stage/"payload/PAL4.exe");
     assert(Finish(Spawn(ps,{L"-NoProfile",L"-ExecutionPolicy",L"Bypass",L"-File",script.wstring(),(f.stage/"payload").wstring(),output.wstring(),

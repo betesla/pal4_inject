@@ -524,6 +524,9 @@ if ((Test-Path -LiteralPath $distPath) -and ((Resolve-Path -LiteralPath $distPat
 New-Item -ItemType Directory -Force -Path $payloadPath | Out-Null
 Copy-Item -Force -LiteralPath (Join-Path $buildPath "$Configuration\$LauncherExeName") -Destination (Join-Path $distPath $LauncherExeName)
 Copy-Item -Force -LiteralPath (Join-Path $buildPath "$Configuration\runtime.dll") -Destination (Join-Path $payloadPath "runtime.dll")
+Copy-Item -Force -LiteralPath (Join-Path $repoRoot "third_party\openvr\bin\win32\openvr_api.dll") -Destination (Join-Path $payloadPath "openvr_api.dll")
+Copy-Item -Force -LiteralPath (Join-Path $repoRoot "third_party\openvr\LICENSE") -Destination (Join-Path $payloadPath "OPENVR_LICENSE.txt")
+Copy-Item -Force -LiteralPath (Join-Path $buildPath "$Configuration\vr_probe.exe") -Destination (Join-Path $payloadPath "vr_probe.exe")
 Copy-Item -Force -LiteralPath (Join-Path $buildPath "$Configuration\cli.exe") -Destination (Join-Path $payloadPath "cli.exe")
 $notices = "JSON for Modern C++ (nlohmann/json) v3.11.3`r`n`r`n" +
     (Get-Content -LiteralPath (Join-Path $repoRoot 'third_party/nlohmann/LICENSE.MIT') -Raw) +

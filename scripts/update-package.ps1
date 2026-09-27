@@ -22,6 +22,11 @@ function New-UpdatePackage {
     $manifest = Join-Path $Output 'update.json'
     # Manual installation and automatic updates share this exact archive.
     $paths = @('PAL4.exe', 'PAL4Plus.exe', 'pal4_inject/runtime.dll', 'pal4_inject/cli.exe')
+    foreach ($optional in @('pal4_inject/openvr_api.dll', 'pal4_inject/OPENVR_LICENSE.txt', 'pal4_inject/vr_probe.exe')) {
+        if (Test-Path -LiteralPath (Join-Path $Source $optional) -PathType Leaf) {
+            $paths += $optional
+        }
+    }
     if (Test-Path -LiteralPath (Join-Path $Source 'pal4_inject/THIRD_PARTY_NOTICES.txt')) {
         $paths += 'pal4_inject/THIRD_PARTY_NOTICES.txt'
     }

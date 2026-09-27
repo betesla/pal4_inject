@@ -1,4 +1,5 @@
 #include "ipc_server.h"
+#include "vr_runtime.h"
 
 #include <filesystem>
 #include <iomanip>
@@ -135,6 +136,7 @@ ProtocolResponse BuildSnapshotResponse() {
     ProtocolResponse response{};
     response.ok = true;
     response.status = "snapshot";
+    for (const auto& [key,value] : VrStatusFields()) response.fields[key]=value;
     response.fields["bootstrap_ready"] = snapshot.bootstrap_ready ? "1" : "0";
     response.fields["hooks_ready"] = snapshot.hooks_ready ? "1" : "0";
     response.fields["pipe_ready"] = snapshot.pipe_ready ? "1" : "0";

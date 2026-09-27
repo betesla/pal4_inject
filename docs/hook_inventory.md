@@ -136,3 +136,16 @@
 - 所有地址均已在 IDA 中重新确认。
 - 这里的 prologue 指纹用于 runtime 安装前校验；若校验失败，Hook 必须拒绝安装。
 - `inject/` 只消费这些常量，不把 `rebuild/src` 当实现依赖。
+
+## VR hooks（可选）
+
+| ID | 地址 | patch span | order |
+| --- | --- | --- | --- |
+| vr_world_draw | 0x519C50 | 5 | 200 |
+| vr_ui_draw | 0x4BF240 | 9 | 201 |
+| vr_show_raster | 0x408200 | 5 | 202 |
+| vr_shutdown | 0x4082C0 | 5 | 203 |
+| vr_minimap_draw | 0x40DF00 | 5 | 204 |
+| vr_screen_effect_draw | 0x41F950 | 6 | 205 |
+
+默认 replace_with_fallback，任意安装失败不阻断普通游戏启动，但 VR 要求全部可用。世界、UI、小地图和屏幕效果为 thiscall；呈现和退出为 cdecl。设置关闭时透传原函数，VR 证据和生命周期见 [VR 文档](vr.md)。
