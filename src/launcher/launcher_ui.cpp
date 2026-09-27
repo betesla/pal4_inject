@@ -656,11 +656,28 @@ void DrawVideoPage(LauncherUiState* const state) {
     ImGui::Checkbox("启用 VR（下次启动生效）", &state->inject_settings.vr.enabled);
     if (state->inject_settings.vr.enabled) {
         ImGui::TextWrapped("先连接头显并启动 SteamVR。探索场景使用双眼立体画面，其他界面使用虚拟大屏。F9 回正，F10 切换大屏。仍使用普通手柄或键鼠操作。");
-        ImGui::SliderFloat("世界单位 / 米", &state->inject_settings.vr.units_per_meter, 10.0F, 300.0F, "%.1f");
+        float world_scale = 100.0F / state->inject_settings.vr.units_per_meter;
+        if (ImGui::SliderFloat("场景大小", &world_scale, 0.5F, 4.0F, "%.2f 倍"))
+            state->inject_settings.vr.units_per_meter = 100.0F / world_scale;
+        ImGui::Checkbox("剧情固定观察位置（保留立体与转头）", &state->inject_settings.vr.lock_story_camera);
+        ImGui::SliderFloat("每眼分辨率比例", &state->inject_settings.vr.render_scale, 0.5F, 1.5F, "%.2f 倍");
+        const auto quality_combo = [](const char* label, int* value, const int* choices, int count) {
+            const std::string preview = *value ? std::to_string(*value) + "x" : "关闭";
+            if (ImGui::BeginCombo(label, preview.c_str())) {
+                for (int i = 0; i < count; ++i) {
+                    const std::string name = choices[i] ? std::to_string(choices[i]) + "x" : "关闭";
+                    if (ImGui::Selectable(name.c_str(), *value == choices[i])) *value = choices[i];
+                }
+                ImGui::EndCombo();
+            }
+        };
+        const int samples[]{0, 2, 4, 8}, filters[]{1, 2, 4, 8, 16};
+        quality_combo("VR 抗锯齿", &state->inject_settings.vr.msaa_samples, samples, 4);
+        quality_combo("VR 各向异性过滤", &state->inject_settings.vr.anisotropy, filters, 5);
         ImGui::SliderFloat("探头范围（米）", &state->inject_settings.vr.max_head_translation, 0.0F, 1.0F, "%.2f");
         ImGui::SliderFloat("面板距离（米）", &state->inject_settings.vr.panel_distance, 0.5F, 5.0F, "%.1f");
         ImGui::SliderFloat("面板宽度（米）", &state->inject_settings.vr.panel_width, 0.5F, 6.0F, "%.1f");
-        ImGui::TextWrapped("建议窗口模式、32 位色、先关闭 MSAA。每眼使用游戏渲染分辨率；可先用 1280×720。当前兼容传输路径需要显存读回，性能取决于实际帧时间。");
+        ImGui::TextWrapped("每眼按 SteamVR 推荐分辨率独立渲染；VR 抗锯齿独立于桌面设置。字幕和菜单固定在空间中，F9 可移回面前。建议窗口模式、32 位色；若帧率不足，先降低每眼分辨率比例和 VR 抗锯齿。");
     }
 }
 

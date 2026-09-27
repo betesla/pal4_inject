@@ -6,6 +6,9 @@ namespace pal4::inject {
 
 std::vector<HookDescriptor> BuildHookInventorySkeleton() {
     return {
+        {HookId::vr_sampler_state, ida::kVrSamplerState, CallingConvention::cdecl_call,
+         HookMode::replace_with_fallback, {0x8B, 0x4C, 0x24, 0x04, 0x56},
+         5, nullptr, nullptr, 206, false},
         {HookId::vr_minimap_draw, ida::kVrMinimapDraw, CallingConvention::thiscall_call,
          HookMode::replace_with_fallback, {0x83, 0xEC, 0x10, 0x53, 0x55, 0x56},
          5, nullptr, nullptr, 204, false},

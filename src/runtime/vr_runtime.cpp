@@ -4,6 +4,7 @@
 #include "pal4inject/ida_addresses.h"
 #include "pal4inject/runtime_paths.h"
 #include "runtime_state.h"
+#include "vr_eye_target.h"
 #include "vr_input.h"
 #include "vr_session.h"
 #include "vr_texture_bridge.h"
@@ -22,12 +23,14 @@ using UiDrawFn = void *(__thiscall *)(void *, void *);
 using ShowRasterFn = int(__cdecl *)(void *);
 using ShutdownFn = LONG(__cdecl *)();
 using MinimapDrawFn = char(__thiscall *)(void *, void *);
+using SamplerStateFn = int(__cdecl *)(int, int, int);
 WorldDrawFn original_world{};
 UiDrawFn original_ui{};
 ShowRasterFn original_show{};
 ShutdownFn original_shutdown{};
 MinimapDrawFn original_minimap{};
 UiDrawFn original_effect{};
+SamplerStateFn original_sampler{};
 
 struct Runtime {
     VrSettings settings{};
@@ -40,6 +43,11 @@ struct Runtime {
     uint64_t frames{}, stereo_frames{};
     double transfer_ms{};
     std::string last_error;
+    VrComfortCamera comfort;
+    bool eye_rendering{}, story_locked{};
+    uint32_t eye_width{}, eye_height{};
+    int eye_samples{}, applied_anisotropy{1};
+    bool anisotropic_supported{};
 };
 // Explicit shutdown runs on the game's render thread, never inside DllMain.
 Runtime &State() {
@@ -69,6 +77,13 @@ void Publish(const char *mode) {
               {"vr_frames", std::to_string(s.frames)},
               {"vr_stereo_frames", std::to_string(s.stereo_frames)},
               {"vr_transfer_ms", std::to_string(s.transfer_ms)},
+              {"vr_eye_width", std::to_string(s.eye_width)},
+              {"vr_eye_height", std::to_string(s.eye_height)},
+              {"vr_msaa_applied", std::to_string(s.eye_samples)},
+              {"vr_anisotropy_applied", std::to_string(s.applied_anisotropy)},
+              {"vr_story_locked", s.story_locked ? "1" : "0"},
+              {"vr_ui_anchor", "room"},
+              {"vr_world_scale", std::to_string(100.0F / s.settings.units_per_meter)},
               {"vr_transfer_path", "d3d9_readback_d3d11"},
               {"vr_error", s.last_error}};
 }
@@ -95,13 +110,14 @@ bool HooksAvailable() {
     for (const auto &h : GetRuntimeState().CopyHookStatuses()) {
         if (h.id == HookId::vr_world_draw || h.id == HookId::vr_ui_draw ||
             h.id == HookId::vr_show_raster || h.id == HookId::vr_shutdown ||
-            h.id == HookId::vr_minimap_draw || h.id == HookId::vr_screen_effect_draw) {
+            h.id == HookId::vr_minimap_draw || h.id == HookId::vr_screen_effect_draw ||
+            h.id == HookId::vr_sampler_state) {
             if (h.installed &&
                 (h.mode == HookMode::replace_with_fallback || h.mode == HookMode::replace_strict))
                 ++count;
         }
     }
-    return count == 6;
+    return count == 7;
 }
 bool BeginFrame() {
     auto &s = State();
@@ -166,6 +182,40 @@ bool IsExploration() {
     return !player || !*player ||
            !Resolve<bool(__thiscall *)(void *)>(ida::kVrBinkIsPlaying)(player + 4);
 }
+bool StoryOwnsCamera() {
+    // giPlayerLock/UnLock -> PalActorControl_ResetAndSync @ 0x423AC0 writes
+    // actor-control[0]. Read it, do not invoke a singleton constructor.
+    auto *control = *Resolve<uint32_t **>(ida::kVrActorControlGlobal);
+    if (control && control[0] == 0)
+        return true;
+    // Camera_GetActiveCameraObject returns manager[12]. The object's task
+    // container starts at +16: count +24 and complete byte +28. This covers
+    // camera sequences that do not explicitly lock the player.
+    auto *manager = *Resolve<void ***>(ida::kVrCameraManagerGlobal);
+    auto *object = manager ? static_cast<unsigned char *>(manager[12]) : nullptr;
+    if (object && *reinterpret_cast<uint32_t *>(object + 24) && !object[28])
+        return true;
+    auto *ui = Resolve<void **(__cdecl *)()>(ida::kUiFrameManagerGetInstance)();
+    void *dialog = ui ? ui[109] : nullptr; // CreateScenarioDialog cached slot.
+    return dialog && static_cast<void **>(dialog)[9] &&
+           Resolve<bool(__thiscall *)(void *)>(ida::kVrDialogIsVisible)(dialog);
+}
+int __cdecl HookSamplerState(int stage, int state, int value) {
+    auto &s = State();
+    if (!original_sampler)
+        return 0;
+    if (s.eye_rendering && stage >= 0 && stage < 8) {
+        if (state == D3DSAMP_MINFILTER)
+            value = s.anisotropic_supported && s.applied_anisotropy > 1 ? D3DTEXF_ANISOTROPIC
+                                                                        : D3DTEXF_LINEAR;
+        else if (state == D3DSAMP_MAGFILTER || state == D3DSAMP_MIPFILTER)
+            value = D3DTEXF_LINEAR;
+        else if (state == D3DSAMP_MAXANISOTROPY)
+            value = s.applied_anisotropy;
+        GetRuntimeState().IncrementHookCall(HookId::vr_sampler_state);
+    }
+    return original_sampler(stage, state, value);
+}
 void EndDeviceScene(IDirect3DDevice9 *d) {
     auto *active = Resolve<int *>(ida::kVrD3d9SceneActiveGlobal);
     if (*active) {
@@ -226,7 +276,16 @@ void __fastcall HookWorldDraw(void *self, void *, void *argument_camera) {
     GetRuntimeState().IncrementHookCall(HookId::vr_world_draw);
     if (!original_world)
         return;
-    if (s.rendering || !BeginFrame() || s.force_theater || !IsExploration() || s.stereo) {
+    if (s.rendering || !BeginFrame()) {
+        original_world(self, argument_camera);
+        return;
+    }
+    const bool exploration = IsExploration();
+    if (!exploration) {
+        s.comfort.Reset();
+        s.story_locked = false;
+    }
+    if (s.force_theater || !exploration || s.stereo) {
         original_world(self, argument_camera);
         return;
     }
@@ -245,17 +304,50 @@ void __fastcall HookWorldDraw(void *self, void *, void *argument_camera) {
     }
     vrmath::RwMatrix base{};
     std::memcpy(&base, static_cast<unsigned char *>(frame) + 16, sizeof(base));
+    const auto observer =
+        s.comfort.Select(base, reinterpret_cast<std::uintptr_t>(static_cast<void **>(self)[4]),
+                         s.settings.lock_story_camera && StoryOwnsCamera(), GetTickCount64());
+    s.story_locked = s.comfort.Locked();
     float saved_window[2]{}, saved_offset[2]{};
     std::memcpy(saved_window, bytes + 104, sizeof(saved_window));
     std::memcpy(saved_offset, bytes + 120, sizeof(saved_offset));
     const float near_z = *reinterpret_cast<float *>(bytes + 128),
                 far_z = *reinterpret_cast<float *>(bytes + 132);
     const auto head = s.session.RelativeHead(s.settings.max_head_translation);
-    ComPtr<IDirect3DSurface9> target;
-    if (FAILED(d->GetRenderTarget(0, &target))) {
+    ComPtr<IDirect3DSurface9> target, depth;
+    D3DVIEWPORT9 desktop_viewport{};
+    if (FAILED(d->GetRenderTarget(0, &target)) || FAILED(d->GetViewport(&desktop_viewport))) {
         original_world(self, argument_camera);
         return;
     }
+    d->GetDepthStencilSurface(&depth);
+    uint32_t recommended_width{}, recommended_height{};
+    s.session.RecommendedSize(&recommended_width, &recommended_height);
+    VrEyeTarget eye_target;
+    std::string target_error;
+    if (!eye_target.Create(d, recommended_width, recommended_height, s.settings.render_scale,
+                           s.settings.msaa_samples, &target_error)) {
+        Report(target_error);
+        original_world(self, argument_camera);
+        return;
+    }
+    s.eye_width = eye_target.Size().width;
+    s.eye_height = eye_target.Size().height;
+    s.eye_samples = eye_target.Samples();
+    D3DCAPS9 caps{};
+    d->GetDeviceCaps(&caps);
+    s.anisotropic_supported = (caps.TextureFilterCaps & D3DPTFILTERCAPS_MINFANISOTROPIC) != 0;
+    s.applied_anisotropy =
+        s.anisotropic_supported
+            ? std::max(1, std::min(s.settings.anisotropy, static_cast<int>(caps.MaxAnisotropy)))
+            : 1;
+    constexpr D3DSAMPLERSTATETYPE sampler_states[]{D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER,
+                                                   D3DSAMP_MIPFILTER, D3DSAMP_MAXANISOTROPY};
+    DWORD saved_samplers[8][4]{}, saved_antialias{};
+    for (int stage = 0; stage < 8; ++stage)
+        for (int i = 0; i < 4; ++i)
+            d->GetSamplerState(stage, sampler_states[i], &saved_samplers[stage][i]);
+    d->GetRenderState(D3DRS_MULTISAMPLEANTIALIAS, &saved_antialias);
     s.rendering = true;
     EndCamera(camera);
     EndDeviceScene(d);
@@ -271,7 +363,7 @@ void __fastcall HookWorldDraw(void *self, void *, void *argument_camera) {
             good = false;
             break;
         }
-        const auto matrix = vrmath::EyeCamera(base, head, eye_pose, s.settings.units_per_meter);
+        const auto matrix = vrmath::EyeCamera(observer, head, eye_pose, s.settings.units_per_meter);
         SetFrame(frame, matrix);
         // A symmetric enclosing frustum avoids asymmetric-eye edge culling.
         // D3D's actual off-axis projection is applied after RW BeginUpdate.
@@ -287,15 +379,37 @@ void __fastcall HookWorldDraw(void *self, void *, void *argument_camera) {
             good = false;
             break;
         }
+        const auto *color = Resolve<unsigned char *>(ida::kVrFrameClearColor);
+        if (!eye_target.BindAndClear(d, D3DCOLOR_ARGB(color[3], color[0], color[1], color[2]))) {
+            EndCamera(camera);
+            EndDeviceScene(d);
+            Report("VR eye target bind failed");
+            good = false;
+            break;
+        }
         Resolve<int(__cdecl *)(int, const void *)>(ida::kVrRwD3d9SetTransform)(D3DTS_PROJECTION,
                                                                                &projection);
         BaselineRenderStates();
+        s.eye_rendering = true;
+        for (int stage = 0; stage < 8; ++stage)
+            for (int i = 0; i < 4; ++i)
+                HookSamplerState(stage, sampler_states[i], saved_samplers[stage][i]);
+        d->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS, TRUE);
         original_world(self, argument_camera);
+        s.eye_rendering = false;
         EndCamera(camera);
         EndDeviceScene(d);
-        good = Capture(d, target.Get(), eye == 0 ? VrTextureBridge::left : VrTextureBridge::right,
-                       true);
+        good = Capture(d, eye_target.Surface(),
+                       eye == 0 ? VrTextureBridge::left : VrTextureBridge::right, true);
     }
+    d->SetDepthStencilSurface(nullptr);
+    d->SetRenderTarget(0, target.Get());
+    d->SetDepthStencilSurface(depth.Get());
+    d->SetViewport(&desktop_viewport);
+    for (int stage = 0; stage < 8; ++stage)
+        for (int i = 0; i < 4; ++i)
+            original_sampler(stage, sampler_states[i], saved_samplers[stage][i]);
+    d->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS, saved_antialias);
     // Restore all game-owned camera state before the desktop pass and before
     // scripts/input run again. Head pose never becomes a gameplay camera angle.
     SetFrame(frame, base);
@@ -458,7 +572,7 @@ int __cdecl HookShowRaster(void *camera) {
                 bool panel_ok = true;
                 if (s.hud)
                     panel_ok = s.session.ShowPanel(s.bridge.Texture(VrTextureBridge::hud), false,
-                                                   s.settings, &error);
+                                                   s.settings, &error, s.story_locked);
                 else
                     s.session.HidePanel();
                 if (panel_ok)
@@ -585,6 +699,8 @@ void *GetVrReplacementForHook(HookId id) {
         return reinterpret_cast<void *>(&HookMinimapDraw);
     case HookId::vr_screen_effect_draw:
         return reinterpret_cast<void *>(&HookScreenEffectDraw);
+    case HookId::vr_sampler_state:
+        return reinterpret_cast<void *>(&HookSamplerState);
     default:
         return nullptr;
     }
@@ -608,6 +724,9 @@ void SetVrOriginalTrampoline(HookId id, void *trampoline) {
         break;
     case HookId::vr_screen_effect_draw:
         original_effect = reinterpret_cast<UiDrawFn>(trampoline);
+        break;
+    case HookId::vr_sampler_state:
+        original_sampler = reinterpret_cast<SamplerStateFn>(trampoline);
         break;
     default:
         break;

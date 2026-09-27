@@ -43,7 +43,7 @@ constexpr std::array<EnumName<ScriptMode>, 3> kScriptModes{{
     {ScriptMode::csb, "csb"},
 }};
 
-constexpr std::array<EnumName<HookId>, 47> kHookIds{{
+constexpr std::array<EnumName<HookId>, 48> kHookIds{{
     {HookId::process_ui_event, "process_ui_event"},
     {HookId::handle_ui_message, "handle_ui_message"},
     {HookId::simulate_key_press_and_release, "simulate_key_press_and_release"},
@@ -91,6 +91,7 @@ constexpr std::array<EnumName<HookId>, 47> kHookIds{{
     {HookId::vr_shutdown, "vr_shutdown"},
     {HookId::vr_minimap_draw, "vr_minimap_draw"},
     {HookId::vr_screen_effect_draw, "vr_screen_effect_draw"},
+    {HookId::vr_sampler_state, "vr_sampler_state"},
 }};
 
 template <typename Enum, std::size_t N>

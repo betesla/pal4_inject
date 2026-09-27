@@ -1,4 +1,5 @@
 #pragma once
+#include "pal4inject/vr_comfort.h"
 #include "pal4inject/vr_math.h"
 #include "pal4inject/vr_settings.h"
 #include <filesystem>
@@ -14,7 +15,9 @@ class VrSession {
     void Shutdown();
     bool WaitFrame(bool recenter, std::string *error);
     bool Submit(void *left, void *right, std::string *error);
-    bool ShowPanel(void *texture, bool theater, const VrSettings &settings, std::string *error);
+    bool ShowPanel(void *texture, bool theater, const VrSettings &settings, std::string *error,
+                   bool story = false);
+    void RecommendedSize(uint32_t *width, uint32_t *height) const;
     void HidePanel();
     void ClearFrame();
     bool Ready() const {
@@ -46,6 +49,8 @@ class VrSession {
     vr::IVROverlay *overlay_{};
     vr::VROverlayHandle_t panel_ = vr::k_ulOverlayHandleInvalid;
     vrmath::Pose head_{}, origin_{};
+    VrPanelAnchor panel_anchor_;
+    bool recenter_panel_{true};
     bool origin_valid_{}, quit_{}, diagnostic_{};
     std::string device_name_;
 };

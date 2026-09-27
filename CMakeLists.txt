@@ -84,6 +84,7 @@ add_custom_target(pal4_inject_build_info ALL
 
 add_library(pal4_inject_common STATIC
     src/common/vr_math.cpp
+    src/common/vr_comfort.cpp
     src/common/aspect_ratio_layout.cpp
     src/common/borderless_window.cpp
     src/common/bug_report.cpp
@@ -124,6 +125,7 @@ add_dependencies(pal4_inject_common pal4_inject_build_info)
 add_library(pal4_inject_runtime_core STATIC
     src/runtime/vr_runtime.cpp
     src/runtime/vr_input.cpp
+    src/runtime/vr_eye_target.cpp
     src/runtime/vr_session.cpp
     src/runtime/vr_texture_bridge.cpp
     src/runtime/background_window_hooks.cpp

@@ -96,6 +96,8 @@ void VrSession::Shutdown() {
         FreeLibrary(api_);
     api_ = nullptr;
     origin_valid_ = false;
+    panel_anchor_.Reset();
+    recenter_panel_ = true;
     diagnostic_ = false;
 }
 bool VrSession::WaitFrame(bool recenter, std::string *error) {
@@ -131,6 +133,7 @@ bool VrSession::WaitFrame(bool recenter, std::string *error) {
     if (recenter || !origin_valid_) {
         origin_ = vrmath::RecenterOrigin(head_);
         origin_valid_ = true;
+        recenter_panel_ = true;
     }
     return true;
 }
@@ -152,23 +155,16 @@ bool VrSession::Submit(void *left, void *right, std::string *error) {
     return true;
 }
 bool VrSession::ShowPanel(void *texture, bool theater, const VrSettings &settings,
-                          std::string *error) {
+                          std::string *error, bool story) {
     if (diagnostic_)
         return texture != nullptr;
     if (!overlay_ || !texture)
         return Error(error, "VR panel texture unavailable");
-    vrmath::Pose panel{};
-    panel.m[2][3] = -settings.panel_distance;
-    vr::EVROverlayError e;
-    if (theater) {
-        panel = vrmath::Multiply(origin_, panel);
-        e = overlay_->SetOverlayTransformAbsolute(
-            panel_, vr::TrackingUniverseSeated,
-            reinterpret_cast<const vr::HmdMatrix34_t *>(&panel));
-    } else
-        e = overlay_->SetOverlayTransformTrackedDeviceRelative(
-            panel_, vr::k_unTrackedDeviceIndex_Hmd,
-            reinterpret_cast<const vr::HmdMatrix34_t *>(&panel));
+    const auto panel = panel_anchor_.Place(head_, theater ? 2 : (story ? 1 : 0),
+                                           settings.panel_distance, recenter_panel_);
+    recenter_panel_ = false;
+    auto e = overlay_->SetOverlayTransformAbsolute(
+        panel_, vr::TrackingUniverseSeated, reinterpret_cast<const vr::HmdMatrix34_t *>(&panel));
     if (e == vr::VROverlayError_None)
         e = overlay_->SetOverlayWidthInMeters(panel_, settings.panel_width);
     if (e == vr::VROverlayError_None)
@@ -198,6 +194,12 @@ int VrSession::AdapterIndex() const {
     if (system_)
         system_->GetDXGIOutputInfo(&index);
     return index;
+}
+void VrSession::RecommendedSize(uint32_t *width, uint32_t *height) const {
+    *width = 1440;
+    *height = 1600;
+    if (system_)
+        system_->GetRecommendedRenderTargetSize(width, height);
 }
 vrmath::Pose VrSession::RelativeHead(float limit) const {
     return vrmath::RelativeHead(origin_, head_, limit);

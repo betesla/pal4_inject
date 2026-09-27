@@ -58,6 +58,10 @@ std::string FormatInjectPersistedSettings(const InjectPersistedSettings& setting
     out << "vr_max_head_translation=" << settings.vr.max_head_translation << '\n';
     out << "vr_panel_distance=" << settings.vr.panel_distance << '\n';
     out << "vr_panel_width=" << settings.vr.panel_width << '\n';
+    out << "vr_render_scale=" << settings.vr.render_scale << '\n';
+    out << "vr_msaa_samples=" << settings.vr.msaa_samples << '\n';
+    out << "vr_anisotropy=" << settings.vr.anisotropy << '\n';
+    out << "vr_lock_story_camera=" << (settings.vr.lock_story_camera ? "1" : "0") << '\n';
     out << "script_mode=" << ToString(settings.script_mode) << '\n';
     out << "msaa_level=" << ToString(settings.msaa_level) << '\n';
     out << "bink_scaling_mode=" << ToString(settings.bink_scaling_mode) << '\n';
@@ -140,19 +144,30 @@ bool ParseInjectPersistedSettings(
             version = std::atoi(value.c_str());
             continue;
         }
-        if (key == "vr_enabled") {
+        if (key == "vr_enabled" || key == "vr_lock_story_camera") {
+            bool& target = key == "vr_enabled" ? out->vr.enabled : out->vr.lock_story_camera;
             if (value == "1" || value == "true" || value == "on") {
-                out->vr.enabled = true;
+                target = true;
             } else if (value == "0" || value == "false" || value == "off") {
-                out->vr.enabled = false;
+                target = false;
             } else {
-                if (error) *error = "invalid vr_enabled value: " + value;
+                if (error) *error = "invalid " + key + " value: " + value;
                 return false;
             }
             continue;
         }
+        if (key == "vr_msaa_samples" || key == "vr_anisotropy") {
+            const bool msaa = key == "vr_msaa_samples";
+            if (value != "2" && value != "4" && value != "8" &&
+                !(msaa ? value == "0" : (value == "1" || value == "16"))) {
+                if (error) *error = "invalid " + key + " value: " + value;
+                return false;
+            }
+            (msaa ? out->vr.msaa_samples : out->vr.anisotropy) = std::atoi(value.c_str());
+            continue;
+        }
         if (key == "vr_units_per_meter" || key == "vr_max_head_translation" ||
-            key == "vr_panel_distance" || key == "vr_panel_width") {
+            key == "vr_panel_distance" || key == "vr_panel_width" || key == "vr_render_scale") {
             char* end = nullptr;
             const float parsed = std::strtof(value.c_str(), &end);
             float minimum = 0.5F, maximum = 6.0F;
@@ -168,6 +183,9 @@ bool ParseInjectPersistedSettings(
             } else if (key == "vr_panel_distance") {
                 maximum = 5;
                 target = &out->vr.panel_distance;
+            } else if (key == "vr_render_scale") {
+                maximum = 1.5F;
+                target = &out->vr.render_scale;
             }
             if (!end || end == value.c_str() || *end != '\0' || !std::isfinite(parsed) ||
                 parsed < minimum || parsed > maximum) {

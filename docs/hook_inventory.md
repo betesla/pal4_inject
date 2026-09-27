@@ -147,5 +147,6 @@
 | vr_shutdown | 0x4082C0 | 5 | 203 |
 | vr_minimap_draw | 0x40DF00 | 5 | 204 |
 | vr_screen_effect_draw | 0x41F950 | 6 | 205 |
+| vr_sampler_state | 0x768690 | 5 | 206 |
 
-默认 replace_with_fallback，任意安装失败不阻断普通游戏启动，但 VR 要求全部可用。世界、UI、小地图和屏幕效果为 thiscall；呈现和退出为 cdecl。设置关闭时透传原函数，VR 证据和生命周期见 [VR 文档](vr.md)。
+默认 replace_with_fallback，任意安装失败不阻断普通游戏启动，但 VR 要求全部可用。世界、UI、小地图和屏幕效果为 thiscall；呈现、退出和 sampler setter 为 cdecl。设置关闭时透传原函数，VR 证据和生命周期见 [VR 文档](vr.md)。

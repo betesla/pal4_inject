@@ -270,4 +270,4 @@ I:\PAL4\projects\pal4_inject\build\Debug\cli.exe --pid 1234 mem-write-scalar --i
 
 ## SteamVR 第三人称 VR
 
-vr 分支支持 VR Glass 6DoF 等 SteamVR 头显，探索场景双眼渲染，菜单和战斗使用虚拟大屏。启动器视频页启用，F9 回正、F10 大屏，普通手柄操作。安装、配置、验证与性能说明见 [VR 文档](docs/vr.md)。
+vr 分支支持 VR Glass 6DoF 等 SteamVR 头显，探索场景双眼渲染，剧情默认固定观察位置，菜单和战斗使用虚拟大屏。每眼独立分辨率、MSAA 与各向异性过滤；HUD 固定在空间中。启动器视频页启用，F9 回正、F10 大屏，普通手柄操作。安装、配置、验证与性能说明见 [VR 文档](docs/vr.md)。

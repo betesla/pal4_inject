@@ -92,6 +92,7 @@ enum class HookId : std::uint8_t {
     vr_shutdown,
     vr_minimap_draw,
     vr_screen_effect_draw,
+    vr_sampler_state,
 };
 
 struct HookDescriptor {
