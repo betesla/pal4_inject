@@ -50,6 +50,8 @@ public:
     void SetGiTalkVolume(float volume);
     float GetGiTalkVolume() const;
     void SetGiTalkVolumeApplied(bool applied, std::string_view summary);
+    void SetFourPartyCombatEnabled(bool enabled);
+    bool FourPartyCombatEnabled() const;
     void SetGamepadEnabled(bool enabled);
     bool GamepadEnabled() const;
     void SetGamepadLogEnabled(bool enabled);
@@ -126,6 +128,7 @@ private:
     float gi_talk_volume_ = 1.0F;
     bool gi_talk_volume_applied_ = false;
     std::string gi_talk_volume_summary_;
+    bool four_party_combat_enabled_ = false;
     bool gamepad_enabled_ = true;
     bool gamepad_log_enabled_ = false;
     bool gamepad_modern_controls_ = true;

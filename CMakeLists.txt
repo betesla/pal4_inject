@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.19)
-project(pal4_inject VERSION 0.2.7 LANGUAGES CXX)
+project(pal4_inject VERSION 0.2.8 LANGUAGES CXX)
 
 # Public branding is separate from stable internal target, payload, config, and IPC names.
 set(PAL4PLUS_LAUNCHER_BASENAME "PAL4Plus")
@@ -21,6 +21,8 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "pal4_inject requires a 32-bit / Win32 generator.")
 endif()
 
+include(cmake/sdl_gamepad.cmake)
+
 set(PAL4_INJECT_IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
 if(NOT EXISTS "${PAL4_INJECT_IMGUI_DIR}/imgui.cpp")
     message(FATAL_ERROR
@@ -40,6 +42,7 @@ target_include_directories(pal4_inject_imgui PUBLIC
     ${PAL4_INJECT_IMGUI_DIR}/backends
 )
 target_link_libraries(pal4_inject_imgui PUBLIC d3d9 dwmapi gdi32)
+target_compile_definitions(pal4_inject_imgui PRIVATE IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
 
 set(PAL4_INJECT_REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(_PAL4_INJECT_DEFAULT_PAL4_RE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/vendor/pal4_re")
@@ -83,8 +86,8 @@ add_custom_target(pal4_inject_build_info ALL
 )
 
 add_library(pal4_inject_common STATIC
-    src/common/vr_math.cpp
     src/common/vr_comfort.cpp
+    src/common/vr_math.cpp
     src/common/aspect_ratio_layout.cpp
     src/common/borderless_window.cpp
     src/common/bug_report.cpp
@@ -123,14 +126,6 @@ target_link_libraries(pal4_inject_common PUBLIC advapi32 user32)
 add_dependencies(pal4_inject_common pal4_inject_build_info)
 
 add_library(pal4_inject_runtime_core STATIC
-    src/runtime/vr_runtime.cpp
-    src/runtime/vr_input.cpp
-    src/runtime/vr_frame_pacing.cpp
-    src/runtime/vr_gpu_bridge.cpp
-    src/runtime/vr_eye_target.cpp
-    src/runtime/vr_story_camera.cpp
-    src/runtime/vr_session.cpp
-    src/runtime/vr_texture_bridge.cpp
     src/runtime/background_window_hooks.cpp
     src/runtime/borderless_window_runtime.cpp
     src/runtime/battle_ui_layout_hooks.cpp
@@ -139,6 +134,8 @@ add_library(pal4_inject_runtime_core STATIC
     src/runtime/cegui_font_hooks.cpp
     src/runtime/d3d9_quality_hooks.cpp
     src/runtime/dialogue_voice_osd.cpp
+    src/runtime/four_party_combat.cpp
+    src/runtime/four_party_hud.cpp
     src/runtime/gamepad_control_hooks.cpp
     src/runtime/gamepad_runtime.cpp
     src/runtime/cegui_renderer_hooks.cpp
@@ -166,6 +163,14 @@ add_library(pal4_inject_runtime_core STATIC
     src/runtime/system_message_box_hook.cpp
     src/runtime/ui_snapshot_runtime.cpp
     src/runtime/widescreen_ui_profiles.cpp
+    src/runtime/vr_eye_target.cpp
+    src/runtime/vr_frame_pacing.cpp
+    src/runtime/vr_gpu_bridge.cpp
+    src/runtime/vr_input.cpp
+    src/runtime/vr_runtime.cpp
+    src/runtime/vr_session.cpp
+    src/runtime/vr_story_camera.cpp
+    src/runtime/vr_texture_bridge.cpp
     src/runtime/x86_trampoline.cpp
 )
 target_include_directories(pal4_inject_runtime_core
@@ -176,13 +181,12 @@ target_include_directories(pal4_inject_runtime_core
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/runtime
 )
-target_include_directories(pal4_inject_runtime_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/openvr/headers)
-target_link_libraries(pal4_inject_runtime_core PUBLIC pal4_inject_common advapi32 user32 winmm d3d9 d3d11 dxgi)
-add_custom_command(TARGET pal4_inject_runtime_core POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/openvr/bin/win32/openvr_api.dll
-        $<TARGET_FILE_DIR:pal4_inject_runtime_core>/openvr_api.dll)
-
+set(PAL4_OPENVR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/openvr")
+target_include_directories(pal4_inject_runtime_core PUBLIC "${PAL4_OPENVR_DIR}/headers")
+target_link_libraries(pal4_inject_runtime_core
+    PUBLIC pal4_inject_common advapi32 user32 winmm d3d9 d3d11 dxgi
+    PRIVATE pal4_sdl_gamepad
+)
 add_dependencies(pal4_inject_runtime_core pal4_inject_build_info)
 
 add_library(pal4_runtime_x86 SHARED
@@ -192,20 +196,29 @@ target_link_libraries(pal4_runtime_x86 PRIVATE pal4_inject_runtime_core)
 set_target_properties(pal4_runtime_x86 PROPERTIES
     OUTPUT_NAME "runtime"
 )
+add_custom_command(TARGET pal4_runtime_x86 POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${PAL4_OPENVR_DIR}/bin/win32/openvr_api.dll"
+        "$<TARGET_FILE_DIR:pal4_runtime_x86>/openvr_api.dll"
+    VERBATIM
+)
+if(PAL4_INJECT_ENABLE_DEV_PUBLISH AND NOT PAL4_INJECT_DEV_PUBLISH_ROOT STREQUAL "")
+    add_custom_command(TARGET pal4_runtime_x86 POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${PAL4_INJECT_DEV_PUBLISH_ROOT}/pal4_inject"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${PAL4_OPENVR_DIR}/bin/win32/openvr_api.dll"
+            "${PAL4_INJECT_DEV_PUBLISH_ROOT}/pal4_inject/openvr_api.dll"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${PAL4_OPENVR_DIR}/LICENSE"
+            "${PAL4_INJECT_DEV_PUBLISH_ROOT}/pal4_inject/OPENVR_LICENSE.txt"
+        VERBATIM
+    )
+endif()
 pal4_inject_add_dev_publish(
     pal4_runtime_x86
     "${PAL4_INJECT_DEV_PUBLISH_ROOT}/pal4_inject"
     "runtime.dll"
 )
-if(PAL4_INJECT_ENABLE_DEV_PUBLISH)
-    add_custom_command(TARGET pal4_runtime_x86 POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/openvr/bin/win32/openvr_api.dll"
-            "${PAL4_INJECT_DEV_PUBLISH_ROOT}/pal4_inject/openvr_api.dll"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/openvr/LICENSE"
-            "${PAL4_INJECT_DEV_PUBLISH_ROOT}/pal4_inject/OPENVR_LICENSE.txt")
-endif()
 
 add_library(pal4_update STATIC
     src/launcher/update_manifest.cpp
@@ -218,6 +231,7 @@ target_link_libraries(pal4_update PUBLIC bcrypt winhttp ole32 user32)
 
 add_executable(pal4_injector_launcher
     src/launcher/imgui_host.cpp
+    src/launcher/launcher_mods_page.cpp
     src/launcher/launcher_ui.cpp
     src/launcher/main.cpp
     src/launcher/launcher_resources.rc
@@ -226,7 +240,7 @@ target_include_directories(pal4_injector_launcher PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/launcher
 )
 target_link_libraries(pal4_injector_launcher PRIVATE pal4_inject_common pal4_inject_imgui)
-target_link_libraries(pal4_injector_launcher PRIVATE gdi32 pal4_update)
+target_link_libraries(pal4_injector_launcher PRIVATE gdi32 pal4_update pal4_sdl_gamepad)
 set_target_properties(pal4_injector_launcher PROPERTIES
     OUTPUT_NAME "${PAL4PLUS_LAUNCHER_BASENAME}"
     WIN32_EXECUTABLE TRUE
@@ -257,14 +271,23 @@ add_executable(pal4_vr_probe src/vr_probe/main.cpp)
 target_include_directories(pal4_vr_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/runtime)
 target_link_libraries(pal4_vr_probe PRIVATE pal4_inject_runtime_core)
 set_target_properties(pal4_vr_probe PROPERTIES OUTPUT_NAME "vr_probe")
+add_dependencies(pal4_vr_probe pal4_runtime_x86)
+pal4_inject_add_dev_publish(
+    pal4_vr_probe
+    "${PAL4_INJECT_DEV_PUBLISH_ROOT}/pal4_inject"
+    "vr_probe.exe"
+)
 
 if(PAL4_INJECT_BUILD_TESTS)
+    enable_testing()
     add_executable(pal4_vr_tests tests/vr_tests.cpp)
     target_include_directories(pal4_vr_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/runtime)
     target_link_libraries(pal4_vr_tests PRIVATE pal4_inject_runtime_core)
     add_test(NAME pal4_vr_tests COMMAND pal4_vr_tests)
-
-    enable_testing()
+    add_executable(pal4_sdl_gamepad_tests tests/sdl_gamepad_virtual_test.cpp)
+    target_link_libraries(pal4_sdl_gamepad_tests PRIVATE pal4_sdl_gamepad)
+    target_compile_definitions(pal4_sdl_gamepad_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    add_test(NAME pal4_sdl_gamepad_tests COMMAND pal4_sdl_gamepad_tests)
     add_executable(pal4_inject_tests
         tests/inject_tests_main.cpp
     )

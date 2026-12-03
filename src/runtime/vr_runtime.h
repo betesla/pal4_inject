@@ -8,9 +8,10 @@
 namespace pal4::inject {
 void InitializeVrGraphicsFactory();
 void ConfigureVr(const VrSettings &settings);
-// Called by the main-thread window-message seams; consumes F9/F10 only in VR.
+// Called by the main-thread window-message seams; consumes F9/F11 only in VR.
 bool HandleVrHotkey(unsigned message, std::uintptr_t key, std::intptr_t flags);
 bool VrEnabled();
+bool IsVrHook(HookId id);
 void ToggleVrUi();
 bool VrStoryCutsEnabled();
 void QueueVrStoryShot(void *camera, const vrmath::RwMatrix &shot);

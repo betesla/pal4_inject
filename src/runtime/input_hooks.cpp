@@ -1,4 +1,5 @@
 #include "input_hooks.h"
+#include "four_party_combat.h"
 #include "vr_runtime.h"
 
 #include <atomic>
@@ -792,10 +793,11 @@ bool __fastcall Hook_ProcessUiEvent(
     state.SetUiDispatchReady(true);
     if (msg == WM_MOUSEMOVE) {
         ObserveMouseMoveActivity(hwnd, lparam);
-    } else if (msg == WM_SETCURSOR) {
-        ReassertGamepadCursorHidden();
+    } else if (msg == WM_SETCURSOR && LOWORD(lparam) == HTCLIENT) {
+        RefreshGamepadCursorForClient();
     }
-    if (HandleVrHotkey(msg, wparam, lparam) || HandleGiTalkVolumeHotkeyMessage(msg, wparam, lparam)) {
+    if (HandleFourPartyInputMessage(msg, wparam, lparam) ||
+        HandleVrHotkey(msg, wparam, lparam) || HandleGiTalkVolumeHotkeyMessage(msg, wparam, lparam)) {
         ReadCurrentPalivEntry();
         return true;
     }
@@ -818,12 +820,12 @@ char __fastcall Hook_HandleUiMessageAndProcess(
     state.SetUiDispatchReady(true);
     if (msg == WM_MOUSEMOVE) {
         ObserveMouseMoveActivity(hwnd, lparam);
-    } else if (msg == WM_SETCURSOR) {
-        // PAL4_Main_WndProc sets the scene cursor immediately before calling
-        // this seam. Clear it again while gamepad input owns the cursor.
-        ReassertGamepadCursorHidden();
+    } else if (msg == WM_SETCURSOR && LOWORD(lparam) == HTCLIENT) {
+        // PAL4_Main_WndProc picks the scene cursor before calling this seam.
+        RefreshGamepadCursorForClient();
     }
-    if (HandleVrHotkey(msg, wparam, lparam) || HandleGiTalkVolumeHotkeyMessage(msg, wparam, lparam)) {
+    if (HandleFourPartyInputMessage(msg, wparam, lparam) ||
+        HandleVrHotkey(msg, wparam, lparam) || HandleGiTalkVolumeHotkeyMessage(msg, wparam, lparam)) {
         ReadCurrentPalivEntry();
         return 1;
     }

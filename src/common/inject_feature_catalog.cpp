@@ -33,6 +33,7 @@ InjectFeatureCategory BuildCategory(const HookId id) {
     case HookId::set_camera_mode_script:
         return InjectFeatureCategory::camera;
     case HookId::loose_file_overlay:
+    case HookId::loose_file_exists:
     case HookId::loose_text_script_overlay:
         return InjectFeatureCategory::resource;
     case HookId::pal4_main_wndproc:

@@ -6,8 +6,8 @@
 #include <vector>
 
 #include "pal4inject/gamepad.h"
-#include "pal4inject/vr_settings.h"
 #include "pal4inject/types.h"
+#include "pal4inject/vr_settings.h"
 
 namespace pal4::inject {
 
@@ -24,6 +24,7 @@ struct InjectPersistedSettings {
     MsaaLevel msaa_level = MsaaLevel::off;
     BinkScalingMode bink_scaling_mode = BinkScalingMode::fit;
     float gi_talk_volume = 1.0F;
+    bool four_party_combat = false;
     bool gamepad_enabled = true;
     bool gamepad_log_enabled = false;
     bool gamepad_modern_controls = true;

@@ -70,6 +70,7 @@ struct CeguiBindings {
     using CeguiStringDtorFn = void (__thiscall*)(void*);
     using MouseCursorVisibilityFn = void (__thiscall*)(void*);
     using MouseCursorIsVisibleFn = bool (__thiscall*)(const void*);
+    using MouseCursorGetImageFn = const void* (__thiscall*)(const void*);
     using WindowEventArgsCtorFn = void* (__thiscall*)(void*, void*);
     using WindowEventArgsDtorFn = void (__thiscall*)(void*);
     using PushButtonOnClickedFn = void (__thiscall*)(void*, void*);
@@ -126,6 +127,7 @@ struct CeguiBindings {
     MouseCursorVisibilityFn mouse_cursor_show = nullptr;
     MouseCursorVisibilityFn mouse_cursor_hide = nullptr;
     MouseCursorIsVisibleFn mouse_cursor_is_visible = nullptr;
+    MouseCursorGetImageFn mouse_cursor_get_image = nullptr;
     WindowEventArgsCtorFn window_event_args_ctor = nullptr;
     WindowEventArgsDtorFn window_event_args_dtor = nullptr;
     PushButtonOnClickedFn push_button_on_clicked = nullptr;

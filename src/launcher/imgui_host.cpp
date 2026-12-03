@@ -1,6 +1,8 @@
 #include "imgui_host.h"
 
 #include <d3d9.h>
+#include <algorithm>
+#include "pal4inject/sdl_gamepad.h"
 
 #include "imgui.h"
 #include "imgui_impl_dx9.h"
@@ -21,6 +23,44 @@ bool g_device_lost = false;
 UINT g_resize_width = 0;
 UINT g_resize_height = 0;
 D3DPRESENT_PARAMETERS g_present_parameters{};
+
+void UpdateLauncherGamepad(SdlGamepad& gamepad, const bool focused) {
+    auto& io = ImGui::GetIO();
+    XINPUT_STATE state{};
+    const bool connected = gamepad.Read(&state);
+    if (connected) io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+    else io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
+    const auto buttons = focused && connected ? state.Gamepad.wButtons : 0;
+    const auto key = [&](ImGuiKey k, WORD mask) { io.AddKeyEvent(k, (buttons & mask) != 0); };
+    key(ImGuiKey_GamepadStart, XINPUT_GAMEPAD_START);
+    key(ImGuiKey_GamepadBack, XINPUT_GAMEPAD_BACK);
+    key(ImGuiKey_GamepadFaceDown, XINPUT_GAMEPAD_A);
+    key(ImGuiKey_GamepadFaceRight, XINPUT_GAMEPAD_B);
+    key(ImGuiKey_GamepadFaceLeft, XINPUT_GAMEPAD_X);
+    key(ImGuiKey_GamepadFaceUp, XINPUT_GAMEPAD_Y);
+    key(ImGuiKey_GamepadDpadLeft, XINPUT_GAMEPAD_DPAD_LEFT);
+    key(ImGuiKey_GamepadDpadRight, XINPUT_GAMEPAD_DPAD_RIGHT);
+    key(ImGuiKey_GamepadDpadUp, XINPUT_GAMEPAD_DPAD_UP);
+    key(ImGuiKey_GamepadDpadDown, XINPUT_GAMEPAD_DPAD_DOWN);
+    key(ImGuiKey_GamepadL1, XINPUT_GAMEPAD_LEFT_SHOULDER);
+    key(ImGuiKey_GamepadR1, XINPUT_GAMEPAD_RIGHT_SHOULDER);
+    key(ImGuiKey_GamepadL3, XINPUT_GAMEPAD_LEFT_THUMB);
+    key(ImGuiKey_GamepadR3, XINPUT_GAMEPAD_RIGHT_THUMB);
+    const auto analog = [&](ImGuiKey k, float value) {
+        value = focused && connected ? std::clamp(value, 0.0F, 1.0F) : 0.0F;
+        io.AddKeyAnalogEvent(k, value > 0.10F, value);
+    };
+    analog(ImGuiKey_GamepadL2, (state.Gamepad.bLeftTrigger - XINPUT_GAMEPAD_TRIGGER_THRESHOLD) / float(255 - XINPUT_GAMEPAD_TRIGGER_THRESHOLD));
+    analog(ImGuiKey_GamepadR2, (state.Gamepad.bRightTrigger - XINPUT_GAMEPAD_TRIGGER_THRESHOLD) / float(255 - XINPUT_GAMEPAD_TRIGGER_THRESHOLD));
+    const auto stick = [&](ImGuiKey negative, ImGuiKey positive, SHORT value, int deadzone) {
+        analog(negative, (-float(value) - deadzone) / (32768.0F - deadzone));
+        analog(positive, (float(value) - deadzone) / (32767.0F - deadzone));
+    };
+    stick(ImGuiKey_GamepadLStickLeft, ImGuiKey_GamepadLStickRight, state.Gamepad.sThumbLX, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE);
+    stick(ImGuiKey_GamepadLStickDown, ImGuiKey_GamepadLStickUp, state.Gamepad.sThumbLY, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE);
+    stick(ImGuiKey_GamepadRStickLeft, ImGuiKey_GamepadRStickRight, state.Gamepad.sThumbRX, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE);
+    stick(ImGuiKey_GamepadRStickDown, ImGuiKey_GamepadRStickUp, state.Gamepad.sThumbRY, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE);
+}
 
 void CleanupDevice() {
     if (g_device) {
@@ -228,6 +268,7 @@ bool RunImGuiHost(
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX9_Init(g_device);
 
+    SdlGamepad gamepad;
     bool done = false;
     while (!done) {
         MSG message{};
@@ -267,6 +308,7 @@ bool RunImGuiHost(
 
         ImGui_ImplDX9_NewFrame();
         ImGui_ImplWin32_NewFrame();
+        UpdateLauncherGamepad(gamepad, GetForegroundWindow() == hwnd);
         ImGui::NewFrame();
         if (!frame_callback(hwnd, context)) {
             done = true;

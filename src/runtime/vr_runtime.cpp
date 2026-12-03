@@ -149,11 +149,7 @@ std::filesystem::path ApiPath() {
 bool HooksAvailable() {
     unsigned count = 0;
     for (const auto &h : GetRuntimeState().CopyHookStatuses()) {
-        if (h.id == HookId::vr_world_draw || h.id == HookId::vr_ui_draw ||
-            h.id == HookId::vr_show_raster || h.id == HookId::vr_shutdown ||
-            h.id == HookId::vr_minimap_draw || h.id == HookId::vr_screen_effect_draw ||
-            h.id == HookId::vr_sampler_state || h.id == HookId::vr_camera_task_init ||
-            h.id == HookId::vr_device_release) {
+        if (IsVrHook(h.id)) {
             if (h.installed &&
                 (h.mode == HookMode::replace_with_fallback || h.mode == HookMode::replace_strict))
                 ++count;
@@ -777,6 +773,10 @@ void InitializeVrGraphicsFactory() {
     auto &s = State();
     if (!s.settings.enabled)
         return;
+    if (!HooksAvailable()) {
+        Report("VR hooks are incomplete or disabled; desktop rendering retained");
+        return;
+    }
     std::string pacing_error;
     const bool pacing = InstallVrFramePacing(GetRuntimeState().MainModuleBase(), &pacing_error);
     GetRuntimeState().AppendEventLog(pacing ? "vr_frame_pacing installed" : pacing_error);
@@ -800,7 +800,7 @@ void QueueVrStoryShot(void *camera, const vrmath::RwMatrix &shot) {
 }
 bool HandleVrHotkey(unsigned message, std::uintptr_t key, std::intptr_t flags) {
     auto &s = State();
-    if (!s.settings.enabled || (key != VK_F9 && key != VK_F10))
+    if (!s.settings.enabled || (key != VK_F9 && key != VK_F11))
         return false;
     if (message == WM_KEYUP || message == WM_SYSKEYUP)
         return true;
@@ -829,6 +829,9 @@ void ToggleVrUi() {
 }
 bool VrEnabled() {
     return State().settings.enabled;
+}
+bool IsVrHook(const HookId id) {
+    return GetVrReplacementForHook(id) != nullptr;
 }
 bool VrGamepadInputAllowed() {
     auto &s = State();

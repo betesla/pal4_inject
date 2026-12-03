@@ -687,11 +687,12 @@ bool ConsumeGamepadRepeat(
 
 GamepadCursorPresentation SelectGamepadCursorPresentation(
     const bool gamepad_owns_input,
-    const bool cegui_cursor_visible) noexcept {
+    const bool cegui_cursor_visible,
+    const bool cegui_cursor_has_image) noexcept {
     if (gamepad_owns_input) {
         return GamepadCursorPresentation::hide_all;
     }
-    return cegui_cursor_visible
+    return cegui_cursor_visible && cegui_cursor_has_image
         ? GamepadCursorPresentation::cegui_only
         : GamepadCursorPresentation::native_only;
 }

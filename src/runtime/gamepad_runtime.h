@@ -13,7 +13,7 @@ struct GamepadModernControlState {
 void TickGamepadInput();
 GamepadModernControlState GetGamepadModernControlState() noexcept;
 void NotifyMouseInputActivity() noexcept;
-void ReassertGamepadCursorHidden() noexcept;
+void RefreshGamepadCursorForClient() noexcept;
 bool ShouldSuppressNativeCursor() noexcept;
 
 }  // namespace pal4::inject

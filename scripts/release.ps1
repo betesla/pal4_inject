@@ -531,7 +531,9 @@ Copy-Item -Force -LiteralPath (Join-Path $buildPath "$Configuration\cli.exe") -D
 $notices = "JSON for Modern C++ (nlohmann/json) v3.11.3`r`n`r`n" +
     (Get-Content -LiteralPath (Join-Path $repoRoot 'third_party/nlohmann/LICENSE.MIT') -Raw) +
     "`r`n`r`nDear ImGui`r`n`r`n" +
-    (Get-Content -LiteralPath (Join-Path $repoRoot 'third_party/imgui/LICENSE.txt') -Raw)
+    (Get-Content -LiteralPath (Join-Path $repoRoot 'third_party/imgui/LICENSE.txt') -Raw) +
+    "`r`n`r`nSDL3 3.4.20`r`n`r`n" +
+    (Get-Content -LiteralPath (Join-Path $repoRoot 'third_party/sdl/LICENSE.txt') -Raw)
 [IO.File]::WriteAllText((Join-Path $payloadPath 'THIRD_PARTY_NOTICES.txt'), $notices, [Text.UTF8Encoding]::new($false))
 if ($preservedGameExe) {
     Copy-Item -LiteralPath $preservedGameExe -Destination $gameExePath -Force

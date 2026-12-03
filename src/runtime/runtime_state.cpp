@@ -242,6 +242,16 @@ void RuntimeState::SetGiTalkVolumeApplied(
     state_cv_.notify_all();
 }
 
+void RuntimeState::SetFourPartyCombatEnabled(const bool enabled) {
+    std::scoped_lock lock(mutex_);
+    four_party_combat_enabled_ = enabled;
+}
+
+bool RuntimeState::FourPartyCombatEnabled() const {
+    std::scoped_lock lock(mutex_);
+    return four_party_combat_enabled_;
+}
+
 void RuntimeState::SetGamepadEnabled(const bool enabled) {
     std::scoped_lock lock(mutex_);
     gamepad_enabled_ = enabled;

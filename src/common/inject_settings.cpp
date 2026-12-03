@@ -90,6 +90,7 @@ std::string FormatInjectPersistedSettings(const InjectPersistedSettings& setting
         << '\n';
     out << "gamepad_camera_sensitivity=" << std::fixed << std::setprecision(1)
         << std::clamp(settings.gamepad_camera_sensitivity, 20.0F, 360.0F) << '\n';
+    out << "four_party_combat=" << (settings.four_party_combat ? "1" : "0") << '\n';
     out << "borderless_window=" << (settings.borderless_window ? "1" : "0") << '\n';
     out << "borderless_monitor=" << settings.borderless_monitor << '\n';
 
@@ -240,13 +241,16 @@ bool ParseInjectPersistedSettings(
             }
             continue;
         }
-        if (key == "gamepad_enabled" || key == "gamepad_log_enabled" ||
+        if (key == "four_party_combat" || key == "gamepad_enabled" ||
+            key == "gamepad_log_enabled" ||
             key == "gamepad_modern_controls" ||
             key == "gamepad_invert_camera_x" ||
             key == "gamepad_invert_camera_y" ||
             key == "gamepad_preserve_free_camera") {
             bool* flag = nullptr;
-            if (key == "gamepad_enabled") {
+            if (key == "four_party_combat") {
+                flag = &out->four_party_combat;
+            } else if (key == "gamepad_enabled") {
                 flag = &out->gamepad_enabled;
             } else if (key == "gamepad_log_enabled") {
                 flag = &out->gamepad_log_enabled;

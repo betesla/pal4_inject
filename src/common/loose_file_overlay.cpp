@@ -190,4 +190,13 @@ bool ValidateLoosePackageFile(
     return true;
 }
 
+bool HasValidLoosePackageFile(
+    const std::filesystem::path& game_root,
+    const std::string_view resource_path,
+    const HookMode mode) {
+    if (!IsLooseFileOverlayActiveMode(mode)) return false;
+    const auto candidate = FindExistingLooseFile(game_root, resource_path);
+    return candidate && ValidateLoosePackageFile(resource_path, candidate->path, nullptr);
+}
+
 }  // namespace pal4::inject

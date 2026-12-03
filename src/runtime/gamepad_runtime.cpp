@@ -14,8 +14,10 @@
 #endif
 #include <windows.h>
 #include <xinput.h>
+#include "pal4inject/sdl_gamepad.h"
 
 #include "input_hooks.h"
+#include "four_party_combat.h"
 #include "gamepad_control_hooks.h"
 #include "cegui_bindings.h"
 #include "pal4inject/gamepad.h"
@@ -26,16 +28,10 @@
 namespace pal4::inject {
 namespace {
 
-using XInputGetStateFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
 using GetInputManagerFn = void* (__cdecl*)();
 using InputManagerGetKeyStateFn = SHORT (__thiscall*)(void*, int);
 using UpdateKeyOrButtonStateFn = char (__thiscall*)(void*, int, int);
 
-constexpr std::array<const char*, 3> kXInputDlls{
-    "xinput1_4.dll",
-    "xinput9_1_0.dll",
-    "xinput1_3.dll",
-};
 constexpr BYTE kTriggerThreshold = 128;
 constexpr int kVerticalPageCount = 6;
 constexpr int kMainPageCount = 7;
@@ -60,9 +56,7 @@ struct DirectionRepeatState {
 };
 
 struct GamepadRuntime {
-    HMODULE xinput_module = nullptr;
-    XInputGetStateFn get_state = nullptr;
-    bool load_attempted = false;
+    SdlGamepad gamepad{};
     bool connected = false;
     bool system_menu_active = false;
     StandaloneGamepadMenuState standalone_menu{};
@@ -104,8 +98,10 @@ struct GamepadRuntime {
 };
 
 GamepadRuntime& GetGamepadRuntime() {
-    static GamepadRuntime runtime;
-    return runtime;
+    // The injected DLL may be detached under the loader lock. Keep SDL alive
+    // for the process lifetime instead of tearing it down in a CRT destructor.
+    static auto* runtime = new GamepadRuntime;
+    return *runtime;
 }
 
 std::uintptr_t MainModuleBase() {
@@ -133,6 +129,15 @@ void LogGamepadEvent(const std::string_view text) {
     }
 }
 
+bool IsMouseOverActiveGameWindow() {
+    const HWND window = GetActiveWindow();
+    POINT mouse{};
+    RECT client{};
+    return window && window == GetForegroundWindow() &&
+        GetCursorPos(&mouse) && ScreenToClient(window, &mouse) &&
+        GetClientRect(window, &client) && PtInRect(&client, mouse);
+}
+
 bool ApplyGamepadCursorVisibility(GamepadRuntime* const runtime) {
     if (!runtime) {
         return false;
@@ -150,7 +155,7 @@ bool ApplyGamepadCursorVisibility(GamepadRuntime* const runtime) {
         ? bindings.mouse_cursor_is_visible(cursor)
         : false;
     if (cursor && runtime->cursor_hide_requested) {
-        if (bindings.mouse_cursor_hide) {
+        if (cegui_cursor_visible && bindings.mouse_cursor_hide) {
             bindings.mouse_cursor_hide(cursor);
             runtime->cegui_cursor_hidden = true;
             cegui_cursor_visible = false;
@@ -163,29 +168,37 @@ bool ApplyGamepadCursorVisibility(GamepadRuntime* const runtime) {
         }
     }
 
+    // CEGUI can report visible before it has an image to draw. In that case
+    // the game still needs the Win32 cursor.
+    const bool cegui_cursor_has_image = cursor && bindings.mouse_cursor_get_image &&
+        bindings.mouse_cursor_get_image(cursor);
     const auto presentation = SelectGamepadCursorPresentation(
-        runtime->cursor_hide_requested,
-        cegui_cursor_visible);
+        runtime->cursor_hide_requested, cegui_cursor_visible, cegui_cursor_has_image);
     const bool suppress_native =
         presentation != GamepadCursorPresentation::native_only;
     runtime->native_cursor_suppressed = suppress_native;
-    if (suppress_native) {
-        if (!runtime->win32_cursor_hidden) {
-            runtime->saved_win32_cursor = GetCursor();
+    const bool owns_native_cursor = IsMouseOverActiveGameWindow();
+    if (owns_native_cursor) {
+        if (suppress_native) {
+            if (const HCURSOR cursor_to_restore = GetCursor()) {
+                runtime->saved_win32_cursor = cursor_to_restore;
+            }
             runtime->win32_cursor_hidden = true;
+            SetCursor(nullptr);
+        } else if (runtime->win32_cursor_hidden) {
+            const HCURSOR cursor_to_restore = runtime->saved_win32_cursor;
+            SetCursor(cursor_to_restore ? cursor_to_restore : LoadCursor(nullptr, IDC_ARROW));
+            runtime->saved_win32_cursor = nullptr;
+            runtime->win32_cursor_hidden = false;
+        } else if (!runtime->connected && !GetCursor() && !GetCapture() &&
+                   !(GetKeyState(VK_RBUTTON) & 0x8000)) {
+            SetCursor(LoadCursor(nullptr, IDC_ARROW));
         }
-        SetCursor(nullptr);
-    } else if (runtime->win32_cursor_hidden) {
-        SetCursor(runtime->saved_win32_cursor);
-        runtime->saved_win32_cursor = nullptr;
-        runtime->win32_cursor_hidden = false;
     }
 
-    const bool visibility_applied = runtime->cursor_hide_requested
-        ? runtime->win32_cursor_hidden || runtime->cegui_cursor_hidden
-        : presentation == GamepadCursorPresentation::cegui_only
-            ? runtime->win32_cursor_hidden && !runtime->cegui_cursor_hidden
-            : !runtime->win32_cursor_hidden;
+    const bool visibility_applied =
+        (!owns_native_cursor || runtime->win32_cursor_hidden == suppress_native) &&
+        (runtime->cursor_hide_requested ? !cegui_cursor_visible : !runtime->cegui_cursor_hidden);
     if (visibility_applied &&
         runtime->cursor_hidden_applied != runtime->cursor_hide_requested) {
         runtime->cursor_hidden_applied = runtime->cursor_hide_requested;
@@ -206,40 +219,14 @@ void RequestGamepadCursorHidden(
     ApplyGamepadCursorVisibility(runtime);
 }
 
-bool EnsureXInputLoaded(GamepadRuntime* const runtime) {
-    if (!runtime) {
-        return false;
-    }
-    if (runtime->get_state) {
-        return true;
-    }
-    if (runtime->load_attempted) {
-        return false;
-    }
-    runtime->load_attempted = true;
-    for (const auto* const dll_name : kXInputDlls) {
-        HMODULE module = LoadLibraryA(dll_name);
-        if (!module) {
-            continue;
-        }
-        const auto get_state = reinterpret_cast<XInputGetStateFn>(
-            GetProcAddress(module, "XInputGetState"));
-        if (!get_state) {
-            FreeLibrary(module);
-            continue;
-        }
-        runtime->xinput_module = module;
-        runtime->get_state = get_state;
-        LogGamepadEvent(std::string("xinput_loaded=") + dll_name);
-        return true;
-    }
-    GetRuntimeState().SetLastError("gamepad: unable to load an XInput runtime");
-    return false;
+bool ReadGamepadState(GamepadRuntime* const runtime, XINPUT_STATE* const state) {
+    return runtime->gamepad.Read(state);
 }
 
 bool SendUiSeamKey(const std::uint32_t virtual_key, const bool key_up) {
     std::string error;
-    const bool ok = DispatchSimulatedKey(virtual_key, key_up, true, &error);
+    const bool ok = DispatchSimulatedKey(
+        virtual_key, key_up, true, &error);
     if (!ok && !error.empty()) {
         GetRuntimeState().SetLastError(error);
     }
@@ -249,9 +236,7 @@ bool SendUiSeamKey(const std::uint32_t virtual_key, const bool key_up) {
 bool SendInjectedKeyboardInput(
     const std::uint32_t virtual_key,
     const bool key_up) {
-    if (VrEnabled()) {
-        return DispatchVrKeyboardInput(virtual_key, key_up);
-    }
+    if (VrEnabled()) return DispatchVrKeyboardInput(virtual_key, key_up);
     INPUT input{};
     input.type = INPUT_KEYBOARD;
     input.ki.wVk = static_cast<WORD>(virtual_key);
@@ -595,12 +580,9 @@ void ExecuteImmediateAction(
         break;
     case GamepadAction::place_marker:
         if (DetermineContext(*runtime) == GamepadInputContext::gameplay) {
-            // PAL4's outer WndProc toggles dialogue voice on V key-up.
-            // Route the game action through its UI seam, bypassing that hotkey.
-            if (VrEnabled())
-                TapUiSeamKey('V');
-            else
-                TapInjectedKey('V');
+            // The outer window treats V key-up as a dialogue-volume hotkey.
+            if (VrEnabled()) TapUiSeamKey('V');
+            else TapInjectedKey('V');
         }
         break;
     case GamepadAction::maze_skill:
@@ -779,6 +761,11 @@ void UpdateMappedButtons(
         previous_buttons[index] = IsButtonPressed(
             previous,
             static_cast<Xbox360Button>(index));
+    }
+    const auto y_index = static_cast<std::size_t>(Xbox360Button::y);
+    if (TryConsumeFourPartyGamepadY(pressed_buttons[y_index],
+                                    pressed_buttons[y_index] && !previous_buttons[y_index])) {
+        pressed_buttons[y_index] = false;
     }
     GamepadInputContext input_context = DetermineContext(*runtime);
     constexpr std::array context_sensitive_buttons{
@@ -1259,7 +1246,6 @@ void UpdateConnectionState(
     if (connected) {
         return;
     }
-    RequestGamepadCursorHidden(runtime, false);
     ResetSystemMenuState(runtime);
     runtime->context = GamepadInputContext::gameplay;
     runtime->previous_state = {};
@@ -1290,37 +1276,39 @@ void TickGamepadInputCore() {
 
     if (!state.GamepadEnabled()) {
         runtime.vr_ui_chord.Reset();
-        RequestGamepadCursorHidden(&runtime, false);
+        TryConsumeFourPartyGamepadY(false, false);
         ReleaseDirectKeyboardHolds(&runtime);
         ReleaseGameplayHolds(&runtime);
         UpdateConnectionState(&runtime, false);
+        RequestGamepadCursorHidden(&runtime, false);
         state.SetGamepadContext(GamepadInputContext::gameplay);
         return;
     }
-    if (!EnsureXInputLoaded(&runtime)) {
-        runtime.vr_ui_chord.Reset();
-        UpdateConnectionState(&runtime, false);
-        state.SetGamepadContext(GamepadInputContext::gameplay);
-        return;
-    }
-
     XINPUT_STATE current{};
-    if (runtime.get_state(0, &current) != ERROR_SUCCESS) {
+    if (!ReadGamepadState(&runtime, &current)) {
         runtime.vr_ui_chord.Reset();
+        TryConsumeFourPartyGamepadY(false, false);
         UpdateConnectionState(&runtime, false);
+        RequestGamepadCursorHidden(&runtime, false);
         state.SetGamepadContext(GamepadInputContext::gameplay);
         return;
     }
 
     UpdateConnectionState(&runtime, true);
     const bool input_activity = HasGamepadInputActivity(
-        current.Gamepad.wButtons, current.Gamepad.bLeftTrigger,
-        current.Gamepad.bRightTrigger, current.Gamepad.sThumbLX,
-        current.Gamepad.sThumbLY, current.Gamepad.sThumbRX, current.Gamepad.sThumbRY,
-        XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE,
-        kTriggerThreshold);
+            current.Gamepad.wButtons,
+            current.Gamepad.bLeftTrigger,
+            current.Gamepad.bRightTrigger,
+            current.Gamepad.sThumbLX,
+            current.Gamepad.sThumbLY,
+            current.Gamepad.sThumbRX,
+            current.Gamepad.sThumbRY,
+            XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE,
+            XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE,
+            kTriggerThreshold);
     if (!runtime.vr_input_gate.Accept(VrGamepadInputAllowed(), input_activity)) {
         runtime.vr_ui_chord.Reset();
+        TryConsumeFourPartyGamepadY(false, false);
         ReleaseDirectKeyboardHolds(&runtime);
         ReleaseGameplayHolds(&runtime);
         runtime.previous_state = current;
@@ -1328,6 +1316,7 @@ void TickGamepadInputCore() {
         runtime.dpad_repeat = {};
         runtime.menu_stick_repeat = {};
         runtime.combat_stick_repeat = {};
+        runtime.combat_substitution = {};
         return;
     }
     if (input_activity) {
@@ -1390,11 +1379,8 @@ void NotifyMouseInputActivity() noexcept {
     RequestGamepadCursorHidden(&runtime, false);
 }
 
-void ReassertGamepadCursorHidden() noexcept {
-    auto& runtime = GetGamepadRuntime();
-    if (runtime.cursor_hide_requested) {
-        ApplyGamepadCursorVisibility(&runtime);
-    }
+void RefreshGamepadCursorForClient() noexcept {
+    ApplyGamepadCursorVisibility(&GetGamepadRuntime());
 }
 
 bool ShouldSuppressNativeCursor() noexcept {

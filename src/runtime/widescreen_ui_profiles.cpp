@@ -226,11 +226,11 @@ constexpr auto kCombatRoleStateRules = std::to_array<Rule>({
     {"bottom_state_bar", "CombatRoleState/PanelRoleState", "",
      Mode::stretch_between_edges, true},
     {"role_frame_1", "CombatRoleState/ImageFrame1", "",
-     Mode::offset_by_padding_factor, true, 0.75F},
+     Mode::offset_by_padding_factor, true, 0.75F, 0.0F, true},
     {"role_frame_2", "CombatRoleState/ImageFrame2", "",
-     Mode::offset_by_padding_factor, true, 0.75F},
+     Mode::offset_by_padding_factor, true, 0.75F, 0.0F, true},
     {"role_frame_3", "CombatRoleState/ImageFrame3", "",
-     Mode::offset_by_padding_factor, true, 0.75F},
+     Mode::offset_by_padding_factor, true, 0.75F, 0.0F, true},
 });
 
 constexpr auto kCombatActionConsoleRules = std::to_array<Rule>({

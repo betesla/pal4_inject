@@ -253,5 +253,6 @@ bool ConsumeGamepadRepeat(
     GamepadRepeatState* state) noexcept;
 GamepadCursorPresentation SelectGamepadCursorPresentation(
     bool gamepad_owns_input,
-    bool cegui_cursor_visible) noexcept;
+    bool cegui_cursor_visible,
+    bool cegui_cursor_has_image) noexcept;
 }  // namespace pal4::inject

@@ -21,6 +21,7 @@ struct WidescreenUiWindowRule {
     bool allow_outside_parent = false;
     float horizontal_padding_factor = 0.0F;
     float widescreen_y_offset = 0.0F;
+    bool managed_by_four_party = false;
 };
 
 struct WidescreenUiProfile {

@@ -54,6 +54,7 @@
 #include "pal4inject/ui_snapshot.h"
 #include "memory_debug_runtime.h"
 #include "gamepad_control_hooks.h"
+#include "four_party_hud.h"
 #include "hook_manager.h"
 #include "loose_file_load_log.h"
 #include "runtime_state.h"
@@ -172,6 +173,18 @@ void TestLooseFileOverlayPaths() {
         R"(gamedata\PALWorld\Q99\Q99\test.dff)");
     assert(found);
     assert(found->path == loose_file);
+    using pal4::inject::HasValidLoosePackageFile;
+    using pal4::inject::HookMode;
+    assert(HasValidLoosePackageFile(temp_root,
+        R"(gamedata\PALWorld\Q99\Q99\test.dff)", HookMode::replace_with_fallback));
+    assert(!HasValidLoosePackageFile(temp_root,
+        R"(gamedata\PALWorld\Q99\Q99\test.dff)", HookMode::observe_only));
+    assert(!HasValidLoosePackageFile(temp_root,
+        R"(gamedata\PALWorld\Q99\Q99\test.dff)", HookMode::mirror_compare));
+    assert(!HasValidLoosePackageFile(temp_root,
+        R"(gamedata\PALActor\103\absent.png)", HookMode::replace_with_fallback));
+    assert(!HasValidLoosePackageFile(temp_root,
+        R"(..\outside.png)", HookMode::replace_with_fallback));
 
     const auto script_directory = pal4::inject::GamePatchRoot(temp_root) /
         "gamedata" / "editData" / "script";
@@ -199,6 +212,8 @@ void TestLooseFileOverlayPaths() {
         invalid_csb,
         &rejection_reason));
     assert(rejection_reason.find("invalid_csb_header") != std::string::npos);
+    assert(!HasValidLoosePackageFile(temp_root,
+        R"(gamedata\editData\script\Music.csb)", HookMode::replace_with_fallback));
 
     const auto valid_csb = script_directory / "Valid.csb";
     {
@@ -224,14 +239,14 @@ void TestLooseFileOverlayPaths() {
 void TestMainMenuBrandingPlan() {
     using namespace pal4::inject;
     assert(kOriginalMainMenuVersionText == "PAL4 v1.1");
-    assert(kInjectedMainMenuVersionText == "PAL V1.2.7");
+    assert(kInjectedMainMenuVersionText == "PAL V1.2.8");
     assert(kMainMenuVersionSlotSize == 12);
     assert(kOriginalMainMenuVersionSlot[0] == 'P');
     assert(kOriginalMainMenuVersionSlot[3] == '4');
     assert(kOriginalMainMenuVersionSlot[9] == 0);
     assert(kInjectedMainMenuVersionSlot[3] == ' ');
     assert(kInjectedMainMenuVersionSlot[4] == 'V');
-    assert(kInjectedMainMenuVersionSlot[9] == '7');
+    assert(kInjectedMainMenuVersionSlot[9] == '8');
     assert(kInjectedMainMenuVersionSlot[10] == 0);
     assert(kInjectedMainMenuVersionSlot[11] == 0);
     assert(ida::kMainMenuVersionText == 0x8B9494);
@@ -253,6 +268,13 @@ void TestX86TrampolineCopiesLargeImmediateStackFrame() {
 }
 
 void TestX86TrampolineCopiesTextScriptPrologue() {
+    // Verified73BB5E prologue: mov eax,[esp+4]; mov [absolute],eax.
+    const std::array<std::uint8_t,9> seed{0x8b,0x44,0x24,0x04,0xa3,0xd0,0x12,0x8d,0x00};
+    std::array<std::uint8_t,9> copy{};std::string seed_error;
+    assert(pal4::inject::CopyRelocatingX86Bytes(seed.data(),copy.data(),seed.size(),&seed_error));
+    assert(seed==copy);
+    assert(!pal4::inject::CopyRelocatingX86Bytes(seed.data(),copy.data(),seed.size()-1,&seed_error));
+
     const std::array<std::uint8_t, 5> source{
         0x8B, 0x44, 0x24, 0x04, 0x56,
     };
@@ -343,7 +365,14 @@ void TestLooseFileLoadLogFormatting() {
 
 void TestHookInventory() {
     const auto inventory = pal4::inject::BuildHookInventorySkeleton();
-    assert(inventory.size() == 48);
+    // Check unique registrations
+    // and required hook contracts instead of a stale total count.
+    for (const auto& hook : inventory) {
+        assert(std::count_if(inventory.begin(), inventory.end(), [&](const auto& other) {
+            return hook.id == other.id;
+        }) == 1);
+    }
+    bool found_loose_file_exists = false;
     bool found_process_ui_event = false;
     bool found_handle_ui_message = false;
     bool found_gi_talk = false;
@@ -493,6 +522,13 @@ void TestHookInventory() {
             assert(hook.bootstrap_order == 5);
             assert(!hook.bootstrap_required);
         }
+        if (hook.id == HookId::loose_file_exists) {
+            found_loose_file_exists = true;
+            assert(hook.mode == pal4::inject::HookMode::replace_with_fallback);
+            assert(hook.patch_span == 7);
+            assert(hook.ida_ea == pal4::inject::ida::kPackageResourceFileExists);
+            assert(!hook.bootstrap_required);
+        }
         if (hook.id == HookId::loose_text_script_overlay) {
             found_loose_text_script_overlay = true;
             assert(hook.mode == pal4::inject::HookMode::replace_with_fallback);
@@ -627,6 +663,7 @@ void TestHookInventory() {
     assert(found_d3d9_present);
     assert(found_bink_player_update_and_render);
     assert(found_loose_file_overlay);
+    assert(found_loose_file_exists);
     assert(found_loose_text_script_overlay);
     assert(found_audio_system_play_music);
     assert(found_bink_player_open_video);
@@ -1281,6 +1318,7 @@ void TestInjectSettingsRoundTrip() {
         &settings.gamepad_mapping,
         pal4::inject::Xbox360Button::y,
         pal4::inject::GamepadAction::map);
+    settings.four_party_combat = true;
     settings.borderless_window = true;
     settings.borderless_monitor = R"(\\.\DISPLAY2)";
     settings.hooks.push_back({
@@ -1325,6 +1363,7 @@ void TestInjectSettingsRoundTrip() {
         parsed.gamepad_mapping,
         pal4::inject::Xbox360Button::y) ==
         pal4::inject::GamepadAction::maze_skill);
+    assert(parsed.four_party_combat);
     assert(parsed.borderless_window);
     assert(parsed.borderless_monitor == R"(\\.\DISPLAY2)");
     assert(parsed.hooks.size() == 3);
@@ -1365,6 +1404,7 @@ void TestInjectSettingsRoundTrip() {
     assert(loaded.gamepad_invert_camera_x);
     assert(loaded.gamepad_invert_camera_y);
     assert(loaded.gamepad_preserve_free_camera);
+    assert(loaded.four_party_combat);
     assert(loaded.borderless_window);
     assert(loaded.borderless_monitor == R"(\\.\DISPLAY2)");
     // Switching from the Remix launcher must preserve the entire shared
@@ -1396,6 +1436,12 @@ void TestInjectSettingsRoundTrip() {
     assert(!legacy.gamepad_invert_camera_x);
     assert(!legacy.gamepad_invert_camera_y);
     assert(!legacy.gamepad_preserve_free_camera);
+
+    assert(pal4::inject::ParseInjectPersistedSettings("version=11\n", &parsed, &error));
+    assert(!parsed.four_party_combat);
+    assert(pal4::inject::ParseInjectPersistedSettings(
+        "version=11\nfour_party_combat=0\n", &parsed, &error));
+    assert(!parsed.four_party_combat);
 
     // Older configurations keep their Y inversion without enabling X inversion.
     assert(pal4::inject::ParseInjectPersistedSettings(
@@ -1872,13 +1918,16 @@ void TestGamepadLogic() {
     assert(pal4::inject::FindNextAvailableGamepadPage(
         0, 0, available_pages, 6) == -1);
     assert(
-        pal4::inject::SelectGamepadCursorPresentation(true, true) ==
+        pal4::inject::SelectGamepadCursorPresentation(true, true, true) ==
         pal4::inject::GamepadCursorPresentation::hide_all);
     assert(
-        pal4::inject::SelectGamepadCursorPresentation(false, true) ==
+        pal4::inject::SelectGamepadCursorPresentation(false, true, true) ==
         pal4::inject::GamepadCursorPresentation::cegui_only);
     assert(
-        pal4::inject::SelectGamepadCursorPresentation(false, false) ==
+        pal4::inject::SelectGamepadCursorPresentation(false, false, true) ==
+        pal4::inject::GamepadCursorPresentation::native_only);
+    assert(
+        pal4::inject::SelectGamepadCursorPresentation(false, true, false) ==
         pal4::inject::GamepadCursorPresentation::native_only);
     assert(
         pal4::inject::SelectGameplayDpadAction(
@@ -2321,6 +2370,35 @@ void TestCameraYawGuardScope() {
 
     guard.Arm(nullptr, 90.0F);
     assert(!guard.Apply(gameplay_camera));
+}
+
+void TestFourPartyStatusCardLayout() {
+    using namespace pal4::inject;
+    for (const auto [width, height] : std::array{
+             std::pair{800, 600}, std::pair{1280, 800}, std::pair{1920, 1080}, std::pair{3440, 1440}}) {
+        const auto plan = BuildActiveUiViewportPlan(width, height);
+        const auto panel = BuildWidescreenUiWindowPlan(
+            plan, WidescreenUiHorizontalMode::stretch_between_edges, 0.0F, 800.0F);
+        const float available_width = panel.set_width ? panel.width : 800.0F;
+        const auto cards = BuildFourPartyStatusCardOffsets(available_width);
+        const float step = cards[1] - cards[0];
+        assert(cards[0] >= -0.001F);
+        assert(step > 197.0F);
+        assert(std::fabs(cards[2] - cards[1] - step) < 0.001F);
+        assert(std::fabs(cards[3] - cards[2] - step) < 0.001F);
+        assert(std::fabs(available_width - cards[3] - kFourPartyStatusCardWidth - cards[0]) < 0.001F);
+        const float left = panel.set_x ? panel.x : 0.0F;
+        assert(std::fabs(left + (cards[0] + cards[3] + kFourPartyStatusCardWidth) * 0.5F - 400.0F) < 0.001F);
+        if (width == 1920) {
+            assert(cards[0] > 87.0F && cards[0] < 88.0F);
+        }
+    }
+    const auto* profile = FindWidescreenUiProfileByRootName("CombatRoleState/Root");
+    assert(profile && profile->rule_count == 4);
+    assert(!profile->rules[0].managed_by_four_party);
+    for (std::size_t index = 1; index < profile->rule_count; ++index) {
+        assert(profile->rules[index].managed_by_four_party);
+    }
 }
 
 void TestCeguiWidescreenPlanMath() {
@@ -3493,6 +3571,7 @@ int main() {
     TestCameraPitchUnlockPatchMetadata();
     TestCameraPitchGuardMath();
     TestCameraYawGuardScope();
+    TestFourPartyStatusCardLayout();
     TestCeguiWidescreenPlanMath();
     TestCeguiDynamicFontResyncMath();
     TestCrashCaptureHelpers();

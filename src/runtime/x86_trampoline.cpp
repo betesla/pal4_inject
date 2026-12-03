@@ -97,6 +97,7 @@ bool CopyRelocatingX86Bytes(
             return remaining >= prefix_len + 2 ? prefix_len + 2 : 0;
         case 0x68:
         case 0xA1:
+        case 0xA3:
             return remaining >= prefix_len + 5 ? prefix_len + 5 : 0;
         case 0x33:
         case 0x39:

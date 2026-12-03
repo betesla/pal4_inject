@@ -53,7 +53,6 @@ struct LauncherUiState {
     std::filesystem::path runtime_dll;
     std::filesystem::path config_path;
     std::filesystem::path inject_settings_path;
-    ScriptMode script_mode = ScriptMode::csb;
     GameDisplayConfig display;
     InjectPersistedSettings inject_settings;
     BugReportData bug_report;

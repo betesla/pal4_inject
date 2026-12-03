@@ -13,6 +13,7 @@
 #include "pal4inject/hook_inventory.h"
 #include "pal4inject/ida_addresses.h"
 #include "runtime_state.h"
+#include "vr_runtime.h"
 #include "x86_trampoline.h"
 
 namespace pal4::inject {
@@ -136,6 +137,7 @@ bool HookManager::Initialize(std::string* error) {
         case HookId::bink_player_open_video:
         case HookId::bink_player_update_and_render:
         case HookId::loose_file_overlay:
+        case HookId::loose_file_exists:
         case HookId::loose_text_script_overlay:
         case HookId::combat_handle_action:
         case HookId::combat_create_stunt_action:
@@ -190,7 +192,8 @@ bool HookManager::InstallBootstrapHooks(std::string* error) {
 
     std::vector<std::string> optional_failures;
     for (auto& registration : registrations_) {
-        if (!registration.install_on_bootstrap) {
+        if (!registration.install_on_bootstrap ||
+            (IsVrHook(registration.descriptor.id) && !VrEnabled())) {
             continue;
         }
         if (!InstallHook(registration, error)) {

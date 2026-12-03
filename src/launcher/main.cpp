@@ -472,10 +472,12 @@ pal4::inject::HookMode DefaultModeForHook(const pal4::inject::HookId id) {
 pal4::inject::InjectPersistedSettings NormalizeInjectSettings(
     const pal4::inject::InjectPersistedSettings& loaded) {
     pal4::inject::InjectPersistedSettings normalized{};
+    normalized.vr = loaded.vr;
     normalized.script_mode = loaded.script_mode;
     normalized.msaa_level = loaded.msaa_level;
     normalized.bink_scaling_mode = loaded.bink_scaling_mode;
     normalized.gi_talk_volume = loaded.gi_talk_volume;
+    normalized.four_party_combat = loaded.four_party_combat;
     normalized.gamepad_enabled = loaded.gamepad_enabled;
     normalized.gamepad_log_enabled = loaded.gamepad_log_enabled;
     normalized.gamepad_modern_controls = loaded.gamepad_modern_controls;
@@ -586,7 +588,6 @@ bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options) {
     }
     AddCurrentResolution(&state.display_resolutions, current_resolution);
     pal4::inject::launcher::SynchronizeAutomaticWidescreen(&state);
-    state.script_mode = state.inject_settings.script_mode;
 
     std::wstring ui_error;
     if (!pal4::inject::launcher::RunLauncherUi(
@@ -602,7 +603,6 @@ bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options) {
     if (!state.update_stage.empty()) {
         pal4::inject::launcher::SynchronizeAutomaticWidescreen(&state);
         std::wstring config_error;
-        state.inject_settings.script_mode = state.script_mode;
         if (!SaveGameConfig(state.config_path, state.display, &config_error) ||
             !pal4::inject::SaveInjectPersistedSettings(
                 state.inject_settings_path, state.inject_settings, &settings_error)) {
@@ -630,7 +630,6 @@ bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options) {
         ShowGuiError(config_error);
         return false;
     }
-    state.inject_settings.script_mode = state.script_mode;
     if (!pal4::inject::SaveInjectPersistedSettings(
             state.inject_settings_path,
             state.inject_settings,
@@ -641,7 +640,7 @@ bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options) {
 
     options->executable_path = state.game_exe;
     options->dll_path = state.runtime_dll;
-    options->script_mode = state.script_mode;
+    options->script_mode = state.inject_settings.script_mode;
     return true;
 }
 

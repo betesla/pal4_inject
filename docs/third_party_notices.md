@@ -10,6 +10,12 @@
 
 Lucide Icons Copyright Lucide Contributors，采用 [ISC License](https://github.com/lucide-icons/lucide/blob/main/LICENSE)。项目与图标说明见 [Lucide README](https://github.com/lucide-icons/lucide/blob/main/README.md)。
 
+## SDL3
+
+启动器与游戏内的标准布局手柄支持使用 SDL 3.4.20。来源和 zlib 许可证见 [third_party/sdl](../third_party/sdl/LICENSE.txt)，发布包保留完整许可。
+
 ## OpenVR
 
-SteamVR 模式使用 Valve OpenVR SDK v2.5.1 的头文件与 x86 loader，采用 BSD 3-Clause 许可。来源、文件校验值见 [OpenVR 固定版本说明](../third_party/openvr/README.md)，完整许可证见 [LICENSE](../third_party/openvr/LICENSE)，发布包保留 OPENVR_LICENSE.txt。
+SteamVR 模式使用 Valve OpenVR SDK v2.5.1 的头文件与 x86 loader，采用 BSD 3-Clause 许可。[来源与校验值](../third_party/openvr/README.md) · [许可证](../third_party/openvr/LICENSE)
+
+发布包在 `pal4_inject` 下保留 `OPENVR_LICENSE.txt`。

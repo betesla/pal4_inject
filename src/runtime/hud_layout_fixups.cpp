@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include "cegui_bindings.h"
+#include "four_party_hud.h"
 #include "hook_logging.h"
 #include "pal4inject/cegui_widescreen.h"
 #include "pal4inject/ida_addresses.h"
@@ -442,6 +443,12 @@ void RefreshWidescreenUiLayoutProfiles() {
             if (!profile_active &&
                 (state_it == g_original_window_states.end() ||
                  state_it->second.window != window)) {
+                continue;
+            }
+
+            // Keep the native baseline for when the fourth card goes away.
+            if (rule.managed_by_four_party &&
+                FourPartyOwnsStatusCardLayout(bindings.window_get_parent(window))) {
                 continue;
             }
 

@@ -12,6 +12,7 @@
 #include "camera_unlock.h"
 #include "crash_handler.h"
 #include "hook_manager.h"
+#include "four_party_combat.h"
 #include "pal4inject_build_info.h"
 #include "pal4inject/dpi_awareness.h"
 #include "pal4inject/main_menu_branding.h"
@@ -187,7 +188,6 @@ DWORD WINAPI RuntimeBootstrapThread(LPVOID) {
         }
     }
 
-    InitializeVrGraphicsFactory();
     const bool pipe_ok = StartIpcServer(&error);
     if (!pipe_ok) {
         state.SetLastError(error);
@@ -207,6 +207,10 @@ DWORD WINAPI RuntimeBootstrapThread(LPVOID) {
         }
     }
 
+    if (hooks_ok && !InstallFourPartyCombat(&error)) {
+        AppendBootstrapLog(std::string("four_party_combat unavailable: ") + error);
+    }
+
     bool camera_patch_ok = false;
     if (init_ok && hooks_ok) {
         camera_patch_ok = ApplyCameraPitchUnlockPatch(&error);
@@ -218,6 +222,9 @@ DWORD WINAPI RuntimeBootstrapThread(LPVOID) {
         }
     }
 
+    if (hooks_ok) {
+        InitializeVrGraphicsFactory();
+    }
     state.SetHooksReady(hooks_ok);
     state.SetBootstrapReady(
         crash_capture_ok &&

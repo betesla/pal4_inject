@@ -127,6 +127,9 @@ bool TryGetCeguiBindings(CeguiBindings* out, std::string* error) {
     cached.mouse_cursor_is_visible =
         reinterpret_cast<CeguiBindings::MouseCursorIsVisibleFn>(proc);
 
+    cached.mouse_cursor_get_image = reinterpret_cast<CeguiBindings::MouseCursorGetImageFn>(
+        GetProcAddress(module, "?getImage@MouseCursor@CEGUI@@QBEPBVImage@2@XZ"));
+
     if (!ResolveBinding(module, "??0WindowEventArgs@CEGUI@@QAE@PAVWindow@1@@Z", &proc, error)) {
         return false;
     }

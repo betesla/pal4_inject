@@ -42,6 +42,7 @@ bool SavePersistedRuntimePreferences(std::string* error) {
     settings.msaa_level = GetRuntimeState().GetMsaaLevel();
     settings.bink_scaling_mode = GetRuntimeState().GetBinkScalingMode();
     settings.gi_talk_volume = GetRuntimeState().GetGiTalkVolume();
+    settings.four_party_combat = GetRuntimeState().FourPartyCombatEnabled();
     settings.gamepad_enabled = GetRuntimeState().GamepadEnabled();
     settings.gamepad_log_enabled = GetRuntimeState().GamepadLogEnabled();
     settings.gamepad_modern_controls = GetRuntimeState().GamepadModernControls();
@@ -207,6 +208,7 @@ bool LoadPersistedRuntimePreferences(std::string* error) {
         settings.gamepad_fast_run_threshold);
     GetRuntimeState().SetGamepadCameraSensitivity(
         settings.gamepad_camera_sensitivity);
+    GetRuntimeState().SetFourPartyCombatEnabled(settings.four_party_combat);
     GetRuntimeState().SetGamepadEnabled(settings.gamepad_enabled);
     GetRuntimeState().SetBorderlessWindowEnabled(settings.borderless_window);
     GetRuntimeState().SetBorderlessMonitor(settings.borderless_monitor);

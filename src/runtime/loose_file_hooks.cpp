@@ -24,6 +24,7 @@ namespace pal4::inject {
 namespace {
 
 using OpenPackageResourceFileFn = int (__thiscall*)(void*, const char*);
+using PackageResourceFileExistsFn = unsigned char (__thiscall*)(void*, const char*);
 using TextScriptInitializeFn = bool (__thiscall*)(void*, const char*, int);
 
 constexpr std::ptrdiff_t kPackageOffsetInResourceManager = 4;
@@ -61,6 +62,7 @@ static_assert(offsetof(PackageFileHandleLayout, size) == 36);
 static_assert(offsetof(PackageFileHandleLayout, cursor) == 40);
 
 OpenPackageResourceFileFn g_original_open_package_resource_file = nullptr;
+PackageResourceFileExistsFn g_original_package_resource_file_exists = nullptr;
 TextScriptInitializeFn g_original_text_script_initialize = nullptr;
 std::mutex g_loose_file_open_mutex;
 
@@ -286,6 +288,26 @@ PackageFileHandleLayout* OpenLooseFileInPackageHandlePool(
     slot->size = static_cast<std::uint32_t>(file_size.QuadPart);
     ++*open_count;
     return slot;
+}
+
+unsigned char __fastcall Hook_PackageResourceFileExists(
+    void* self, void*, const char* resource_path) {
+    auto& state = GetRuntimeState();
+    state.IncrementHookCall(HookId::loose_file_exists);
+    // Discovery and opening must obey the same user-facing overlay switch.
+    const auto mode = state.GetHookMode(HookId::loose_file_overlay);
+    if (resource_path && HasValidLoosePackageFile(MainExecutableDirectory(), resource_path, mode)) {
+        LooseFileLoadLogEntry entry{};
+        entry.event = "exists_override";
+        entry.loader = "package_exists";
+        entry.mode = mode;
+        entry.resource_path = resource_path;
+        entry.reason = "valid_loose_resource_exists";
+        AppendLooseFileLoadLog(MainExecutableDirectory(), entry);
+        return 1;
+    }
+    return g_original_package_resource_file_exists
+        ? g_original_package_resource_file_exists(self, resource_path) : 0;
 }
 
 int __fastcall Hook_OpenPackageResourceFile(
@@ -537,6 +559,8 @@ void* GetLooseFileReplacementForHook(const HookId id) {
     switch (id) {
     case HookId::loose_file_overlay:
         return reinterpret_cast<void*>(&Hook_OpenPackageResourceFile);
+    case HookId::loose_file_exists:
+        return reinterpret_cast<void*>(&Hook_PackageResourceFileExists);
     case HookId::loose_text_script_overlay:
         return reinterpret_cast<void*>(&Hook_TextScriptInitialize);
     default:
@@ -549,6 +573,10 @@ void SetLooseFileOriginalTrampoline(const HookId id, void* trampoline) {
     case HookId::loose_file_overlay:
         g_original_open_package_resource_file =
             reinterpret_cast<OpenPackageResourceFileFn>(trampoline);
+        break;
+    case HookId::loose_file_exists:
+        g_original_package_resource_file_exists =
+            reinterpret_cast<PackageResourceFileExistsFn>(trampoline);
         break;
     case HookId::loose_text_script_overlay:
         g_original_text_script_initialize =

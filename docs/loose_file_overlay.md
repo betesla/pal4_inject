@@ -58,7 +58,7 @@ gamedata\editData\script\M10.cs
 5. CPK seam 的空文件和超过 4 GiB 的单文件不会作为覆盖资源加载；CS 文本脚本仍服从原文本解释器的读取结果。
 6. CPK seam 对 `.csb` 覆盖额外校验 4 字节小端 payload 长度头。头部与实际文件长度不符时，将该文件视为错误类型并回退原 CPK，避免文本源码被二进制解释器当成巨大数据块。
 
-launcher 的“增强 -> 松散文件补丁”提供一个统一勾选开关，默认启用并使用 `替换（可回退）`。它同时控制 CPK 资源和 CS 文本脚本。取消勾选后恢复原版加载路径；由于发行版没有 `editData`，关闭后 CS 模式通常不能工作。高级页仍可选择完整 HookMode，但两种替换模式对 CS 都执行“仅 gamepatch、无回退”策略。
+启动器「其他 MOD」中的「松散文件覆盖」提供统一勾选开关，默认启用并使用 `替换（可回退）`。它同时控制 CPK 资源和 CS 文本脚本的读取路径。可在同一页用「CS 文本脚本」切换脚本模式。取消勾选后恢复原版加载路径；由于发行版没有 `editData`，关闭后 CS 模式通常不能工作。高级页仍可选择完整 HookMode，但两种替换模式对 CS 都执行“仅 gamepatch、无回退”策略。
 
 ## 热更新限制
 
@@ -105,3 +105,11 @@ CPK 资源在打开时使用只读内存映射，并在游戏释放该资源时�
 - CS 文本脚本入口：`cs_TextScriptInterpreter_Initialize @ 0x7E0DA0`。该函数直接 `CRT_Fopen(file_name, "rb")`，因此需要单独的内部 hook；启用时只把 `gamepatch` 绝对路径交给原读取器，缺失/失败不再用原相对路径调用它。进入该文本入口的 `.csb` 误命名请求会在候选路径层改为 `.cs`，不会修改 CSB 模式仍需使用的原文件名常量。该内部 hook 跟随同一个 `loose_file_overlay` UI 开关，不对用户暴露第二个功能项。
 - runtime 复用原 CPK manager 的 8 个文件句柄槽和内存映射句柄布局。
 - 原版 `Package_ReadData / Package_Seek / sub_793C10(close)` 无需额外 detour；松散文件释放仍沿用原版生命周期。
+
+### 新贴图的存在性查询（2026-11-13）
+
+角色材质加载图片前会先查询资源是否存在。仅拦截 OpenFile 会使 CPK 中没有的新文件（例如 hd_000.png）在打开前就被跳过，表现为新网格白色。
+
+增加 PackageResourceManager_FileExists @ 0x66E950（loose_file_exists），复用 loose_file_overlay 的开关、路径验证与候选文件有效性检查，不增加独立 UI 开关。启用覆盖且候选有效时返回存在；其余情况调用原入口。exists_override 日志只证明存在性查询命中，实际读取仍必须看到 override，不能混淆两者。
+
+韩菱纱103新头部实测：新PNG实际读取并显示；相同diffuse去重为一张2048纹理。导出工具另修正PAL4将BinMesh列表按条带绘制的兼容问题，修复后的DFF在原版战斗近景显示正常。材质读取修复不等于任意DFF格式均可正确显示；仍需游戏中的网格、贴图和动作视觉检查。

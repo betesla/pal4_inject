@@ -10,6 +10,8 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "imgui_host.h"
+#include "launcher_hook_settings.h"
+#include "launcher_mods_page.h"
 #include "update_client.h"
 #include "update_installer.h"
 #include "pal4inject/inject_feature_catalog.h"
@@ -25,7 +27,7 @@ enum class LauncherPage {
     video,
     audio,
     controls,
-    enhancements,
+    mods,
     bug_report,
     advanced,
 };
@@ -194,19 +196,6 @@ std::string PathText(const std::filesystem::path& path) {
     return Utf8FromWide(path.wstring());
 }
 
-PersistedHookSetting* FindHookSetting(
-    InjectPersistedSettings* const settings,
-    const HookId id) {
-    if (!settings) {
-        return nullptr;
-    }
-    const auto found = std::find_if(
-        settings->hooks.begin(),
-        settings->hooks.end(),
-        [id](const PersistedHookSetting& setting) { return setting.id == id; });
-    return found == settings->hooks.end() ? nullptr : &*found;
-}
-
 const char* MsaaLabel(const MsaaLevel level) {
     switch (level) {
     case MsaaLevel::off:
@@ -363,8 +352,6 @@ void DrawResolutionCombo(
         ImGui::EndCombo();
     }
 }
-
-void ToggleFeature(PersistedHookSetting* setting, bool enabled);
 
 std::size_t SelectedMonitorIndex(const LauncherUiState& state) {
     const auto selected = std::find_if(
@@ -553,21 +540,9 @@ void DrawDisplaySettings(LauncherUiState* const state) {
 
 void DrawGamePage(LauncherUiState* const state) {
     ImGui::TextUnformatted("游戏");
-    ImGui::TextDisabled("游戏运行方式与本地文件位置。");
+    ImGui::TextDisabled("本地游戏文件位置。");
     ImGui::Separator();
 
-    ImGui::TextUnformatted("脚本模式");
-    int script_mode = state->script_mode == ScriptMode::cs ? 0 : 1;
-    if (ImGui::RadioButton("CS 文本脚本", script_mode == 0)) {
-        state->script_mode = ScriptMode::cs;
-    }
-    ImGui::SameLine();
-    if (ImGui::RadioButton("CSB 原始脚本", script_mode == 1)) {
-        state->script_mode = ScriptMode::csb;
-    }
-    ImGui::TextDisabled("CS 适合调试和快速迭代；普通游玩建议使用 CSB。");
-
-    ImGui::Spacing();
     ImGui::TextUnformatted("运行文件");
     ImGui::BeginChild("game_paths", ImVec2(0.0F, 105.0F), ImGuiChildFlags_Borders);
     DrawPathRow("游戏程序", state->game_exe);
@@ -651,42 +626,6 @@ void DrawVideoPage(LauncherUiState* const state) {
     ImGui::TextUnformatted("渲染与过场");
     DrawBinkScalingSetting(state);
     DrawMsaaSetting(state);
-    ImGui::Spacing();
-    ImGui::SeparatorText("SteamVR 第三人称 VR");
-    ImGui::Checkbox("启用 VR（下次启动生效）", &state->inject_settings.vr.enabled);
-    if (state->inject_settings.vr.enabled) {
-        ImGui::TextWrapped("先连接头显并启动 SteamVR。探索场景使用双眼立体画面，其他界面使用虚拟大屏。F9 回正，F10 切换大屏。仍使用普通手柄或键鼠操作。");
-        ImGui::Checkbox("GPU 高性能传输（重启生效）", &state->inject_settings.vr.gpu_transfer);
-        ImGui::TextDisabled("如出现渲染兼容问题，可关闭此项使用兼容传输。L3＋R3 隐藏 / 恢复场景 UI。");
-        float world_scale = 100.0F / state->inject_settings.vr.units_per_meter;
-        if (ImGui::SliderFloat("场景大小", &world_scale, 0.5F, 4.0F, "%.2f 倍"))
-            state->inject_settings.vr.units_per_meter = 100.0F / world_scale;
-        const char* story_modes[]{"瞬移切镜（推荐）", "固定观察位置", "原版连续运镜"};
-        int story_mode = !state->inject_settings.vr.lock_story_camera ? 2 :
-            (state->inject_settings.vr.snap_story_camera ? 0 : 1);
-        if (ImGui::Combo("剧情镜头", &story_mode, story_modes, 3)) {
-            state->inject_settings.vr.lock_story_camera = story_mode != 2;
-            state->inject_settings.vr.snap_story_camera = story_mode == 0;
-        }
-        ImGui::SliderFloat("每眼分辨率比例", &state->inject_settings.vr.render_scale, 0.5F, 1.5F, "%.2f 倍");
-        const auto quality_combo = [](const char* label, int* value, const int* choices, int count) {
-            const std::string preview = *value ? std::to_string(*value) + "x" : "关闭";
-            if (ImGui::BeginCombo(label, preview.c_str())) {
-                for (int i = 0; i < count; ++i) {
-                    const std::string name = choices[i] ? std::to_string(choices[i]) + "x" : "关闭";
-                    if (ImGui::Selectable(name.c_str(), *value == choices[i])) *value = choices[i];
-                }
-                ImGui::EndCombo();
-            }
-        };
-        const int samples[]{0, 2, 4, 8}, filters[]{1, 2, 4, 8, 16};
-        quality_combo("VR 抗锯齿", &state->inject_settings.vr.msaa_samples, samples, 4);
-        quality_combo("VR 各向异性过滤", &state->inject_settings.vr.anisotropy, filters, 5);
-        ImGui::SliderFloat("探头范围（米）", &state->inject_settings.vr.max_head_translation, 0.0F, 1.0F, "%.2f");
-        ImGui::SliderFloat("面板距离（米）", &state->inject_settings.vr.panel_distance, 0.5F, 5.0F, "%.1f");
-        ImGui::SliderFloat("面板宽度（米）", &state->inject_settings.vr.panel_width, 0.5F, 6.0F, "%.1f");
-        ImGui::TextWrapped("每眼按 SteamVR 推荐分辨率独立渲染；VR 抗锯齿独立于桌面设置。字幕和菜单固定在空间中，F9 可移回面前。建议窗口模式、32 位色；若帧率不足，先降低每眼分辨率比例和 VR 抗锯齿。");
-    }
 }
 
 void DrawAudioPage(LauncherUiState* const state) {
@@ -716,11 +655,11 @@ void DrawAudioPage(LauncherUiState* const state) {
 
 void DrawControlsPage(LauncherUiState* const state) {
     ImGui::TextUnformatted("控制");
-    ImGui::TextDisabled("Xbox 360 手柄与输入兼容设置。");
+    ImGui::TextDisabled("手柄与输入兼容设置。");
     ImGui::Separator();
 
     bool enabled = state->inject_settings.gamepad_enabled;
-    if (ImGui::Checkbox("启用 Xbox 360 / XInput 手柄", &enabled)) {
+    if (ImGui::Checkbox("启用手柄", &enabled)) {
         state->inject_settings.gamepad_enabled = enabled;
         ToggleFeature(
             FindHookSetting(&state->inject_settings, HookId::process_inputs),
@@ -779,7 +718,7 @@ void DrawControlsPage(LauncherUiState* const state) {
         &state->inject_settings.gamepad_preserve_free_camera);
     ImGui::TextDisabled("实验选项：进入小场景时恢复切换前的镜头模式；可能影响剧情演出镜头。遇到异常请关闭。");
     ImGui::EndDisabled();
-    ImGui::SeparatorText("Xbox 360 按钮映射（只读）");
+    ImGui::SeparatorText("标准手柄按钮映射（Xbox 标记，只读）");
     constexpr std::array buttons{
         Xbox360Button::a,
         Xbox360Button::b,
@@ -847,67 +786,7 @@ void DrawControlsPage(LauncherUiState* const state) {
         "记录手柄连接与上下文事件",
         &state->inject_settings.gamepad_log_enabled);
     ImGui::EndDisabled();
-    ImGui::TextDisabled("当前仅轮询 0 号 XInput 设备；暂不支持震动和其他手柄布局。");
-}
-
-void ToggleFeature(PersistedHookSetting* const setting, const bool enabled) {
-    if (!setting) {
-        return;
-    }
-    if (enabled) {
-        setting->mode = setting->active_mode == HookMode::observe_only
-            ? HookMode::replace_with_fallback
-            : setting->active_mode;
-    } else {
-        if (setting->mode != HookMode::observe_only) {
-            setting->active_mode = setting->mode;
-        }
-        setting->mode = HookMode::observe_only;
-    }
-}
-
-void DrawFeatureCard(
-    LauncherUiState* const state,
-    const InjectFeatureDescriptor& feature) {
-    auto* setting = FindHookSetting(&state->inject_settings, feature.id);
-    if (!setting) {
-        return;
-    }
-
-    ImGui::PushID(static_cast<int>(feature.id));
-    ImGui::BeginChild(
-        "feature",
-        ImVec2(0.0F, 86.0F),
-        ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened,
-        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    bool enabled = setting->mode != HookMode::observe_only;
-    if (ImGui::Checkbox("##enabled", &enabled)) {
-        ToggleFeature(setting, enabled);
-    }
-    ImGui::SameLine();
-    ImGui::TextUnformatted(feature.label.data(), feature.label.data() + feature.label.size());
-    ImGui::TextDisabled("%.*s", static_cast<int>(feature.description.size()), feature.description.data());
-    ImGui::EndChild();
-    ImGui::PopID();
-}
-
-void DrawEnhancementsPage(LauncherUiState* const state) {
-    ImGui::TextUnformatted("增强");
-    ImGui::TextDisabled("不属于原游戏设置的兼容修正与资源覆盖功能。");
-    ImGui::Separator();
-    const auto features = BuildInjectFeatureCatalog();
-    for (const auto& feature : features) {
-        if (feature.id == HookId::camera_update_matrix ||
-            feature.id == HookId::loose_file_overlay) {
-            DrawFeatureCard(state, feature);
-        }
-    }
-    const auto gamepatch_path = PathText(state->game_exe.parent_path() / "gamepatch");
-    ImGui::TextDisabled(
-        "松散文件目录：%s（CPK 资源与 CS 脚本共用）",
-        gamepatch_path.c_str());
-    ImGui::TextDisabled("CS 模式只读取 gamepatch；缺少脚本时不会回退 editData。");
-    ImGui::TextDisabled("独立日志：gamepatch\\loose_file_load.log（JSON Lines）");
+    ImGui::TextDisabled("使用 SDL 支持的标准布局手柄，自动选择首个可用设备并支持热插拔；暂不支持震动。");
 }
 
 void DrawAdvancedPage(LauncherUiState* const state) {
@@ -1134,7 +1013,7 @@ void DrawSidebar(LauncherViewState* const view) {
     DrawSidebarPageItem(view, "视频", LauncherPage::video);
     DrawSidebarPageItem(view, "音频", LauncherPage::audio);
     DrawSidebarPageItem(view, "控制", LauncherPage::controls);
-    DrawSidebarPageItem(view, "增强", LauncherPage::enhancements);
+    DrawSidebarPageItem(view, "其他 MOD", LauncherPage::mods);
     const char* const bug_report_label = view->launcher->bug_report.HasCrashReport()
         ? "反馈 Bug（发现崩溃）"
         : "反馈 Bug";
@@ -1188,8 +1067,8 @@ bool DrawLauncherFrame(const HWND hwnd, void* const context) {
     case LauncherPage::controls:
         DrawControlsPage(view->launcher);
         break;
-    case LauncherPage::enhancements:
-        DrawEnhancementsPage(view->launcher);
+    case LauncherPage::mods:
+        DrawModsPage(view->launcher->inject_settings);
         break;
     case LauncherPage::bug_report:
         DrawBugReportPage(view, hwnd);
