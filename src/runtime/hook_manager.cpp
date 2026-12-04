@@ -1,4 +1,5 @@
 #include "hook_manager.h"
+#include "mod_session.h"
 
 #include <algorithm>
 #include <cstring>
@@ -82,6 +83,30 @@ bool WriteJumpPatch(
 
     DWORD discard = 0;
     VirtualProtect(target, patch_span, old_protect, &discard);
+    return true;
+}
+
+bool CheckHookTarget(const void* target, const HookDescriptor& descriptor, std::string* error) {
+    MEMORY_BASIC_INFORMATION page{};
+    const auto protection = [&] {
+        if (!target || VirtualQuery(target, &page, sizeof(page)) != sizeof(page) ||
+            page.State != MEM_COMMIT || (page.Protect & PAGE_GUARD)) {
+            return DWORD{0};
+        }
+        return page.Protect & 0xff;
+    }();
+    const bool readable_code = protection == PAGE_EXECUTE_READ ||
+        protection == PAGE_EXECUTE_READWRITE || protection == PAGE_EXECUTE_WRITECOPY;
+    if (!readable_code || descriptor.expected_prologue.empty() ||
+        reinterpret_cast<std::uintptr_t>(target) - reinterpret_cast<std::uintptr_t>(page.BaseAddress) +
+            (std::max)(descriptor.patch_span, descriptor.expected_prologue.size()) > page.RegionSize) {
+        if (error) *error = std::string("unreadable hook target for ") + ToString(descriptor.id);
+        return false;
+    }
+    if (std::memcmp(target, descriptor.expected_prologue.data(), descriptor.expected_prologue.size()) != 0) {
+        if (error) *error = std::string("prologue mismatch for ") + ToString(descriptor.id);
+        return false;
+    }
     return true;
 }
 
@@ -190,12 +215,14 @@ bool HookManager::InstallBootstrapHooks(std::string* error) {
         return false;
     }
 
+    const auto should_install = [](const HookRegistration& registration) {
+        const auto id = registration.descriptor.id;
+        return registration.install_on_bootstrap &&
+            (IsModSession() ? ModSessionNeedsHook(id) : (!IsVrHook(id) || VrEnabled()));
+    };
     std::vector<std::string> optional_failures;
     for (auto& registration : registrations_) {
-        if (!registration.install_on_bootstrap ||
-            (IsVrHook(registration.descriptor.id) && !VrEnabled())) {
-            continue;
-        }
+        if (!should_install(registration)) continue;
         if (!InstallHook(registration, error)) {
             const std::string base_error = error ? *error : "install failed";
             const std::string full_error =
@@ -233,9 +260,9 @@ bool HookManager::InstallBootstrapHooks(std::string* error) {
 }
 
 void HookManager::UninstallAll() {
-    for (auto& registration : registrations_) {
-        if (registration.installed) {
-            UninstallHook(registration);
+    for (auto it = registrations_.rbegin(); it != registrations_.rend(); ++it) {
+        if (it->installed) {
+            UninstallHook(*it);
         }
     }
 }
@@ -272,22 +299,8 @@ bool HookManager::InstallHook(HookRegistration& hook, std::string* error) {
         return false;
     }
 
-    hook.target = reinterpret_cast<void*>(
-        ida::ResolveRuntimeAddress(base, hook.descriptor.ida_ea));
-    if (!hook.target) {
-        if (error) {
-            *error = "resolved target address is null";
-        }
-        return false;
-    }
-
-    if (std::memcmp(
-            hook.target,
-            hook.descriptor.expected_prologue.data(),
-            hook.descriptor.expected_prologue.size()) != 0) {
-        if (error) {
-            *error = std::string("prologue mismatch for ") + ToString(hook.descriptor.id);
-        }
+    hook.target = reinterpret_cast<void*>(ida::ResolveRuntimeAddress(base, hook.descriptor.ida_ea));
+    if (!CheckHookTarget(hook.target, hook.descriptor, error)) {
         return false;
     }
 
@@ -347,12 +360,14 @@ void HookManager::UninstallHook(HookRegistration& hook) {
     }
 
     DWORD old_protect = 0;
-    if (VirtualProtect(hook.target, hook.original_bytes.size(), PAGE_EXECUTE_READWRITE, &old_protect)) {
-        std::memcpy(hook.target, hook.original_bytes.data(), hook.original_bytes.size());
-        FlushInstructionCache(GetCurrentProcess(), hook.target, hook.original_bytes.size());
-        DWORD discard = 0;
-        VirtualProtect(hook.target, hook.original_bytes.size(), old_protect, &discard);
+    if (!VirtualProtect(hook.target, hook.original_bytes.size(), PAGE_EXECUTE_READWRITE, &old_protect)) {
+        GetRuntimeState().SetHookError(hook.descriptor.id, "could not restore original hook bytes");
+        return;
     }
+    std::memcpy(hook.target, hook.original_bytes.data(), hook.original_bytes.size());
+    FlushInstructionCache(GetCurrentProcess(), hook.target, hook.original_bytes.size());
+    DWORD discard = 0;
+    VirtualProtect(hook.target, hook.original_bytes.size(), old_protect, &discard);
 
     if (hook.descriptor.original_trampoline) {
         VirtualFree(hook.descriptor.original_trampoline, 0, MEM_RELEASE);

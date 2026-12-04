@@ -1,4 +1,5 @@
 #include "runtime_preferences.h"
+#include "mod_session.h"
 #include "vr_runtime.h"
 
 #include "cegui_renderer_hooks.h"
@@ -177,7 +178,9 @@ bool LoadPersistedRuntimePreferences(std::string* error) {
     if (!std::filesystem::exists(settings_path) && std::filesystem::exists(legacy_path)) {
         settings_path = legacy_path;
     }
-    if (!LoadInjectPersistedSettings(settings_path, &settings, error)) {
+    if (IsModSession()) {
+        PrepareModPreferences(settings);
+    } else if (!LoadInjectPersistedSettings(settings_path, &settings, error)) {
         return false;
     }
 

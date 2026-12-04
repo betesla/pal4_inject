@@ -10,7 +10,7 @@ struct GamepadModernControlState {
     bool active = false;
 };
 
-void TickGamepadInput();
+void TickGamepadInput(bool route_to_game);
 GamepadModernControlState GetGamepadModernControlState() noexcept;
 void NotifyMouseInputActivity() noexcept;
 void RefreshGamepadCursorForClient() noexcept;

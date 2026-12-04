@@ -1,0 +1,124 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "nlohmann/json.hpp"
+
+namespace pal4::inject::update {
+class Transport;
+}
+
+namespace pal4::mods {
+
+struct File {
+    std::string path;
+    std::uint64_t size = 0;
+    std::string sha256;
+};
+
+struct PatchRange {
+    std::string build;
+    std::uint32_t rva = 0;
+    std::uint32_t size = 0;
+};
+
+struct Manifest {
+    std::string id;
+    std::string name;
+    std::string version;
+    std::string author;
+    std::string description;
+    std::string homepage;
+    std::string kind;
+    std::string feature;
+    std::string entry;
+    std::string public_key;
+    std::string update_url;
+    std::vector<std::string> supports;
+    std::vector<std::string> conflicts;
+    std::vector<std::string> claims;
+    std::vector<PatchRange> patch_ranges;
+    std::vector<File> files;
+    nlohmann::json panel = nlohmann::json::array();
+    bool default_enabled = false;
+};
+
+struct Installed {
+    Manifest manifest;
+    std::filesystem::path directory;
+    bool enabled = false;
+    std::string previous_version;
+    std::string update_source;
+    nlohmann::json settings = nlohmann::json::object();
+    std::string error;
+};
+
+struct Update {
+    std::string id;
+    std::string version;
+    std::string url;
+    std::uint64_t size = 0;
+    std::string sha256;
+    std::string notes;
+};
+
+struct AuthorApproval {
+    std::string id;
+    std::string public_key;
+};
+
+struct CatalogEntry {
+    std::string id;
+    std::string name;
+    std::string version;
+    std::string author;
+    std::string description;
+    std::string homepage;
+    std::string update_url;
+    std::string public_key;
+};
+
+Manifest ParseManifest(std::string_view json);
+bool IsCompatible(const Manifest& manifest, std::string_view build_id) noexcept;
+bool HasConflict(const Manifest& first, const Manifest& second) noexcept;
+
+class Store {
+public:
+    explicit Store(std::filesystem::path game_root,
+                   std::shared_ptr<pal4::inject::update::Transport> transport = {});
+
+    std::vector<Installed> List() const;
+    std::vector<Installed> Active(std::string_view build_id) const;
+    void SetEnabled(std::string_view id, bool enabled);
+    void Move(std::string_view id, int offset);
+    void Rollback(std::string_view id);
+    nlohmann::json ReadSettings(std::string_view id) const;
+    void WriteSettings(std::string_view id, const nlohmann::json& settings);
+    std::string PinnedKey(std::string_view id) const;
+
+    Manifest InspectPackage(const std::filesystem::path& zip) const;
+    void InstallPackage(const std::filesystem::path& zip, bool trust_new_native_key = false);
+    void InstallPackage(const std::filesystem::path& zip, const AuthorApproval& approval);
+    std::vector<Manifest> InspectBundle(const std::filesystem::path& zip) const;
+    void InstallBundle(const std::filesystem::path& zip, const std::vector<AuthorApproval>& approvals = {});
+
+    std::optional<Update> CheckUpdate(std::string_view id) const;
+    void InstallUpdate(const Update& update);
+    void SetUpdateSource(std::string_view id, std::string_view https_url);
+    std::vector<CatalogEntry> ReadCatalog(std::string_view https_url) const;
+    CatalogEntry InspectSource(std::string_view https_url) const;
+    void InstallFromCatalog(const CatalogEntry& entry, bool trust_new_native_key = false);
+
+private:
+    std::filesystem::path game_root_;
+    std::filesystem::path root_;
+    std::shared_ptr<pal4::inject::update::Transport> transport_;
+};
+
+}  // namespace pal4::mods

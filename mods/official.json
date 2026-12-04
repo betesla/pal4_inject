@@ -1,0 +1,133 @@
+{
+  "schema": 1,
+  "mods": [
+    {
+      "id": "pal4plus.widescreen", "feature": "widescreen", "name": "宽屏与 HUD", "version": "1.1.0",
+      "native_output": "pal4mod_widescreen.dll",
+      "description": "在宽屏下保持游戏界面比例，调整 HUD、小地图、战斗提示和字体布局。",
+      "default_enabled": true
+    },
+    {
+      "id": "pal4plus.borderless", "feature": "borderless", "name": "无边框窗口", "version": "1.1.0",
+      "native_output": "pal4mod_borderless.dll",
+      "description": "让游戏窗口覆盖所选屏幕。开启后在下次启动应用。",
+      "default_enabled": false,
+      "panel": [{"title": "窗口", "fields": [
+        {"id": "monitor", "label": "显示设备", "help": "留空时使用主显示器。", "type": "text", "max_length": 128, "default": ""}
+      ]}]
+    },
+    {
+      "id": "pal4plus.graphics", "feature": "graphics", "name": "画面设置", "version": "1.1.0",
+      "native_output": "pal4mod_graphics.dll",
+      "description": "调整抗锯齿与 Bink 过场显示方式。",
+      "default_enabled": true,
+      "panel": [{"title": "显示", "fields": [
+        {"id": "msaa_level", "label": "抗锯齿 MSAA", "type": "enum", "default": "off", "options": [
+          {"value": "off", "label": "关闭"}, {"value": "2x", "label": "2×"},
+          {"value": "4x", "label": "4×"}, {"value": "8x", "label": "8×"}
+        ]},
+        {"id": "bink_scaling_mode", "label": "过场视频", "type": "enum", "default": "fit", "options": [
+          {"value": "fit", "label": "保持完整画面"}, {"value": "fill_width_crop", "label": "填满宽度"}
+        ]}
+      ]}]
+    },
+    {
+      "id": "pal4plus.gamepad", "feature": "gamepad", "name": "SDL 手柄", "version": "1.1.0",
+      "native_output": "pal4mod_gamepad.dll",
+      "description": "游戏内支持 SDL 手柄、摇杆移动、镜头控制、战斗导航与鼠标切换。",
+      "default_enabled": true,
+      "panel": [{"title": "输入与视角", "fields": [
+        {"id": "modern_controls", "label": "连续摇杆方向", "type": "bool", "default": true},
+        {"id": "invert_camera_x", "label": "反转视角 X 轴", "type": "bool", "default": false},
+        {"id": "invert_camera_y", "label": "反转视角 Y 轴", "type": "bool", "default": false},
+        {"id": "camera_sensitivity", "label": "镜头灵敏度", "type": "slider", "min": 20.0, "max": 360.0, "step": 1.0, "default": 120.0},
+        {"id": "run_threshold", "label": "跑步阈值", "type": "slider", "min": 0.05, "max": 0.95, "step": 0.01, "default": 0.62},
+        {"id": "fast_run_threshold", "label": "快跑阈值", "type": "slider", "min": 0.06, "max": 1.0, "step": 0.01, "default": 0.88},
+        {"id": "preserve_free_camera", "label": "保持自由视角", "type": "bool", "default": false}
+      ]}]
+    },
+    {
+      "id": "pal4plus.dialogue_volume", "feature": "dialogue_volume", "name": "对白音量", "version": "1.1.0",
+      "native_output": "pal4mod_dialogue_volume.dll",
+      "description": "为对白配音设置独立音量倍率。",
+      "default_enabled": true,
+      "panel": [{"title": "配音", "fields": [
+        {"id": "volume", "label": "对白音量（%）", "type": "slider", "min": 0, "max": 300, "step": 5, "default": 100, "live": true}
+      ]}]
+    },
+    {
+      "id": "pal4plus.camera_pitch", "feature": "camera_pitch", "name": "相机俯仰保护", "version": "1.1.0",
+      "native_output": "pal4mod_camera_pitch.dll",
+      "description": "限制自由镜头的上下视角，避免接近垂直方向时翻转。",
+      "default_enabled": true,
+      "patch_ranges": [
+        {"build": "pal4_rw_11", "rva": 150527, "size": 3},
+        {"build": "pal4_rw_11", "rva": 150554, "size": 6},
+        {"build": "pal4_rw_11", "rva": 150673, "size": 6},
+        {"build": "pal4_rw_11", "rva": 150709, "size": 6},
+        {"build": "pal4_rw_11", "rva": 150727, "size": 6}
+      ]
+    },
+    {
+      "id": "pal4plus.gamepatch", "feature": "gamepatch", "name": "gamepatch 兼容", "version": "1.1.0",
+      "native_output": "pal4mod_gamepatch.dll",
+      "description": "读取旧版 gamepatch 目录中的松散资源。",
+      "default_enabled": true
+    },
+    {
+      "id": "pal4plus.cs_scripts", "feature": "cs_scripts", "name": "CS 文本脚本", "version": "1.1.0",
+      "native_output": "pal4mod_cs_scripts.dll",
+      "description": "请求在脚本系统初始化前启用 CS 文本脚本。可用性取决于宿主对该原版版本的启动时序验证。",
+      "default_enabled": false
+    },
+    {
+      "id": "pal4plus.steamvr", "feature": "steamvr", "name": "SteamVR 第三人称", "version": "1.1.0",
+      "native_output": "pal4mod_steamvr.dll",
+      "description": "探索时双眼立体与头部跟踪，菜单、战斗和过场使用虚拟大屏。",
+      "default_enabled": false,
+      "panel": [
+        {"title": "眼部渲染", "fields": [
+          {"id": "render_scale", "label": "渲染倍率", "type": "slider", "min": 0.5, "max": 1.5, "step": 0.05, "default": 1.0},
+          {"id": "msaa_samples", "label": "MSAA 采样", "type": "enum", "default": 4, "options": [
+            {"value": 0, "label": "关闭"}, {"value": 2, "label": "2×"}, {"value": 4, "label": "4×"}, {"value": 8, "label": "8×"}
+          ]},
+          {"id": "anisotropy", "label": "各向异性过滤", "type": "enum", "default": 16, "options": [
+            {"value": 1, "label": "关闭"}, {"value": 2, "label": "2×"}, {"value": 4, "label": "4×"},
+            {"value": 8, "label": "8×"}, {"value": 16, "label": "16×"}
+          ]},
+          {"id": "gpu_transfer", "label": "GPU 纹理传输", "type": "bool", "default": true}
+        ]},
+        {"title": "视角与大屏", "fields": [
+          {"id": "world_scale", "label": "每米游戏单位", "type": "slider", "min": 1.0, "max": 1000.0, "step": 1.0, "default": 50.0},
+          {"id": "max_head_translation", "label": "头部位移上限（米）", "type": "slider", "min": 0.0, "max": 2.0, "step": 0.05, "default": 0.5},
+          {"id": "panel_distance", "label": "大屏距离（米）", "type": "slider", "min": 0.5, "max": 5.0, "step": 0.1, "default": 2.0},
+          {"id": "panel_width", "label": "大屏宽度（米）", "type": "slider", "min": 0.5, "max": 6.0, "step": 0.1, "default": 2.4},
+          {"id": "lock_story_camera", "label": "锁定剧情镜头", "type": "bool", "default": true},
+          {"id": "snap_story_camera", "label": "快速切换剧情镜头", "type": "bool", "default": true}
+        ]}
+      ]
+    },
+    {
+      "id": "pal4plus.four_party", "feature": "four_party", "name": "四人出战", "version": "1.1.0",
+      "native_output": "pal4mod_four_party.dll",
+      "author": "一行琉璃", "homepage": "https://space.bilibili.com/524991397",
+      "description": "四名可参战角色全员上场，含第四人状态卡与行动条头像，原有队列切换仅在对应场景处理。",
+      "default_enabled": false,
+      "patch_ranges": [
+        {"build": "pal4_rw_11", "rva": 1278156, "size": 1},
+        {"build": "pal4_rw_11", "rva": 1278224, "size": 5},
+        {"build": "pal4_rw_11", "rva": 1361744, "size": 6},
+        {"build": "pal4_rw_11", "rva": 1383600, "size": 6},
+        {"build": "pal4_rw_11", "rva": 1552715, "size": 1},
+        {"build": "pal4_rw_11", "rva": 1552756, "size": 1},
+        {"build": "pal4_rw_11", "rva": 1558351, "size": 1},
+        {"build": "pal4_rw_11", "rva": 4461212, "size": 4},
+        {"build": "pal4_rw_11", "rva": 4494468, "size": 4},
+        {"build": "pal4_rw_11", "rva": 4494476, "size": 4}
+      ],
+      "panel": [{"title": "队列", "fields": [
+        {"id": "use_four_party", "label": "四人上场", "type": "bool", "default": true, "live": true}
+      ]}]
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "pal4sdk.frame_example",
+  "name": "帧事件示例",
+  "version": "1.0.0",
+  "author": "PAL4Plus SDK",
+  "description": "在宿主日志写入第一次帧回调。",
+  "homepage": "",
+  "kind": "native",
+  "entry": "bin/p4mod_native.dll",
+  "default_enabled": false,
+  "supports": ["pal4_rw_11"],
+  "conflicts": []
+}

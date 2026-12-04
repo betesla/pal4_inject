@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 
+#include "feature_providers.h"
 #include "hook_logging.h"
 #include "pal4inject/aspect_ratio_layout.h"
 #include "pal4inject/ida_addresses.h"
@@ -114,29 +115,14 @@ bool TryBuildVideoRect(
     *out_screen_height = config[1];
     *out_video_width = static_cast<int>(*reinterpret_cast<const std::uint32_t*>(bink_handle + 0));
     *out_video_height = static_cast<int>(*reinterpret_cast<const std::uint32_t*>(bink_handle + 4));
-    switch (scaling_mode) {
-    case BinkScalingMode::fit:
-        *out_rect = ComputeAspectFitRect(
-            *out_screen_width,
-            *out_screen_height,
-            *out_video_width,
-            *out_video_height);
-        break;
-    case BinkScalingMode::fill_width_crop:
-        *out_rect = ComputeAspectFillWidthRect(
-            *out_screen_width,
-            *out_screen_height,
-            *out_video_width,
-            *out_video_height);
-        break;
-    }
-    if (!out_rect->valid) {
-        if (error) {
-            *error = std::string("video rect is invalid for scaling mode ") +
-                ToString(scaling_mode);
-        }
+    const auto* graphics = GraphicsProvider();
+    std::int32_t output[4]{};
+    if (!graphics || !graphics->video_rect(static_cast<std::int32_t>(scaling_mode),
+            *out_screen_width, *out_screen_height, *out_video_width, *out_video_height, output)) {
+        if (error) *error = "video layout provider failed";
         return false;
     }
+    *out_rect = {true, output[0], output[1], output[2], output[3]};
     return true;
 }
 
@@ -165,7 +151,7 @@ void __fastcall Hook_BinkPlayer_UpdateAndRender(
     state.IncrementHookCall(HookId::bink_player_update_and_render);
 
     const HookMode mode = state.GetHookMode(HookId::bink_player_update_and_render);
-    if (mode == HookMode::observe_only || mode == HookMode::mirror_compare) {
+    if (!GraphicsProvider() || mode == HookMode::observe_only || mode == HookMode::mirror_compare) {
         if (g_original_bink_player_update_and_render) {
             g_original_bink_player_update_and_render(self, render_context);
         } else {

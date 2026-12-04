@@ -1,6 +1,9 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
+#include "../src/runtime/feature_providers.h"
+#include "../src/official/legacy_features.h"
+
 #include <cassert>
 #include <array>
 #include <chrono>
@@ -3535,6 +3538,8 @@ void MaybeRunIntegrationSmoke() {
 }  // namespace
 
 int main() {
+    pal4::inject::PublishFeatureInterface(PAL4_FEATURE_WIDESCREEN_V1,
+        &pal4::inject::LegacyWidescreenImplementation());
     ConfigureNonInteractiveCrashDialogs();
     TestResolveRuntimeAddress();
     TestMainMenuBrandingPlan();

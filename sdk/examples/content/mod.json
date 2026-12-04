@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "pal4sdk.content_example",
+  "name": "资源包示例",
+  "version": "1.0.0",
+  "author": "PAL4Plus SDK",
+  "description": "用于检查资源文件打包和挂载路径。",
+  "homepage": "",
+  "kind": "content",
+  "default_enabled": false,
+  "supports": ["pal4_rw_11"],
+  "conflicts": []
+}

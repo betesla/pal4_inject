@@ -1,0 +1,64 @@
+# PAL4Plus MOD 作者指南
+
+## 选择实现方式
+
+将 SDK 中的 `skills/pal4-mod-author` 文件夹放入 Codex 的用户 Skill 目录后，可用 `$pal4-mod-author` 调用。先把 MOD 工程和解压后的 SDK 路径交给 AI，或设置 `PAL4PLUS_SDK` 指向 SDK 根目录。
+
+| 需求 | 包类型 | 工程入口 |
+| --- | --- | --- |
+| 资源替换、内容覆盖 | `content` | 按游戏资源路径放进 `files/gamedata/` |
+| 帧、输入或渲染事件 | `native` | Win32 x86 DLL 与 `pal4_mod_register_v1` |
+| 带菜单配置的增强 | `native` 或 `content` | 在 `mod.json` 声明 `panel`。原生模块可订阅实时设置 |
+
+官方适配器用 `official`，第三方发布使用内容包或原生包。确认管理器显示的游戏版本与 EXE 指纹后，可以在 SDK 的 `reference/INDEX.md` 搜索原版函数，也可以直接查询机器索引：
+
+```powershell
+python tools/p4mod.py find "输入" --limit 15
+python tools/p4mod.py find 0x00401000
+python tools/p4mod.py find PAL4_MOD_EVENT_SETTING
+```
+
+研究记录提供原版 x86 地址、证据状态、重建符号和已审核源码位置。SDK 条目对应现有公共回调。参考源码归档解压到索引目录即可打开链接。原版地址及重建代码中的类和数据布局不能替代对目标二进制与公共 ABI 的验证。
+
+## 最短工作流
+
+以下命令从解压后的 SDK 根目录运行，需要 Windows Python 3.10+，原生示例另需 CMake 和 MSVC Win32 工具链。
+
+```powershell
+python tools/p4mod.py init panel ./my-mod
+cmake -S ./my-mod -B ./my-mod/build -A Win32
+cmake --build ./my-mod/build --config Release --parallel 4
+New-Item -ItemType Directory -Force ./my-mod/files/bin | Out-Null
+Copy-Item ./my-mod/build/Release/p4mod_panel.dll ./my-mod/files/bin/
+python tools/p4mod.py keygen ./author.p4key
+python tools/p4mod.py pack ./my-mod/mod.json --files ./my-mod/files --private-key ./author.p4key --output ./my-mod.p4mod.zip
+python tools/p4mod.py inspect ./my-mod.p4mod.zip
+```
+
+首次生成密钥后在后续版本复用原私钥。把私钥保存在 MOD 文件目录及版本库之外，发布包只包含公钥和签名。将模板中的 ID、作者、介绍、主页和版本替换成自己的资料。内容包执行 `init content`，整理 `files/gamedata` 后使用同一打包命令。未签名的本地内容包可以省略 `--private-key`。
+
+用 PAL4Plus 管理器导入 ZIP、确认作者公钥指纹、启用 MOD，然后通过游戏原入口启动。打开配置面板进行实际验证。修改后提高版本号、重新打包并导入，检查每个 MOD 单独更新和回滚的结果。没有任何官方增强时，也要验证 MOD 可以与纯宿主启动。
+
+## 原生和配置接口
+
+SDK 头文件是 `include/pal4mods/host.h`。Win32 x86 DLL 使用 `__cdecl`，通过 `.def` 导出未修饰的 `pal4_mod_register_v1`，验证 ABI 与结构大小后注册回调。成功返回 1。回调在游戏安全阶段由宿主调用。按键前置回调返回非零表示消费此按键，设置前置回调返回非零表示拒绝，渲染和帧通知仅提供观察时机。消息和设置值都是 UTF-8，回调参数在返回后失效。
+
+面板声明支持多个组，每组写 `title` 和 `fields`。字段使用固定的 `id`，并声明 `label`、`type`、`default` 和可选的 `help`。类型包括 `bool`、`int`、`float`、`slider`、`enum`、`text`、`keybind`。滑条用 `min`、`max` 和 `step`，枚举 `options` 由 `value` 与 `label` 组成。可用 `examples/panel/mod.json` 作示例。
+
+默认在下次启动时应用设置。标记 `"live": true` 的字段可由运行中的 MOD 接收。先在设置前置回调验证新值，接受后在后置回调应用。字段 ID 是存档式偏好的键，升级时保留同一字段的兼容值。把超出 SDK 能力的修改点反馈给宿主维护方，使用宿主仲裁注册和独占声明，确保与其他 MOD 共存。
+
+## 更新源、签名与回滚
+
+在需要在线更新的 `mod.json` 写入 `update_url`，指向作者控制的 HTTPS 清单，保留稳定地址。清单地址用直接路径，原生包的签名位于该路径加 `.sig`。原生 ZIP 中 `mod.sig` 是 Windows CNG P-256/SHA-256 产生的 64 字节原始签名，签名覆盖 `mod.json` 的原始字节；清单签名同样覆盖原始 JSON 字节。
+
+```powershell
+python tools/p4mod.py feed ./my-mod.p4mod.zip --url "https://example.org/releases/my-mod.p4mod.zip" --private-key ./author.p4key --notes-file ./changes.md --output ./update.json
+```
+
+在 GitHub Release、Gitee Release 或自己的服务器上先上传 ZIP，再上传 `update.json.sig` 与 `update.json`。应以平台实际可下载的 HTTPS 附件地址为准，核对相同 ZIP 的哈希，并确认清单与附加签名可以通过作者设置的更新地址取得。首次进入官方目录时提交作者主页、更新源与公钥，之后由作者维护自己的发布。
+
+管理器检查到新版后由玩家选择何时安装，退出游戏后切换安装版本。回滚从该 MOD 的历史版本中选择，适合确认兼容性问题。替换签名公钥时在管理器重新核对指纹。SPDX 声明和许可文件按源代码来源保留，SDK 新写示例与头文件使用 MIT，参考源码另附其自身许可。
+
+原生包的 `supports` 列出逐一验证过的版本 ID，例如 `["pal4_rw_11"]`。独占能力需要写入已签名清单的 `claims` 并在注册阶段申请，管理器会拒绝同时启用声明相同独占标识的 MOD。公共 ABI 提供回调和仲裁。新的原版入口需要由宿主提供可测试的公共事件或操作。
+
+原生 MOD 若另有直接修改原程序代码的操作，应在已签名清单的 `patch_ranges` 逐项声明覆盖区间。每项填写 `build`（`supports` 中的版本 ID）、`rva`（从 EXE 映像基址起算的偏移，至少 4096）和 `size`（修改字节数，大于 0）。偏移和长度使用 JSON 十进制整数，`rva + size` 至多为 4294967296，每包至多声明 256 项。相同版本的两个 MOD 若声明区间重叠，管理器会提示冲突。仅订阅宿主回调的 MOD 无需填写宿主自身接管的区间。

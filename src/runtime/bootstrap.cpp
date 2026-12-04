@@ -1,4 +1,5 @@
 #include "bootstrap.h"
+#include "feature_providers.h"
 
 #include <filesystem>
 #include <string>
@@ -12,6 +13,7 @@
 #include "camera_unlock.h"
 #include "crash_handler.h"
 #include "hook_manager.h"
+#include "mod_session.h"
 #include "four_party_combat.h"
 #include "pal4inject_build_info.h"
 #include "pal4inject/dpi_awareness.h"
@@ -135,21 +137,30 @@ DWORD WINAPI RuntimeBootstrapThread(LPVOID) {
         BuildReadyEventName(GetCurrentProcessId()),
         BuildPipeName(GetCurrentProcessId()));
     AppendBootstrapLog("bootstrap_names_configured");
-    VerifyInheritedScriptMode(state);
+    if (IsModSession()) {
+        RecordModPhase("bootstrap_enter");
+        if (const auto* cs = CsProvider()) {
+            std::uint32_t actual{};
+            const bool ok = cs->select_text_mode(state.MainModuleBase(), &actual) != 0;
+            RecordModPhase(ok ? "cs_mode_selected" : "cs_mode_registration_failed");
+        }
+    } else {
+        VerifyInheritedScriptMode(state);
+    }
 
     std::string error;
-    const bool branding_patch_ok = ApplyMainMenuBrandingPatch(&error);
+    const bool branding_patch_ok = IsModSession() || ApplyMainMenuBrandingPatch(&error);
     if (!branding_patch_ok) {
         state.SetLastError(error);
         AppendBootstrapLog(std::string("main_menu_branding_patch failed: ") + error);
-    } else {
+    } else if (!IsModSession()) {
         AppendBootstrapLog(
             std::string("main_menu_branding_patch ok text=") +
             std::string(kInjectedMainMenuVersionText));
     }
 
     DpiAwarenessMode dpi_mode = DpiAwarenessMode::unknown;
-    const bool dpi_ok = ApplyProcessDpiAwareness(&dpi_mode, &error);
+    const bool dpi_ok = IsModSession() || ApplyProcessDpiAwareness(&dpi_mode, &error);
     if (!dpi_ok) {
         state.SetLastError(error);
         AppendBootstrapLog(std::string("apply_process_dpi_awareness failed: ") + error);
@@ -207,17 +218,18 @@ DWORD WINAPI RuntimeBootstrapThread(LPVOID) {
         }
     }
 
-    if (hooks_ok && !InstallFourPartyCombat(&error)) {
+    if (hooks_ok && (!IsModSession() || ModFeatureEnabled("four_party")) && !InstallFourPartyCombat(&error)) {
         AppendBootstrapLog(std::string("four_party_combat unavailable: ") + error);
     }
 
     bool camera_patch_ok = false;
     if (init_ok && hooks_ok) {
-        camera_patch_ok = ApplyCameraPitchUnlockPatch(&error);
+        const bool apply_pitch = !IsModSession() || ModFeatureEnabled("camera_pitch");
+        camera_patch_ok = !apply_pitch || ApplyCameraPitchUnlockPatch(&error);
         if (!camera_patch_ok) {
             state.SetLastError(error);
             AppendBootstrapLog(std::string("camera_pitch_unlock_patch failed: ") + error);
-        } else {
+        } else if (apply_pitch) {
             AppendBootstrapLog("camera_pitch_unlock_patch ok");
         }
     }
@@ -235,6 +247,7 @@ DWORD WINAPI RuntimeBootstrapThread(LPVOID) {
         hooks_ok &&
         camera_patch_ok);
     AppendBootstrapLog(state.BootstrapReady() ? "bootstrap_ready=1" : "bootstrap_ready=0");
+    RecordModPhase(state.BootstrapReady() ? "ready" : "bootstrap_failed");
     SignalReadyEvent();
     return 0;
 }

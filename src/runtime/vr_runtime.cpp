@@ -1,14 +1,19 @@
 #include "vr_runtime.h"
+#include "mod_overlay.h"
+#include "mod_session.h"
+#include "pal4mods/host.h"
+#include "../launcher/update_manifest.h"
 #include "hook_logging.h"
+#include "hosted_vr_session.h"
 #include "input_hooks.h"
 #include "pal4inject/ida_addresses.h"
 #include "pal4inject/runtime_paths.h"
+#include "pal4inject/vr_comfort.h"
 #include "runtime_state.h"
 #include "vr_eye_target.h"
 #include "vr_frame_pacing.h"
 #include "vr_gpu_bridge.h"
 #include "vr_input.h"
-#include "vr_session.h"
 #include "vr_story_camera.h"
 #include "vr_texture_bridge.h"
 #include <algorithm>
@@ -39,7 +44,7 @@ DeviceReleaseFn original_device_release{};
 
 struct Runtime {
     VrSettings settings{};
-    VrSession session;
+    HostedVrSession session;
     VrTextureBridge bridge;
     VrEyeTarget eye_target;
     VrGpuBridge gpu_bridge;
@@ -80,23 +85,23 @@ template <class T> T Resolve(uint32_t ea) {
     return reinterpret_cast<T>(ida::ResolveRuntimeAddress(GetRuntimeState().MainModuleBase(), ea));
 }
 IDirect3DDevice9 *Device() {
-    return *Resolve<IDirect3DDevice9 **>(ida::kVrD3d9DeviceGlobal);
+    const auto device = Resolve<IDirect3DDevice9 **>(ida::kVrD3d9DeviceGlobal);
+    return device ? *device : nullptr;
 }
 void Publish(const char *mode) {
     auto &s = State();
     std::lock_guard lock(status_mutex);
-    const auto timing = s.session.Timing();
+    const auto frame = s.session.FrameStats();
     status = {{"vr_requested", s.settings.enabled ? "1" : "0"},
               {"vr_frame_pacing", VrFramePacingActive() ? "steamvr" : "native"},
-              {"vr_display_hz", std::to_string(s.session.DisplayFrequency())},
-              {"vr_compositor_interval_ms", std::to_string(timing.m_flClientFrameIntervalMs)},
-              {"vr_compositor_gpu_ms", std::to_string(timing.m_flTotalRenderGpuMs)},
-              {"vr_reprojection_flags", std::to_string(timing.m_nReprojectionFlags)},
-              {"vr_motion_smoothing",
-               (timing.m_nReprojectionFlags & vr::VRCompositor_ReprojectionMotion) ? "1" : "0"},
+              {"vr_display_hz", std::to_string(frame.display_frequency)},
+              {"vr_compositor_interval_ms", std::to_string(frame.compositor_interval_ms)},
+              {"vr_compositor_gpu_ms", std::to_string(frame.compositor_gpu_ms)},
+              {"vr_reprojection_flags", std::to_string(frame.reprojection_flags)},
+              {"vr_motion_smoothing", frame.motion_smoothing ? "1" : "0"},
               {"vr_active", s.submitted && !s.session.Diagnostic() ? "1" : "0"},
               {"vr_force_theater", s.force_theater ? "1" : "0"},
-              {"vr_input_available", s.session.InputAvailable() ? "1" : "0"},
+              {"vr_input_available", frame.input_available ? "1" : "0"},
               {"vr_diagnostic", s.session.Diagnostic() ? "1" : "0"},
               {"vr_mode", mode},
               {"vr_headset", s.session.DeviceName()},
@@ -138,6 +143,16 @@ void Report(const std::string &message) {
     Publish("unavailable");
 }
 std::filesystem::path ApiPath() {
+    if (IsModSession()) {
+        const auto path = ActiveModDirectory("steamvr") / "bin" / "openvr_api.dll";
+        try {
+            if (update::Sha256(path) ==
+                "6fed734924b4b38faa6417a6c711e3a78d1b162b1fd3042b7d9908ec8d41d2b5") {
+                return path;
+            }
+        } catch (...) {}
+        return {};
+    }
     HMODULE module{};
     wchar_t path[32768]{};
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
@@ -636,8 +651,15 @@ void *__fastcall HookUiDraw(void *self, void *, void *camera) {
     d->SetRenderState(D3DRS_DESTBLENDALPHA, D3DBLEND_INVSRCALPHA);
     DrawPendingHud();
     void *result = original_ui(self, camera);
+    if (IsModSession() && ModOverlayCapturesInput()) {
+        D3DDEVICE_CREATION_PARAMETERS params{};
+        if (SUCCEEDED(d->GetCreationParameters(&params))) {
+            RenderModOverlay(d, params.hFocusWindow);
+        }
+    }
     EndDeviceScene(d);
-    s.hud = !s.ui_visible || Capture(d, hud_surface.Get(), VrTextureBridge::hud, false);
+    const bool show_hud = s.ui_visible || (IsModSession() && ModOverlayCapturesInput());
+    s.hud = !show_hud || Capture(d, hud_surface.Get(), VrTextureBridge::hud, false);
     d->SetRenderTarget(0, saved_rt.Get());
     d->SetDepthStencilSurface(saved_depth.Get());
     d->SetViewport(&viewport);
@@ -645,7 +667,7 @@ void *__fastcall HookUiDraw(void *self, void *, void *camera) {
     d->SetRenderState(D3DRS_SRCBLENDALPHA, source);
     d->SetRenderState(D3DRS_DESTBLENDALPHA, destination);
     if (!StartDeviceScene(d) ||
-        (s.ui_visible && !CompositeHud(d, hud_texture.Get(), desc.Width, desc.Height))) {
+        (show_hud && !CompositeHud(d, hud_texture.Get(), desc.Width, desc.Height))) {
         s.hud = false;
         Report("desktop HUD compositing failed");
     }
@@ -656,6 +678,17 @@ void *__fastcall HookUiDraw(void *self, void *, void *camera) {
 int __cdecl HookShowRaster(void *camera) {
     auto &s = State();
     GetRuntimeState().IncrementHookCall(HookId::vr_show_raster);
+    DispatchModEvent(PAL4_MOD_EVENT_RENDER, PAL4_MOD_BEFORE);
+    if (IsModSession() && ModOverlayCapturesInput() && !s.stereo) {
+        if (auto* device = Device()) {
+            D3DDEVICE_CREATION_PARAMETERS params{};
+            if (SUCCEEDED(device->GetCreationParameters(&params))) {
+                const bool opened = SUCCEEDED(device->BeginScene());
+                RenderModOverlay(device, params.hFocusWindow);
+                if (opened) device->EndScene();
+            }
+        }
+    }
     // Protect nonstandard render paths that omit the usual CEGUI draw.
     DrawPendingHud();
     if (s.settings.enabled && !s.rendering && BeginFrame()) {
@@ -666,7 +699,7 @@ int __cdecl HookShowRaster(void *camera) {
             EndDeviceScene(d);
             if (s.stereo) {
                 bool panel_ok = true;
-                if (s.hud && s.ui_visible)
+                if (s.hud && (s.ui_visible || (IsModSession() && ModOverlayCapturesInput())))
                     panel_ok = s.session.ShowPanel(s.bridge.Texture(VrTextureBridge::hud), false,
                                                    s.settings, &error, s.story_locked);
                 else
@@ -675,7 +708,7 @@ int __cdecl HookShowRaster(void *camera) {
                     if (s.gpu_frame) {
                         submitted =
                             s.session.Submit(s.gpu_bridge.Texture(0), s.gpu_bridge.Texture(1),
-                                             &error, vr::TextureType_DirectX12);
+                                             &error, PAL4_STEAMVR_TEXTURE_D3D12);
                         if (!s.gpu_bridge.FinishSubmission(&s.gpu_error) || !submitted) {
                             s.gpu_active = false;
                             if (!error.empty())
@@ -737,7 +770,9 @@ int __cdecl HookShowRaster(void *camera) {
     s.frame_started = false;
     s.stereo = false;
     s.hud = false;
-    return original_show ? original_show(camera) : 0;
+    const int result = original_show ? original_show(camera) : 0;
+    DispatchModEvent(PAL4_MOD_EVENT_RENDER, PAL4_MOD_AFTER);
+    return result;
 }
 void ReleaseCachedTargets() {
     auto &s = State();
@@ -748,6 +783,7 @@ void ReleaseCachedTargets() {
     s.bridge.ReleaseD3d9Resources();
 }
 int __cdecl HookDeviceRelease() {
+    if (IsModSession()) InvalidateModOverlay(Device());
     ReleaseCachedTargets();
     ++State().device_resets;
     GetRuntimeState().IncrementHookCall(HookId::vr_device_release);
@@ -761,6 +797,7 @@ LONG __cdecl HookShutdown() {
     s.submitted = false;
     GetRuntimeState().IncrementHookCall(HookId::vr_shutdown);
     AppendCriticalHookEventLog("vr_shutdown render-thread cleanup");
+    if (IsModSession()) ShutdownModOverlay(Device());
     s.session.Shutdown();
     ReleaseCachedTargets();
     s.gpu_bridge.Shutdown();
@@ -780,7 +817,7 @@ void InitializeVrGraphicsFactory() {
     std::string pacing_error;
     const bool pacing = InstallVrFramePacing(GetRuntimeState().MainModuleBase(), &pacing_error);
     GetRuntimeState().AppendEventLog(pacing ? "vr_frame_pacing installed" : pacing_error);
-    if (!s.settings.gpu_transfer)
+    if (IsModSession() || !s.settings.gpu_transfer)
         return;
     const bool installed = InstallVrD3d9On12(GetRuntimeState().MainModuleBase(), &s.gpu_error);
     GetRuntimeState().AppendEventLog(installed ? "vr_d3d9on12_factory installed"
@@ -798,6 +835,10 @@ void QueueVrStoryShot(void *camera, const vrmath::RwMatrix &shot) {
     State().shot_camera = camera;
     State().pending_shot = shot;
 }
+bool VrWantsProxyD3d9On12() noexcept {
+    return State().settings.enabled && State().settings.gpu_transfer && HooksAvailable();
+}
+
 bool HandleVrHotkey(unsigned message, std::uintptr_t key, std::intptr_t flags) {
     auto &s = State();
     if (!s.settings.enabled || (key != VK_F9 && key != VK_F11))

@@ -9,6 +9,7 @@
 #endif
 #include <windows.h>
 
+#include "feature_providers.h"
 #include "hook_logging.h"
 #include "gamepad_control_hooks.h"
 #include "pal4inject/camera_pitch_guard.h"
@@ -205,8 +206,10 @@ int __fastcall Hook_CameraUpdateMatrix(
         return g_original_camera_update_matrix(self, update_position_mode);
     }
 
+    const auto* camera_pitch = CameraPitchProvider();
+    if (!camera_pitch) return g_original_camera_update_matrix(self, update_position_mode);
     const float original_pitch = self[16];
-    const float clamped_pitch = ClampCameraPitchAngle(original_pitch);
+    const float clamped_pitch = camera_pitch->clamp(original_pitch);
     if (!NearlyEqual(original_pitch, clamped_pitch)) {
         self[16] = clamped_pitch;
         MaybeLogCameraPitchClamp(original_pitch, clamped_pitch);

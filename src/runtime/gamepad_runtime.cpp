@@ -14,7 +14,7 @@
 #endif
 #include <windows.h>
 #include <xinput.h>
-#include "pal4inject/sdl_gamepad.h"
+#include "feature_providers.h"
 
 #include "input_hooks.h"
 #include "four_party_combat.h"
@@ -56,7 +56,6 @@ struct DirectionRepeatState {
 };
 
 struct GamepadRuntime {
-    SdlGamepad gamepad{};
     bool connected = false;
     bool system_menu_active = false;
     StandaloneGamepadMenuState standalone_menu{};
@@ -98,8 +97,8 @@ struct GamepadRuntime {
 };
 
 GamepadRuntime& GetGamepadRuntime() {
-    // The injected DLL may be detached under the loader lock. Keep SDL alive
-    // for the process lifetime instead of tearing it down in a CRT destructor.
+    // The injected DLL may be detached under the loader lock, so retain the
+    // input state for the process lifetime.
     static auto* runtime = new GamepadRuntime;
     return *runtime;
 }
@@ -219,8 +218,21 @@ void RequestGamepadCursorHidden(
     ApplyGamepadCursorVisibility(runtime);
 }
 
-bool ReadGamepadState(GamepadRuntime* const runtime, XINPUT_STATE* const state) {
-    return runtime->gamepad.Read(state);
+bool ReadGamepadState(XINPUT_STATE* const state) {
+    if (!state) return false;
+    *state = {};
+    const auto* gamepad = GamepadProvider();
+    Pal4GamepadSampleV1 sample{};
+    if (!gamepad || !gamepad->read(&sample)) return false;
+    state->dwPacketNumber = sample.packet;
+    state->Gamepad.wButtons = sample.buttons;
+    state->Gamepad.bLeftTrigger = sample.left_trigger;
+    state->Gamepad.bRightTrigger = sample.right_trigger;
+    state->Gamepad.sThumbLX = sample.left_x;
+    state->Gamepad.sThumbLY = sample.left_y;
+    state->Gamepad.sThumbRX = sample.right_x;
+    state->Gamepad.sThumbRY = sample.right_y;
+    return true;
 }
 
 bool SendUiSeamKey(const std::uint32_t virtual_key, const bool key_up) {
@@ -1270,7 +1282,7 @@ void UpdateConnectionState(
 
 namespace {
 
-void TickGamepadInputCore() {
+void TickGamepadInputCore(bool route_to_game) {
     auto& state = GetRuntimeState();
     auto& runtime = GetGamepadRuntime();
 
@@ -1285,7 +1297,7 @@ void TickGamepadInputCore() {
         return;
     }
     XINPUT_STATE current{};
-    if (!ReadGamepadState(&runtime, &current)) {
+    if (!ReadGamepadState(&current)) {
         runtime.vr_ui_chord.Reset();
         TryConsumeFourPartyGamepadY(false, false);
         UpdateConnectionState(&runtime, false);
@@ -1306,7 +1318,7 @@ void TickGamepadInputCore() {
             XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE,
             XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE,
             kTriggerThreshold);
-    if (!runtime.vr_input_gate.Accept(VrGamepadInputAllowed(), input_activity)) {
+    if (!runtime.vr_input_gate.Accept(route_to_game && VrGamepadInputAllowed(), input_activity)) {
         runtime.vr_ui_chord.Reset();
         TryConsumeFourPartyGamepadY(false, false);
         ReleaseDirectKeyboardHolds(&runtime);
@@ -1317,6 +1329,7 @@ void TickGamepadInputCore() {
         runtime.menu_stick_repeat = {};
         runtime.combat_stick_repeat = {};
         runtime.combat_substitution = {};
+        if (!route_to_game) RequestGamepadCursorHidden(&runtime, false);
         return;
     }
     if (input_activity) {
@@ -1361,8 +1374,8 @@ void TickGamepadInputCore() {
 
 }  // namespace
 
-void TickGamepadInput() {
-    TickGamepadInputCore();
+void TickGamepadInput(bool route_to_game) {
+    TickGamepadInputCore(route_to_game);
 }
 
 GamepadModernControlState GetGamepadModernControlState() noexcept {

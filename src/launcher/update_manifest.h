@@ -27,6 +27,7 @@ struct Manifest {
     std::string package_sha256;
     std::vector<File> files;
     std::vector<std::string> remove;
+    unsigned schema_version = 1;
 };
 
 struct Release {

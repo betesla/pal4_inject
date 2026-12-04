@@ -97,6 +97,40 @@ void Parsing() {
     }
     std::cout<<"Parsing, versions, SHA256 and quoting passed\n";
 }
+void HostTransactions() {
+    Fixture f;
+    f.manifest.schema_version = 2;
+    fs::remove(f.stage / "payload/PAL4.exe");
+    fs::remove(f.stage / "payload/pal4_inject/runtime.dll");
+    f.manifest.package_name = "PAL4Plus_Host_v9.0.0_win32.zip";
+    f.manifest.files.clear();
+    for (const std::string path : {"d3d9.dll", "PAL4Plus.exe", "pal4_inject/modhost.dll", "pal4_inject/cli.exe"}) {
+        const auto payload = f.stage / "payload" / path;
+        Write(payload, "host " + path);
+        f.manifest.files.push_back({path, fs::file_size(payload), Sha256(payload)});
+    }
+    const auto manifest = ParseManifest(FormatManifest(f.manifest));
+    auto invalid = manifest;
+    invalid.files.push_back({"PAL4.exe", 1, std::string(64, 'a')});
+    Reject([&] { ParseManifest(FormatManifest(invalid)); });
+
+    Write(f.root / "d3d9.dll", "foreign proxy");
+    Reject([&] { InstallTransaction(f.root, f.stage, manifest); });
+    assert(Read(f.root / "d3d9.dll") == "foreign proxy");
+
+    const auto old_hash = Sha256(f.root / "d3d9.dll");
+    const auto owner = f.root / "pal4_inject/proxy-owner";
+    Write(owner, old_hash + "\n");
+    InstallTransaction(f.root, f.stage, manifest);
+    assert(Read(f.root / "d3d9.dll") == "host d3d9.dll");
+    assert(Read(owner) == Sha256(f.root / "d3d9.dll") + "\n");
+    assert(Read(f.root / "PAL4.exe") == "old PAL4.exe");
+    RollbackTransaction(f.root, f.stage);
+    assert(Read(f.root / "d3d9.dll") == "foreign proxy");
+    assert(Read(owner) == old_hash + "\n");
+    f.UserData();
+}
+
 void Transactions() {
     {
         Fixture f;
@@ -346,6 +380,6 @@ int wmain(int argc,wchar_t** argv) {
     _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
     std::cout << std::unitbuf;
     if(argc==3 && std::wstring_view(argv[1])==L"--apply-update") return RunInstaller(argv[2],[](const auto&){});
-    try { Parsing(); Transactions(); Packages(); Helpers(); NetworkPolicy(); std::cout<<"All updater checks passed\n"; }
+    try { Parsing(); Transactions(); HostTransactions(); Packages(); Helpers(); NetworkPolicy(); std::cout<<"All updater checks passed\n"; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

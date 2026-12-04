@@ -117,6 +117,10 @@ private:
 };
 }  // namespace
 
+std::unique_ptr<Transport> MakeHttpTransport() {
+    return std::make_unique<Http>();
+}
+
 struct Client::Impl {
     std::filesystem::path root;
     std::string installed;
@@ -152,6 +156,12 @@ struct Client::Impl {
             if (http->Cancelled()) return;
             try {
                 auto candidate = ParseManifest(http->Get(release.manifest_url));
+                Version current{};
+                if (ParseVersion(installed, &current) && current >= Version{0, 3, 0} &&
+                    candidate.schema_version != 2) {
+                    continue;
+                }
+
                 Version tag{}, version{};
                 if (!ParseVersion(release.version, &tag) || !ParseVersion(candidate.version, &version) || tag != version)
                     throw std::runtime_error("清单版本与发布版本不匹配。");
@@ -215,7 +225,7 @@ Client::Client(std::filesystem::path root, std::string version, std::unique_ptr<
     : impl_(std::make_unique<Impl>()) {
     impl_->root = std::move(root);
     impl_->installed = std::move(version);
-    impl_->http = transport ? std::move(transport) : std::make_unique<Http>();
+    impl_->http = transport ? std::move(transport) : MakeHttpTransport();
     Check();
 }
 Client::~Client() { Cancel(); }

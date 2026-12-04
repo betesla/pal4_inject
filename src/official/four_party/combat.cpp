@@ -1,4 +1,4 @@
-#include "four_party_combat.h"
+#include "hud.h"
 
 #include <algorithm>
 #include <array>
@@ -8,13 +8,10 @@
 
 #include <windows.h>
 
-#include "cegui_bindings.h"
-#include "four_party_hud.h"
-#include "hook_logging.h"
+#include "../../runtime/cegui_bindings.h"
 #include "pal4inject/ida_addresses.h"
 #include "pal4inject/ui_coordinate_space.h"
-#include "runtime_preferences.h"
-#include "runtime_state.h"
+#include "pal4mods/official_features.h"
 
 namespace pal4::inject {
 namespace {
@@ -49,7 +46,7 @@ using MovePlayerIconFn = int (__thiscall*)(void*, int, float);
 using RefreshRoleColoursFn = char (__thiscall*)(void*);
 using RenderGuiFn = void (__thiscall*)(void*);
 
-std::uintptr_t g_base = 0;
+Pal4FourPartyHostV1 g_host{};
 bool g_installed = false;
 bool g_applied = false;
 bool g_patch_failed = false;
@@ -67,7 +64,15 @@ RenderGuiFn g_original_render_gui = nullptr;
 
 template <typename T = std::uint8_t*>
 T At(const std::uint32_t address) {
-    return reinterpret_cast<T>(ida::ResolveRuntimeAddress(g_base, address));
+    return reinterpret_cast<T>(ida::ResolveRuntimeAddress(g_host.image_base, address));
+}
+
+bool PartyEnabled() {
+    return g_host.enabled() != 0;
+}
+
+void Log(const char* message) {
+    g_host.log(message);
 }
 
 // Make every site writable before changing any of them. If one fails, no
@@ -121,6 +126,10 @@ WriteSite PointerSite(const std::uint32_t address, const Fn target) {
     return site;
 }
 
+WriteSite RosterSite(const std::uint32_t address, const bool four) {
+    return {At(address), {static_cast<std::uint8_t>(four ? 4 : 3)}, 1};
+}
+
 bool ApplyRosterLimit(const bool four) {
     if (four == g_applied) {
         return true;
@@ -135,15 +144,15 @@ bool ApplyRosterLimit(const bool four) {
             g_patch_failed = true;
             break;
         }
-        sites[index] = WriteSite{limit, {static_cast<std::uint8_t>(four ? 4 : 3)}, 1};
+        sites[index] = RosterSite(kRosterLimits[index], four);
     }
     if (!g_patch_failed && WriteSites(sites)) {
         g_applied = four;
-        AppendCriticalHookEventLog(four ? "four_party_combat applied=4" : "four_party_combat applied=3");
+        Log(four ? "four_party_combat applied=4" : "four_party_combat applied=3");
         return true;
     }
     g_patch_failed = true;
-    AppendCriticalHookEventLog("four_party_combat could not change roster limits");
+    Log("four_party_combat could not change roster limits");
     return false;
 }
 
@@ -168,19 +177,13 @@ bool IsForeground() {
 }
 
 void TogglePartyMode() {
-    auto& state = GetRuntimeState();
-    const bool desired = !state.FourPartyCombatEnabled();
-    if (g_patch_failed || (!IsCombatActive() && !ApplyRosterLimit(desired))) {
+    const bool desired = !PartyEnabled();
+    if (!g_host.save_enabled(desired ? 1 : 0)) {
+        Log("four_party_combat settings save failed");
         return;
     }
-    state.SetFourPartyCombatEnabled(desired);
-    std::string error;
-    if (!SavePersistedRuntimePreferences(&error)) {
-        AppendCriticalHookEventLog("four_party_combat settings save failed: " + error);
-    }
     if (desired != g_applied) {
-        AppendCriticalHookEventLog(
-            desired ? "four_party_combat pending=4" : "four_party_combat pending=3");
+        Log(desired ? "four_party_combat pending=4" : "four_party_combat pending=3");
     }
 }
 
@@ -212,9 +215,9 @@ void ResetCombatHud() {
     }
     g_hud_needs_reset = false;
     try {
-        UpdateFourthHeroHud(false, nullptr, nullptr);
+        four_party::UpdateHud(false, nullptr, nullptr);
     } catch (...) {
-        AppendCriticalHookEventLog("four_party_combat could not restore the native HUD");
+        Log("four_party_combat could not restore the native HUD");
     }
 }
 
@@ -222,7 +225,7 @@ int __fastcall HookCombatEnter(void* self, void*, const int previous_state, void
     // This is before the native Entry routine creates the battle roster, even
     // if there was no intervening rendered scene after the previous battle.
     ResetCombatHud();
-    ApplyRosterLimit(GetRuntimeState().FourPartyCombatEnabled());
+    ApplyRosterLimit(PartyEnabled());
     g_in_combat_dispatch = true;
     const int result = g_original_combat_enter(self, previous_state, arguments);
     g_in_combat_dispatch = false;
@@ -234,7 +237,7 @@ int __fastcall HookCombatUpdate(void* self, void*, const float delta, const int 
     if (g_applied) {
         g_hud_needs_reset = true;
         try {
-            UpdateFourthHeroHud(true, g_main_window, g_role_window);
+            four_party::UpdateHud(true, g_main_window, g_role_window);
         } catch (...) {
             // Keep the native update running if optional CEGUI resources are unavailable.
         }
@@ -305,8 +308,7 @@ const QueueBindings& GetQueueBindings() {
 
 UiViewportPlan CurrentQueueViewport() {
     const auto* const config = *At<const int* const*>(ida::kGameConfigGlobal);
-    const auto mode = GetRuntimeState().GetHookMode(HookId::cegui_renderer_constructor_2);
-    if (!config || mode == HookMode::observe_only || mode == HookMode::mirror_compare) {
+    if (!config || !g_host.widescreen_viewport()) {
         return {};
     }
     return BuildActiveUiViewportPlan(config[0], config[1]);
@@ -353,7 +355,7 @@ void UpdateQueueButton() {
     const float width = plan.apply && !plan.use_original_variant ? plan.logical_width : 800.0F;
     api.window_set_window_position(button, {{0, 280.0F + width * 0.5F}, {0, 158}});
 
-    const auto* label = GetRuntimeState().FourPartyCombatEnabled() ? u8"出战：4人" : u8"出战：3人";
+    const auto* label = PartyEnabled() ? u8"出战：4人" : u8"出战：3人";
     if (std::strcmp(api.cegui_string_c_str(api.window_get_text(button)),
                     reinterpret_cast<const char*>(label)) == 0) {
         return;
@@ -368,7 +370,7 @@ void __fastcall HookRenderGui(void* self, void*) {
     try {
         if (!IsCombatActive()) {
             ResetCombatHud();
-            ApplyRosterLimit(GetRuntimeState().FourPartyCombatEnabled());
+            ApplyRosterLimit(PartyEnabled());
         }
         UpdateQueueButton();
     } catch (...) {
@@ -377,25 +379,44 @@ void __fastcall HookRenderGui(void* self, void*) {
     g_original_render_gui(self);
 }
 
-}  // namespace
-
-bool InstallFourPartyCombat(std::string* error) {
-    g_base = GetRuntimeState().MainModuleBase();
-    const auto fail = [&](const char* message) {
-        if (error) {
-            *error = message;
-        }
-        return false;
-    };
-    if (!g_base) {
-        return fail("game module is unavailable");
+std::int32_t PAL4_MOD_CALL Change(const std::int32_t enabled) {
+    const bool four = enabled != 0;
+    if (!g_installed || g_patch_failed) {
+        return 0;
     }
-    const auto* const dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(g_base);
-    const auto* const nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(g_base + dos->e_lfanew);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || nt->Signature != IMAGE_NT_SIGNATURE ||
+    return PartyEnabled() == four || IsCombatActive() || ApplyRosterLimit(four);
+}
+
+std::int32_t PAL4_MOD_CALL Install(
+    const Pal4FourPartyHostV1* host, char* error, const std::uint32_t capacity) {
+    const auto fail = [&](const char* message) {
+        if (error && capacity > 0) {
+            const auto size = (std::min)(std::strlen(message), static_cast<std::size_t>(capacity - 1));
+            std::memcpy(error, message, size);
+            error[size] = '\0';
+        }
+        return 0;
+    };
+    if (error && capacity > 0) {
+        error[0] = '\0';
+    }
+    if (g_installed) {
+        return 1;
+    }
+    if (!host || host->struct_size < sizeof(*host) || !host->image_base || !host->log ||
+        !host->enabled || !host->save_enabled || !host->widescreen_viewport) {
+        return fail("four-party host services are unavailable");
+    }
+    const auto* const dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(host->image_base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) {
+        return fail("unsupported game image");
+    }
+    const auto* const nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(host->image_base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE ||
         nt->OptionalHeader.SizeOfImage <= kGameManager - ida::kLaunchExeBase + sizeof(void*)) {
         return fail("unsupported game image");
     }
+    g_host = *host;
 
     constexpr std::array<std::uint8_t, 5> formation{0x8B, 0x01, 0xFF, 0x50, 0x14};
     constexpr std::array<std::uint8_t, 6> move_icon{0x83, 0xEC, 0x08, 0x56, 0x8B, 0xF1};
@@ -448,7 +469,8 @@ bool InstallFourPartyCombat(std::string* error) {
     g_original_combat_enter = At<CombatEnterFn>(kCombatEnter);
     g_original_combat_update = At<CombatUpdateFn>(kCombatUpdate);
     g_original_render_gui = render_gui;
-    std::array sites{
+    constexpr std::size_t detour_count = 6;
+    std::array<WriteSite, detour_count + kRosterLimits.size()> sites{
         JumpSite(kFormation, formation.size(), &HookFormation),
         JumpSite(kMovePlayerIcon, move_icon.size(), &HookMovePlayerIcon),
         JumpSite(kRefreshRoleColours, role.size(), &HookRefreshRoleColours),
@@ -456,19 +478,27 @@ bool InstallFourPartyCombat(std::string* error) {
         PointerSite(kCombatUpdateSlot, &HookCombatUpdate),
         PointerSite(kRenderGuiIat, &HookRenderGui),
     };
-    if (!WriteSites(sites)) {
+    const bool four = PartyEnabled();
+    if (four) {
+        for (std::size_t index = 0; index < kRosterLimits.size(); ++index) {
+            sites[detour_count + index] = RosterSite(kRosterLimits[index], true);
+        }
+    }
+    four_party::SetHudImageBase(g_host.image_base);
+    if (!WriteSites(std::span(sites).first(four ? sites.size() : detour_count))) {
         VirtualFree(trampolines, 0, MEM_RELEASE);
-        return fail("cannot install combat detours");
+        return fail("cannot install combat detours and roster limits");
     }
+    g_applied = four;
     g_installed = true;
-    if (!ApplyRosterLimit(GetRuntimeState().FourPartyCombatEnabled())) {
-        return fail("cannot apply requested roster size");
+    if (four) {
+        Log("four_party_combat applied=4");
     }
-    AppendCriticalHookEventLog(g_applied ? "four_party_combat installed (4)" : "four_party_combat installed (3)");
-    return true;
+    Log(four ? "four_party_combat installed (4)" : "four_party_combat installed (3)");
+    return 1;
 }
 
-bool HandleFourPartyInputMessage(
+std::int32_t PAL4_MOD_CALL HandleInput(
     const std::uint32_t message, const std::uintptr_t key, const std::intptr_t data) {
     if (!g_installed || g_patch_failed) {
         return false;
@@ -526,7 +556,7 @@ bool HandleFourPartyInputMessage(
     return g_consume_mouse_up;
 }
 
-bool TryConsumeFourPartyGamepadY(const bool pressed, const bool just_pressed) {
+std::int32_t PAL4_MOD_CALL HandleGamepadY(const std::int32_t pressed, const std::int32_t just_pressed) {
     if (!pressed || just_pressed) {
         g_consume_y = false;
     }
@@ -545,6 +575,18 @@ bool TryConsumeFourPartyGamepadY(const bool pressed, const bool just_pressed) {
         }
     }
     return g_consume_y;
+}
+
+std::int32_t PAL4_MOD_CALL OwnsLayout(const void* panel) {
+    return g_installed && four_party::OwnsStatusCardLayout(panel);
+}
+
+}  // namespace
+
+const Pal4FourPartyV1& LegacyFourPartyImplementation() noexcept {
+    static const Pal4FourPartyV1 implementation{
+        sizeof(Pal4FourPartyV1), &Install, &Change, &HandleInput, &HandleGamepadY, &OwnsLayout};
+    return implementation;
 }
 
 }  // namespace pal4::inject

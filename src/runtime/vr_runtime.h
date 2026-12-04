@@ -7,6 +7,7 @@
 
 namespace pal4::inject {
 void InitializeVrGraphicsFactory();
+bool VrWantsProxyD3d9On12() noexcept;
 void ConfigureVr(const VrSettings &settings);
 // Called by the main-thread window-message seams; consumes F9/F11 only in VR.
 bool HandleVrHotkey(unsigned message, std::uintptr_t key, std::intptr_t flags);

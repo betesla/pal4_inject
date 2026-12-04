@@ -1,0 +1,4 @@
+LIBRARY modhost
+EXPORTS
+    Pal4StartModHost=_Pal4StartModHost@4
+    Pal4ModCreateD3D9=_Pal4ModCreateD3D9@4

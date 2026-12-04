@@ -1,0 +1,1185 @@
+#include "store.h"
+#include "panel.h"
+
+#include "../launcher/update_client.h"
+#include "../launcher/update_installer.h"
+#include "pal4inject/inject_settings.h"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cmath>
+#include <fstream>
+#include <set>
+#include <stdexcept>
+#include <utility>
+
+#include <windows.h>
+#include <bcrypt.h>
+#include <objbase.h>
+
+namespace pal4::mods {
+namespace {
+
+namespace fs = std::filesystem;
+namespace updater = pal4::inject::update;
+using Json = nlohmann::json;
+
+constexpr std::uint64_t kMaxPackage = 256ULL * 1024 * 1024;
+constexpr std::uint64_t kMaxExpanded = 512ULL * 1024 * 1024;
+constexpr std::size_t kMaxDocument = 2 * 1024 * 1024;
+constexpr std::size_t kMaxEntries = 10000;
+constexpr std::size_t kMaxPatchRanges = 256;
+constexpr std::uint64_t kX86AddressSpace = 1ULL << 32;
+constexpr std::string_view kOfficialPrefix = "pal4plus.";
+constexpr std::array<std::string_view, 10> kFeatures{
+    "widescreen", "borderless", "graphics", "gamepad", "dialogue_volume",
+    "camera_pitch", "gamepatch", "cs_scripts", "steamvr", "four_party",
+};
+
+void Require(bool valid, const char* message) {
+    if (!valid) throw std::runtime_error(message);
+}
+
+bool ValidId(std::string_view text) {
+    const auto alnum = [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); };
+    const auto stem = text.substr(0, text.find('.'));
+    if (stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" ||
+        (stem.size() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) &&
+         stem.back() >= '1' && stem.back() <= '9')) return false;
+    return !text.empty() && text.size() <= 96 && alnum(text.front()) && alnum(text.back()) &&
+        text.find("..") == std::string_view::npos &&
+        std::all_of(text.begin(), text.end(), [&](char c) { return alnum(c) || c == '.' || c == '-' || c == '_'; });
+}
+
+bool ValidVersion(std::string_view text) {
+    updater::Version parsed{};
+    return !text.starts_with('v') && updater::ParseVersion(text, &parsed);
+}
+
+int HexValue(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
+bool ValidHex(std::string_view text, std::size_t length) {
+    return text.size() == length &&
+        std::all_of(text.begin(), text.end(), [](char c) { return HexValue(c) >= 0; });
+}
+
+bool ReservedComponent(std::wstring_view component) {
+    if (component.empty() || component.back() == L'.' || component.back() == L' ') return true;
+    std::wstring stem(component.substr(0, component.find(L'.')));
+    std::transform(stem.begin(), stem.end(), stem.begin(), [](wchar_t c) {
+        return c >= L'a' && c <= L'z' ? static_cast<wchar_t>(c - L'a' + L'A') : c;
+    });
+    while (!stem.empty() && stem.back() == L' ') stem.pop_back();
+    if (stem == L"CON" || stem == L"PRN" || stem == L"AUX" || stem == L"NUL") return true;
+    return stem.size() == 4 && (stem.starts_with(L"COM") || stem.starts_with(L"LPT")) &&
+        (std::wstring_view(L"123456789¹²³").find(stem.back()) != std::wstring_view::npos);
+}
+
+void SafeRelative(std::string_view text) {
+    Require(!text.empty() && text.size() <= 800 && text.front() != '/' && text.back() != '/' &&
+        text.find_first_of("\\:\"<>|?*") == std::string_view::npos &&
+        std::none_of(text.begin(), text.end(), [](unsigned char c) { return c < 32 || c == 127; }),
+        "无效 MOD 文件路径。");
+    for (;;) {
+        const auto slash = text.find('/');
+        const auto component = text.substr(0, slash);
+        Require(!ReservedComponent(updater::Wide(component)), "MOD 路径包含 Windows 保留名称。");
+        if (slash == std::string_view::npos) break;
+        text.remove_prefix(slash + 1);
+    }
+}
+
+std::wstring Fold(std::wstring text) {
+    if (!text.empty()) {
+        std::wstring result(text.size(), L'\0');
+        const auto converted = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE,
+            text.data(), static_cast<int>(text.size()), result.data(), static_cast<int>(result.size()),
+            nullptr, nullptr, 0);
+        if (converted == static_cast<int>(result.size())) return result;
+    }
+    return text;
+}
+
+std::string Field(const Json& object, const char* key, std::size_t max, bool required = false) {
+    const auto result = object.value(key, std::string{});
+    Require(result.size() <= max && result.find('\0') == std::string::npos &&
+        (!required || !result.empty()), "MOD 清单字段缺失或过长。");
+    return result;
+}
+
+std::vector<std::string> StringFields(const Json& object, const char* key) {
+    auto result = object.value(key, std::vector<std::string>{});
+    Require(result.size() <= 128, "MOD 清单条目过多。");
+    const std::set<std::string> unique(result.begin(), result.end());
+    Require(unique.size() == result.size(), "MOD 清单条目重复。");
+    return result;
+}
+
+void CheckPath(const fs::path& base, const fs::path& candidate) {
+    const auto relative = candidate.lexically_normal().lexically_relative(base.lexically_normal());
+    Require(!relative.empty() && !relative.is_absolute(), "MOD 路径超出游戏目录。");
+    auto path = base;
+    for (const auto& part : relative) {
+        Require(part != L"..", "MOD 路径超出游戏目录。");
+        path /= part;
+        const auto attributes = GetFileAttributesW(path.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES) {
+            const auto error = GetLastError();
+            Require(error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND,
+                "无法检查 MOD 路径。");
+        } else {
+            Require((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0, "MOD 路径包含重解析点。");
+        }
+    }
+}
+
+struct Handle {
+    HANDLE value = INVALID_HANDLE_VALUE;
+    ~Handle() { if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value); }
+};
+
+std::string Read(const fs::path& path, std::size_t max = kMaxDocument) {
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    Require(static_cast<bool>(input), "无法读取 MOD 文件。");
+    const auto count = static_cast<std::streamoff>(input.tellg());
+    Require(count >= 0 && static_cast<std::uint64_t>(count) <= max, "MOD 文件超过允许大小。");
+    input.seekg(0);
+    std::string result(static_cast<std::size_t>(count), '\0');
+    if (!result.empty()) input.read(result.data(), static_cast<std::streamsize>(result.size()));
+    Require(static_cast<bool>(input) && input.peek() == std::char_traits<char>::eof(), "读取 MOD 文件失败。");
+    return result;
+}
+
+std::wstring GuidName() {
+    GUID guid{};
+    Require(SUCCEEDED(CoCreateGuid(&guid)), "无法分配 MOD 安装任务。");
+    std::array<wchar_t, 40> result{};
+    StringFromGUID2(guid, result.data(), static_cast<int>(result.size()));
+    return result.data();
+}
+
+void AtomicWrite(const fs::path& path, std::string_view text) {
+    const fs::path temporary(path.wstring() + L"." + GuidName() + L".tmp");
+    {
+        Handle file{CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL, nullptr)};
+        DWORD written = 0;
+        Require(file.value != INVALID_HANDLE_VALUE &&
+            WriteFile(file.value, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) &&
+            written == text.size() && FlushFileBuffers(file.value), "无法写入 MOD 设置。");
+    }
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        if (MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return;
+        const auto error = GetLastError();
+        if (error != ERROR_SHARING_VIOLATION && error != ERROR_ACCESS_DENIED) break;
+        Sleep(25);
+    }
+    DeleteFileW(temporary.c_str());
+    throw std::runtime_error("无法替换 MOD 设置。");
+}
+
+class StoreLock {
+public:
+    StoreLock(const fs::path& base, const fs::path& root) {
+        const auto lock = root / L"store.lock";
+        CheckPath(base, lock);
+        fs::create_directories(root);
+        for (int attempt = 0; attempt < 50; ++attempt) {
+            handle_.value = CreateFileW(lock.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (handle_.value != INVALID_HANDLE_VALUE) {
+                BY_HANDLE_FILE_INFORMATION info{};
+                Require(GetFileInformationByHandle(handle_.value, &info) &&
+                    !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT), "MOD 状态锁无效。");
+                return;
+            }
+            if (GetLastError() != ERROR_SHARING_VIOLATION) break;
+            Sleep(40);
+        }
+        throw std::runtime_error("MOD 状态正在写入或目录不可用。");
+    }
+private:
+    Handle handle_;
+};
+
+struct State {
+    Json entries = Json::object();
+    std::vector<std::string> order;
+};
+
+State LoadState(const fs::path& base, const fs::path& root) {
+    const auto path = root / L"state.json";
+    CheckPath(base, path);
+    if (!fs::exists(path)) return {};
+    const auto doc = Json::parse(Read(path));
+    Require(doc.at("schema") == 1 && doc.at("entries").is_object() && doc.at("order").is_array(),
+        "MOD 状态格式无效。");
+    State state{doc.at("entries"), doc.at("order").get<std::vector<std::string>>()};
+    Require(state.entries.size() <= 1024 && state.order.size() == state.entries.size(), "MOD 状态索引无效。");
+    const std::set<std::string> seen(state.order.begin(), state.order.end());
+    Require(seen.size() == state.order.size(), "MOD 状态索引重复。");
+    for (const auto& id : state.order) {
+        Require(ValidId(id) && state.entries.contains(id), "MOD 状态中的 ID 无效。");
+        const auto& record = state.entries.at(id);
+        Require(ValidVersion(record.at("version").get<std::string>()) && record.at("enabled").is_boolean(),
+            "MOD 状态中的版本无效。");
+        const auto previous = record.value("previous", std::string{});
+        const auto key = record.value("key", std::string{});
+        const auto source = record.value("source", std::string{});
+        Require((previous.empty() || ValidVersion(previous)) && (key.empty() || ValidHex(key, 128)) &&
+            (source.empty() || updater::IsHttpsUrl(source)), "MOD 状态记录无效。");
+    }
+    return state;
+}
+
+void SaveState(const fs::path& root, const State& state) {
+    AtomicWrite(root / L"state.json", Json{{"schema", 1}, {"entries", state.entries}, {"order", state.order}}.dump(2));
+}
+
+const Json& Record(const State& state, std::string_view id) {
+    Require(ValidId(id) && state.entries.contains(id), "找不到已安装的 MOD。");
+    return state.entries.at(id);
+}
+
+Json& Record(State& state, std::string_view id) {
+    Require(ValidId(id) && state.entries.contains(id), "找不到已安装的 MOD。");
+    return state.entries.at(id);
+}
+
+fs::path VersionDirectory(const fs::path& root, std::string_view id, std::string_view version) {
+    Require(ValidId(id) && ValidVersion(version), "MOD ID 或版本无效。");
+    return root / fs::path(id) / L"versions" / fs::path(version);
+}
+
+fs::path SettingsPath(const fs::path& root, std::string_view id) {
+    Require(ValidId(id), "MOD ID 无效。");
+    return root / fs::path(id) / L"settings.json";
+}
+
+Json LoadSettings(const fs::path& base, const fs::path& root, std::string_view id) {
+    const auto path = SettingsPath(root, id);
+    CheckPath(base, path);
+    if (!fs::exists(path)) return Json::object();
+    auto settings = Json::parse(Read(path));
+    Require(settings.is_object(), "MOD 设置必须为 JSON 对象。");
+    return settings;
+}
+
+struct Algorithm {
+    BCRYPT_ALG_HANDLE value = nullptr;
+    ~Algorithm() { if (value) BCryptCloseAlgorithmProvider(value, 0); }
+};
+
+bool VerifySignature(std::string_view key, std::string_view document, std::string_view signature) {
+    if (!ValidHex(key, 128) || signature.size() != 64 || document.size() > kMaxDocument) return false;
+    Algorithm sha, ecdsa;
+    if (BCryptOpenAlgorithmProvider(&sha.value, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0 ||
+        BCryptOpenAlgorithmProvider(&ecdsa.value, BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0) < 0) return false;
+    std::array<UCHAR, 32> digest{};
+    if (BCryptHash(sha.value, nullptr, 0, reinterpret_cast<PUCHAR>(const_cast<char*>(document.data())),
+        static_cast<ULONG>(document.size()), digest.data(), static_cast<ULONG>(digest.size())) < 0) return false;
+    struct KeyBlob {
+        BCRYPT_ECCKEY_BLOB header{BCRYPT_ECDSA_PUBLIC_P256_MAGIC, 32};
+        std::array<UCHAR, 64> data{};
+    } blob;
+    static_assert(sizeof(KeyBlob) == sizeof(BCRYPT_ECCKEY_BLOB) + 64);
+    for (std::size_t i = 0; i < blob.data.size(); ++i)
+        blob.data[i] = static_cast<UCHAR>(HexValue(key[2 * i]) * 16 + HexValue(key[2 * i + 1]));
+    struct Key {
+        BCRYPT_KEY_HANDLE value = nullptr;
+        ~Key() { if (value) BCryptDestroyKey(value); }
+    } public_key;
+    if (BCryptImportKeyPair(ecdsa.value, nullptr, BCRYPT_ECCPUBLIC_BLOB, &public_key.value,
+        reinterpret_cast<PUCHAR>(&blob), sizeof(blob), 0) < 0) return false;
+    return BCryptVerifySignature(public_key.value, nullptr, digest.data(), static_cast<ULONG>(digest.size()),
+        reinterpret_cast<PUCHAR>(const_cast<char*>(signature.data())), static_cast<ULONG>(signature.size()), 0) >= 0;
+}
+
+struct Verified {
+    Manifest manifest;
+    std::string raw;
+};
+
+Verified ReadManifest(const fs::path& base, const fs::path& directory, bool verify_files) {
+    const auto path = directory / L"mod.json";
+    CheckPath(base, path);
+    auto raw = Read(path);
+    auto manifest = ParseManifest(raw);
+    const auto signature = directory / L"mod.sig";
+    CheckPath(base, signature);
+    if (!manifest.public_key.empty()) {
+        Require(fs::exists(signature) && VerifySignature(manifest.public_key, raw, Read(signature, 64)),
+            "MOD 作者签名无效。");
+    } else {
+        Require(!fs::exists(signature), "找不到验证 MOD 签名的公钥。");
+    }
+    if (verify_files) {
+        std::set<std::wstring> expected{L"MOD.JSON"};
+        if (!manifest.public_key.empty()) expected.insert(L"MOD.SIG");
+        for (const auto& file : manifest.files) {
+            const auto relative = fs::path(updater::Wide(file.path));
+            const auto target = directory / relative;
+            CheckPath(base, target);
+            updater::VerifyFile(target, file.size, file.sha256);
+            expected.insert(Fold(relative.generic_wstring()));
+        }
+        for (const auto& entry : fs::recursive_directory_iterator(directory)) {
+            CheckPath(base, entry.path());
+            if (entry.is_directory()) continue;
+            Require(entry.is_regular_file() &&
+                expected.erase(Fold(entry.path().lexically_relative(directory).generic_wstring())) == 1,
+                "MOD 压缩包包含未声明文件。");
+        }
+        Require(expected.empty(), "MOD 压缩包缺少声明文件。");
+    }
+    return {std::move(manifest), std::move(raw)};
+}
+
+}  // namespace
+
+Manifest ParseManifest(std::string_view input) {
+    Require(input.size() <= kMaxDocument, "MOD 清单超过允许大小。");
+    const auto doc = Json::parse(input);
+    Require(doc.is_object() && doc.at("schema") == 1, "MOD 清单格式不受支持。");
+    Manifest manifest{};
+    manifest.id = Field(doc, "id", 96, true);
+    manifest.name = Field(doc, "name", 256, true);
+    manifest.author = Field(doc, "author", 256, true);
+    manifest.version = Field(doc, "version", 40, true);
+    manifest.kind = Field(doc, "kind", 8, true);
+    manifest.description = Field(doc, "description", 8192);
+    manifest.homepage = Field(doc, "homepage", 2048);
+    manifest.feature = Field(doc, "feature", 96);
+    manifest.entry = Field(doc, "entry", 800);
+    manifest.public_key = Field(doc, "public_key", 128);
+    manifest.update_url = Field(doc, "update_url", 2048);
+    manifest.default_enabled = doc.value("default_enabled", false);
+    manifest.panel = doc.value("panel", Json::array());
+    manifest.supports = StringFields(doc, "supports");
+    manifest.conflicts = StringFields(doc, "conflicts");
+    manifest.claims = StringFields(doc, "claims");
+    Require(ValidId(manifest.id) && ValidVersion(manifest.version), "MOD ID 或版本无效。");
+    Require((manifest.homepage.empty() || updater::IsHttpsUrl(manifest.homepage)) &&
+        (manifest.update_url.empty() || updater::IsHttpsUrl(manifest.update_url)),
+        "MOD 网址必须使用 HTTPS。");
+    Require(manifest.public_key.empty() || ValidHex(manifest.public_key, 128), "MOD 作者公钥无效。");
+    std::string panel_error;
+    if (!ValidatePanelSchema(manifest.panel, panel_error)) throw std::runtime_error(panel_error);
+    Require(!manifest.supports.empty() && std::all_of(manifest.supports.begin(), manifest.supports.end(),
+        [&](const auto& id) { return ValidId(id) || (id == "*" && manifest.kind == "content"); }),
+        "MOD 支持版本标识无效。");
+    Require(std::all_of(manifest.conflicts.begin(), manifest.conflicts.end(),
+        [&](const auto& id) { return ValidId(id) && id != manifest.id; }), "MOD 冲突 ID 无效。");
+    Require((manifest.claims.empty() || manifest.kind == "native") &&
+        std::all_of(manifest.claims.begin(), manifest.claims.end(), ValidId), "MOD 独占能力 ID 无效。");
+    if (manifest.kind == "official") {
+        Require(std::find(kFeatures.begin(), kFeatures.end(), manifest.feature) != kFeatures.end() &&
+            manifest.id == std::string(kOfficialPrefix) + manifest.feature,
+            "未知官方功能 ID。");
+        if (!manifest.entry.empty()) {
+            Require(manifest.entry == "bin/" + manifest.feature + ".dll" &&
+                !manifest.public_key.empty(), "官方功能 DLL 须使用其功能名并提供作者公钥。");
+        }
+    } else if (manifest.kind == "native") {
+        SafeRelative(manifest.entry);
+        const auto extension = fs::path(updater::Wide(manifest.entry)).extension().wstring();
+        Require(manifest.feature.empty() && !manifest.id.starts_with(kOfficialPrefix) &&
+            manifest.entry.starts_with("bin/") && Fold(extension) == L".DLL" && !manifest.public_key.empty(),
+            "原生 MOD 必须声明作者公钥和 bin/ 中的 DLL。");
+    } else {
+        Require(manifest.kind == "content" && manifest.feature.empty() && manifest.entry.empty() &&
+            !manifest.id.starts_with(kOfficialPrefix), "MOD 类型或 ID 无效。");
+    }
+    if (doc.contains("patch_ranges")) {
+        const auto& ranges = doc.at("patch_ranges");
+        Require(manifest.kind != "content" && ranges.is_array() && ranges.size() <= kMaxPatchRanges,
+            "MOD 代码修改范围清单无效。");
+        for (const auto& item : ranges) {
+            const auto build = Field(item, "build", 96, true);
+            Require(std::find(manifest.supports.begin(), manifest.supports.end(), build) != manifest.supports.end(),
+                "MOD 代码修改范围声明了未支持的游戏版本。");
+            const auto& rva_field = item.at("rva");
+            const auto& size_field = item.at("size");
+            Require(rva_field.is_number_unsigned() && size_field.is_number_unsigned(),
+                "MOD 代码修改偏移和长度须为非负整数。");
+            const auto rva = rva_field.get<std::uint64_t>();
+            const auto size = size_field.get<std::uint64_t>();
+            Require(rva >= 0x1000 && rva < kX86AddressSpace && size > 0 && size <= kX86AddressSpace - rva,
+                "MOD 代码修改范围超出 x86 映像地址空间。");
+            manifest.patch_ranges.push_back({build, static_cast<std::uint32_t>(rva), static_cast<std::uint32_t>(size)});
+        }
+    }
+    const auto& files = doc.at("files");
+    Require(files.is_array() && files.size() <= kMaxEntries - 2, "MOD 文件清单无效。");
+    std::set<std::wstring> seen;
+    std::uint64_t size = 0;
+    bool entry_found = manifest.entry.empty();
+    for (const auto& item : files) {
+        Require(item.is_object() && item.at("size").is_number_unsigned(), "MOD 文件大小无效。");
+        File file{Field(item, "path", 800, true), item.at("size").get<std::uint64_t>(),
+            Field(item, "sha256", 64, true)};
+        SafeRelative(file.path);
+        const bool openvr_file = manifest.kind == "official" && manifest.feature == "steamvr" &&
+            (file.path == "bin/openvr_api.dll" || file.path == "bin/OPENVR_LICENSE.txt" ||
+             file.path == "bin/vr_probe.exe");
+        const bool resources = manifest.kind != "official" && file.path.starts_with("gamedata/");
+        const bool official_entry = manifest.kind == "official" && file.path == manifest.entry;
+        Require(resources || official_entry || openvr_file ||
+            (manifest.kind == "native" && file.path.starts_with("bin/")),
+            "MOD 文件须位于 gamedata/ 或原生 MOD 的 bin/。");
+        const auto ext = Fold(fs::path(updater::Wide(file.path)).extension().wstring());
+        if (file.path.starts_with("gamedata/")) {
+            Require(ext != L".DLL" && ext != L".EXE" && ext != L".BAT" && ext != L".CMD" &&
+                ext != L".COM" && ext != L".PS1" && ext != L".MSI", "资源路径不能包含程序文件。");
+        }
+        Require(seen.insert(Fold(updater::Wide(file.path))).second, "MOD 包包含重复路径。");
+        Require(ValidHex(file.sha256, 64) && file.size <= kMaxExpanded - size, "MOD 文件校验信息无效。");
+        size += file.size;
+        entry_found = entry_found || file.path == manifest.entry;
+        manifest.files.push_back(std::move(file));
+    }
+    Require(entry_found, "MOD 清单未声明入口 DLL。");
+    return manifest;
+}
+
+bool IsCompatible(const Manifest& manifest, std::string_view build_id) noexcept {
+    if (build_id.empty()) return false;
+    return std::any_of(manifest.supports.begin(), manifest.supports.end(), [&](const auto& support) {
+        return support == build_id || (support == "*" && manifest.kind == "content");
+    });
+}
+
+bool HasConflict(const Manifest& first, const Manifest& second) noexcept {
+    return first.id != second.id &&
+        (std::find(first.conflicts.begin(), first.conflicts.end(), second.id) != first.conflicts.end() ||
+         std::find(second.conflicts.begin(), second.conflicts.end(), first.id) != second.conflicts.end() ||
+         std::any_of(first.claims.begin(), first.claims.end(), [&](const auto& claim) {
+             return std::find(second.claims.begin(), second.claims.end(), claim) != second.claims.end();
+         }) ||
+         std::any_of(first.patch_ranges.begin(), first.patch_ranges.end(), [&](const auto& a) {
+             const auto end_a = static_cast<std::uint64_t>(a.rva) + a.size;
+             return std::any_of(second.patch_ranges.begin(), second.patch_ranges.end(), [&](const auto& b) {
+                 const auto end_b = static_cast<std::uint64_t>(b.rva) + b.size;
+                 return a.build == b.build && a.rva < end_b && b.rva < end_a;
+             });
+         }));
+}
+
+namespace {
+
+constexpr char kZipScript[] = R"PS(param([string]$Package,[string]$Destination,[string]$Kind)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$archive = [IO.Compression.ZipFile]::OpenRead($Package)
+try {
+    if ($archive.Entries.Count -gt 10000) { throw 'Too many entries' }
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $total = [long]0
+    $root = [IO.Path]::GetFullPath($Destination) + [IO.Path]::DirectorySeparatorChar
+    foreach ($entry in $archive.Entries) {
+        $raw = $entry.FullName
+        $isDir = $raw.EndsWith('/')
+        $name = if ($isDir) { $raw.Substring(0,$raw.Length - 1) } else { $raw }
+        if (!$name -or $name.Length -gt 800 -or $name -match '[\\:\x00-\x1f\x7f<>|?*"]' -or !$seen.Add($name)) {
+            throw 'Invalid or duplicate ZIP path'
+        }
+        foreach ($component in $name.Split('/')) {
+            if (!$component -or $component.EndsWith('.') -or $component.EndsWith(' ') -or
+                $component -match '^(CON|PRN|AUX|NUL|COM[1-9\u00b9\u00b2\u00b3]|LPT[1-9\u00b9\u00b2\u00b3]) *(\.|$)') {
+                throw 'Invalid ZIP component'
+            }
+        }
+        $attributes = $entry.ExternalAttributes
+        $unixType = ($attributes -shr 16) -band 0xf000
+        if (($attributes -band 0x400) -or ($unixType -ne 0 -and $unixType -ne 0x8000 -and
+            !($isDir -and $unixType -eq 0x4000))) { throw 'Non-regular ZIP entry' }
+        if ($Kind -eq 'bundle') {
+            if ($isDir -or $name.Contains('/') -or
+                ($name -notmatch '\.zip$' -and $name -ne 'bundle.json')) { throw 'Unexpected bundle entry' }
+        } elseif ($name -cne 'mod.json' -and $name -cne 'mod.sig' -and
+            $name -cne 'gamedata' -and $name -cne 'bin' -and
+            !$name.StartsWith('gamedata/',[StringComparison]::Ordinal) -and
+            !$name.StartsWith('bin/',[StringComparison]::Ordinal)) { throw 'Unexpected package entry' }
+        $limit = if ($name -ceq 'mod.json' -or $name -ceq 'bundle.json') { 2097152 }
+            elseif ($name -ceq 'mod.sig') { 64 } else { 536870912 }
+        if ($entry.Length -lt 0 -or $entry.Length -gt $limit -or $total -gt (536870912 - $entry.Length)) {
+            throw 'Expanded ZIP limit'
+        }
+        $total += $entry.Length
+        if ($isDir -and $entry.Length -ne 0) { throw 'Invalid ZIP directory' }
+    }
+    $buffer = New-Object byte[] 65536
+    foreach ($entry in $archive.Entries) {
+        if ($entry.FullName.EndsWith('/')) { continue }
+        $target = [IO.Path]::GetFullPath((Join-Path $Destination $entry.FullName))
+        if (!$target.StartsWith($root,[StringComparison]::OrdinalIgnoreCase)) { throw 'Path escapes stage' }
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
+        $inputStream = $entry.Open()
+        try {
+            $outputStream = [IO.File]::Open($target,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
+            try {
+                $remaining = $entry.Length
+                while ($remaining -gt 0) {
+                    $read = $inputStream.Read($buffer,0,[int][Math]::Min($buffer.Length,$remaining))
+                    if ($read -le 0) { throw 'Truncated ZIP entry' }
+                    $outputStream.Write($buffer,0,$read)
+                    $remaining -= $read
+                }
+                if ($inputStream.ReadByte() -ne -1) { throw 'Expanded ZIP size mismatch' }
+            } finally { $outputStream.Dispose() }
+        } finally { $inputStream.Dispose() }
+    }
+} finally { $archive.Dispose() }
+)PS";
+
+class Stage {
+public:
+    explicit Stage(const fs::path& base, const fs::path& root)
+        : base_(base), directory(root / L".stage" / GuidName()) {
+        CheckPath(base_, directory);
+        Require(fs::create_directories(directory), "无法创建 MOD 暂存目录。");
+    }
+
+    ~Stage() {
+        try {
+            const auto relative = directory.lexically_relative(base_);
+            if (relative.empty() || directory.parent_path().filename() != L".stage") return;
+            CheckPath(base_, directory);
+            for (const auto& entry : fs::recursive_directory_iterator(directory))
+                CheckPath(base_, entry.path());
+            fs::remove_all(directory);
+        } catch (...) {
+            // A failed cleanup keeps only a unique staging directory.
+        }
+    }
+
+    fs::path Unpack(const fs::path& zip, std::wstring_view kind, std::wstring_view name = L"payload") const {
+        Require(fs::is_regular_file(zip) && fs::file_size(zip) <= kMaxPackage, "MOD 包不存在或超过大小限制。");
+        const auto output = directory / fs::path(name);
+        CheckPath(base_, output);
+        Require(fs::create_directory(output), "无法创建 MOD 解压目录。");
+        const auto script = directory / L"unpack.ps1";
+        if (!fs::exists(script)) AtomicWrite(script, kZipScript);
+        std::array<wchar_t, MAX_PATH> system{};
+        const auto count = GetSystemDirectoryW(system.data(), static_cast<UINT>(system.size()));
+        Require(count && count < system.size(), "无法确定系统 PowerShell 路径。");
+        const auto powershell = fs::path(system.data()) / L"WindowsPowerShell/v1.0/powershell.exe";
+        std::wstring args = updater::QuoteArgument(powershell.wstring()) +
+            L" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + updater::QuoteArgument(script.wstring()) +
+            L" -Package " + updater::QuoteArgument(fs::absolute(zip).wstring()) +
+            L" -Destination " + updater::QuoteArgument(output.wstring()) + L" -Kind " + updater::QuoteArgument(kind);
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        Require(CreateProcessW(powershell.c_str(), args.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+            directory.c_str(), &startup, &process), "无法启动 MOD 解压程序。");
+        const Handle child{process.hProcess}, thread{process.hThread};
+        if (WaitForSingleObject(child.value, 120000) != WAIT_OBJECT_0) {
+            TerminateProcess(child.value, 1);
+            WaitForSingleObject(child.value, 5000);
+            throw std::runtime_error("MOD 解压超时。");
+        }
+        DWORD exit = 1;
+        Require(GetExitCodeProcess(child.value, &exit) && exit == 0, "MOD 包解压失败或内容无效。");
+        return output;
+    }
+
+private:
+    const fs::path& base_;
+public:
+    const fs::path directory;
+};
+
+}  // namespace
+
+namespace {
+
+Installed ReadInstalled(const fs::path& base, const fs::path& root, const State& state,
+    const std::string& id, bool verify_files) {
+    const auto& record = Record(state, id);
+    Installed result{};
+    result.enabled = record.at("enabled").get<bool>();
+    result.previous_version = record.value("previous", std::string{});
+    result.update_source = record.value("source", std::string{});
+    const auto version = record.at("version").get<std::string>();
+    result.directory = VersionDirectory(root, id, version);
+    try {
+        result.manifest = ReadManifest(base, result.directory, verify_files).manifest;
+        Require(result.manifest.id == id && result.manifest.version == version &&
+            result.manifest.public_key == record.value("key", std::string{}), "MOD 清单与已确认版本或公钥不匹配。");
+        result.settings = LoadSettings(base, root, id);
+    } catch (const std::exception& ex) {
+        result.manifest = {};
+        result.manifest.id = result.manifest.name = id;
+        result.manifest.version = version;
+        result.error = ex.what();
+    }
+    return result;
+}
+
+void CheckConflicts(const fs::path& base, const fs::path& root, const State& state, const Manifest& candidate) {
+    for (const auto& id : state.order) {
+        if (id == candidate.id || !Record(state, id).at("enabled").get<bool>()) continue;
+        const auto other = ReadInstalled(base, root, state, id, false);
+        if (other.error.empty() && HasConflict(candidate, other.manifest))
+            throw std::runtime_error("MOD 与 " + other.manifest.name + " 冲突。");
+    }
+}
+
+std::optional<fs::path> PreparePromotion(const fs::path& base, const fs::path& root,
+    const Verified& verified, State& state, bool trust_new_key, bool require_newer) {
+    const auto& manifest = verified.manifest;
+    const auto existing = state.entries.find(manifest.id);
+    const bool installed = existing != state.entries.end();
+    const auto old_key = installed ? existing->value("key", std::string{}) : std::string{};
+    const auto old_version = installed ? existing->at("version").get<std::string>() : std::string{};
+    Require(!(installed && !old_key.empty() && manifest.public_key.empty()), "已绑定作者公钥的 MOD 必须继续签名。");
+    Require(manifest.public_key.empty() || old_key == manifest.public_key || trust_new_key,
+        "请确认 MOD 作者公钥。");
+    if (require_newer && installed)
+        Require(updater::IsNewerVersion(manifest.version, old_version), "作者更新版本必须高于已安装版本。");
+    if (!require_newer && installed && manifest.version != old_version)
+        Require(updater::IsNewerVersion(manifest.version, old_version), "请使用 MOD 回滚来恢复较早版本。");
+    if (installed && old_version == manifest.version)
+        Require(old_key == manifest.public_key, "更换公钥需要新的 MOD 版本号。");
+
+    const auto destination = VersionDirectory(root, manifest.id, manifest.version);
+    CheckPath(base, destination);
+    const bool already_present = fs::exists(destination);
+    if (already_present) {
+        const auto disk = ReadManifest(base, destination, true);
+        Require(disk.raw == verified.raw, "该 MOD 版本已存在且文件清单不同。");
+    }
+
+    if (!installed) {
+        state.order.push_back(manifest.id);
+        state.entries[manifest.id] = {{"version", manifest.version}, {"previous", ""},
+            {"enabled", manifest.kind == "official" && manifest.default_enabled}, {"key", manifest.public_key},
+            {"source", manifest.update_url}};
+    } else if (manifest.version != old_version) {
+        auto& record = state.entries.at(manifest.id);
+        record["previous"] = old_key == manifest.public_key ? old_version : std::string{};
+        record["version"] = manifest.version;
+        record["key"] = manifest.public_key;
+        if (record.value("source", std::string{}).empty() && !manifest.update_url.empty())
+            record["source"] = manifest.update_url;
+    }
+    return already_present ? std::optional<fs::path>{} : destination;
+}
+
+void MovePayload(const fs::path& payload, const std::optional<fs::path>& destination) {
+    if (destination) {
+        fs::create_directories(destination->parent_path());
+        fs::rename(payload, *destination);
+    }
+}
+
+void Promote(const fs::path& base, const fs::path& root, const fs::path& payload,
+    const Verified& verified, State& state, bool trust_new_key, bool require_newer) {
+    const auto destination = PreparePromotion(base, root, verified, state, trust_new_key, require_newer);
+    const auto& manifest = verified.manifest;
+    if (Record(state, manifest.id).at("enabled").get<bool>())
+        CheckConflicts(base, root, state, manifest);
+    MovePayload(payload, destination);
+}
+
+bool LegacyHookActive(const inject::InjectPersistedSettings& settings, inject::HookId id, bool fallback) {
+    const auto hook = std::find_if(settings.hooks.begin(), settings.hooks.end(),
+        [&](const auto& item) { return item.id == id; });
+    return hook == settings.hooks.end() ? fallback :
+        hook->mode == inject::HookMode::replace_with_fallback || hook->mode == inject::HookMode::replace_strict;
+}
+
+Json MigrateLegacyPreferences(const Manifest& manifest, const inject::InjectPersistedSettings& legacy,
+    State& state) {
+    auto& record = Record(state, manifest.id);
+    const auto& feature = manifest.feature;
+    Json options = Json::object();
+    bool enabled = record.at("enabled").get<bool>();
+    if (feature == "four_party") {
+        enabled = legacy.four_party_combat;
+    } else if (feature == "cs_scripts") {
+        enabled = legacy.script_mode == inject::ScriptMode::cs;
+    } else if (feature == "gamepatch") {
+        enabled = LegacyHookActive(legacy, inject::HookId::loose_file_overlay, enabled);
+    } else if (feature == "camera_pitch") {
+        enabled = LegacyHookActive(legacy, inject::HookId::camera_update_matrix, enabled);
+    } else if (feature == "widescreen") {
+        enabled = LegacyHookActive(legacy, inject::HookId::cegui_renderer_constructor_2, enabled);
+    } else if (feature == "borderless") {
+        enabled = legacy.borderless_window;
+        options["monitor"] = legacy.borderless_monitor;
+    } else if (feature == "graphics") {
+        options = {{"msaa_level", inject::ToString(legacy.msaa_level)},
+            {"bink_scaling_mode", inject::ToString(legacy.bink_scaling_mode)}};
+    } else if (feature == "dialogue_volume") {
+        options["volume"] = std::clamp(std::lround(legacy.gi_talk_volume * 100.0F), 0L, 300L);
+    } else if (feature == "gamepad") {
+        enabled = legacy.gamepad_enabled;
+        options = {{"modern_controls", legacy.gamepad_modern_controls},
+            {"invert_camera_x", legacy.gamepad_invert_camera_x},
+            {"invert_camera_y", legacy.gamepad_invert_camera_y},
+            {"preserve_free_camera", legacy.gamepad_preserve_free_camera},
+            {"camera_sensitivity", legacy.gamepad_camera_sensitivity},
+            {"run_threshold", legacy.gamepad_run_threshold},
+            {"fast_run_threshold", legacy.gamepad_fast_run_threshold}};
+    } else if (feature == "steamvr") {
+        const auto& vr = legacy.vr;
+        enabled = vr.enabled;
+        options = {{"render_scale", vr.render_scale},
+            {"world_scale", vr.units_per_meter},
+            {"msaa_samples", vr.msaa_samples}, {"anisotropy", vr.anisotropy},
+            {"panel_distance", vr.panel_distance}, {"panel_width", vr.panel_width},
+            {"gpu_transfer", vr.gpu_transfer}, {"max_head_translation", vr.max_head_translation},
+            {"lock_story_camera", vr.lock_story_camera}, {"snap_story_camera", vr.snap_story_camera}};
+    }
+    record["enabled"] = enabled;
+    return options;
+}
+
+std::shared_ptr<updater::Transport> Http(const std::shared_ptr<updater::Transport>& transport) {
+    return transport ? transport : std::shared_ptr<updater::Transport>(updater::MakeHttpTransport());
+}
+
+std::string SignatureUrl(std::string_view url) {
+    const auto query = url.find_first_of("?#");
+    std::string result(url.substr(0, query));
+    result += ".sig";
+    if (query != std::string_view::npos) result += url.substr(query);
+    return result;
+}
+
+CatalogEntry ParseSourceEntry(const Json& item) {
+    CatalogEntry result{};
+    result.id = Field(item, "id", 96, true);
+    result.name = Field(item, "name", 256);
+    if (result.name.empty()) result.name = result.id;
+    const auto version = item.find("version");
+    if (version != item.end() && version->is_string()) {
+        const auto& value = version->get_ref<const std::string&>();
+        if (ValidVersion(value)) result.version = value;
+    }
+    result.author = Field(item, "author", 256);
+    result.description = Field(item, "description", 8192);
+    result.homepage = Field(item, "homepage", 2048);
+    result.update_url = Field(item, "update_url", 2048);
+    result.public_key = Field(item, "public_key", 128);
+    Require(ValidId(result.id) && (result.homepage.empty() || updater::IsHttpsUrl(result.homepage)) &&
+        (result.update_url.empty() || updater::IsHttpsUrl(result.update_url)) &&
+        (result.public_key.empty() || ValidHex(result.public_key, 128)), "MOD 来源清单无效。");
+    return result;
+}
+
+Update ParseUpdateDocument(const Json& doc) {
+    Require(doc.is_object() && doc.at("schema") == 1 && doc.at("size").is_number_unsigned(),
+        "MOD 更新清单无效。");
+    Update result{Field(doc, "id", 96, true), Field(doc, "version", 40, true), Field(doc, "url", 2048, true),
+        doc.at("size").get<std::uint64_t>(), Field(doc, "sha256", 64, true), Field(doc, "notes", 8192)};
+    Require(ValidId(result.id) && ValidVersion(result.version) && updater::IsHttpsUrl(result.url) &&
+        result.size > 0 && result.size <= kMaxPackage && ValidHex(result.sha256, 64),
+        "MOD 更新清单中的版本、URL 或完整性信息无效。");
+    return result;
+}
+
+Update ReadUpdate(updater::Transport& transport, std::string_view source, std::string_view id, std::string_view key) {
+    Require(updater::IsHttpsUrl(source), "MOD 更新源必须使用 HTTPS。");
+    const auto raw = transport.Get(std::string(source));
+    Require(raw.size() <= kMaxDocument, "MOD 更新清单太大。");
+    const auto doc = Json::parse(raw);
+    const auto update = ParseUpdateDocument(doc);
+    Require(update.id == id && Field(doc, "public_key", 128) == key, "更新源的 MOD ID 或作者公钥不匹配。");
+    if (!key.empty())
+        Require(VerifySignature(key, raw, transport.Get(SignatureUrl(source))), "MOD 更新清单签名无效。");
+    return update;
+}
+
+void DownloadAndInstall(const fs::path& base, const fs::path& root, updater::Transport& transport,
+    const Update& update, std::string_view key, std::string_view source, bool trust_new_key,
+    bool require_newer) {
+    Stage stage(base, root);
+    const auto package = stage.directory / L"update.zip";
+    transport.Download(update.url, package, update.size, [](float) {});
+    updater::VerifyFile(package, update.size, update.sha256);
+    const auto payload = stage.Unpack(package, L"package");
+    const auto verified = ReadManifest(base, payload, true);
+    Require(verified.manifest.id == update.id && verified.manifest.version == update.version &&
+        verified.manifest.public_key == key, "下载的 MOD 与更新清单不同。");
+    StoreLock lock(base, root);
+    auto state = LoadState(base, root);
+    Promote(base, root, payload, verified, state, trust_new_key, require_newer);
+    state.entries.at(update.id)["source"] = source;
+    SaveState(root, state);
+}
+
+std::vector<CatalogEntry> ParseCatalog(const std::string& text) {
+    Require(text.size() <= kMaxDocument, "MOD 目录超过允许大小。");
+    const auto doc = Json::parse(text);
+    Require(doc.is_object() && doc.at("schema") == 1 && doc.at("entries").is_array() &&
+        doc.at("entries").size() <= 1024, "MOD 目录格式无效。");
+    std::vector<CatalogEntry> result;
+    std::set<std::string> seen;
+    for (const auto& item : doc.at("entries")) {
+        auto entry = ParseSourceEntry(item);
+        Require(!entry.update_url.empty() && seen.insert(entry.id).second, "目录包含空来源或重复 MOD ID。");
+        result.push_back(std::move(entry));
+    }
+    return result;
+}
+
+}  // namespace
+
+Store::Store(fs::path game_root, std::shared_ptr<updater::Transport> transport)
+    : game_root_(fs::absolute(std::move(game_root)).lexically_normal()),
+      root_(game_root_ / L"pal4_inject/mods"), transport_(std::move(transport)) {}
+
+std::vector<Installed> Store::List() const {
+    const auto state = LoadState(game_root_, root_);
+    std::vector<Installed> result;
+    result.reserve(state.order.size());
+    for (const auto& id : state.order) result.push_back(ReadInstalled(game_root_, root_, state, id, false));
+    return result;
+}
+
+std::vector<Installed> Store::Active(std::string_view build_id) const {
+    const auto state = LoadState(game_root_, root_);
+    std::vector<Installed> result;
+    for (const auto& id : state.order) {
+        if (!Record(state, id).at("enabled").get<bool>()) continue;
+        auto installed = ReadInstalled(game_root_, root_, state, id, true);
+        if (!installed.error.empty() || !IsCompatible(installed.manifest, build_id)) continue;
+        if (std::none_of(result.begin(), result.end(), [&](const auto& active) {
+            return HasConflict(active.manifest, installed.manifest);
+        })) result.push_back(std::move(installed));
+    }
+    return result;
+}
+
+void Store::SetEnabled(std::string_view id, bool enabled) {
+    StoreLock lock(game_root_, root_);
+    auto state = LoadState(game_root_, root_);
+    auto& record = Record(state, id);
+    if (enabled) {
+        const auto current = ReadInstalled(game_root_, root_, state, std::string(id), true);
+        if (!current.error.empty()) throw std::runtime_error(current.error);
+        CheckConflicts(game_root_, root_, state, current.manifest);
+    }
+    record["enabled"] = enabled;
+    SaveState(root_, state);
+}
+
+void Store::Move(std::string_view id, int offset) {
+    StoreLock lock(game_root_, root_);
+    auto state = LoadState(game_root_, root_);
+    const auto it = std::find(state.order.begin(), state.order.end(), id);
+    Require(it != state.order.end(), "找不到已安装的 MOD。");
+    const auto from = static_cast<int>(it - state.order.begin());
+    const auto to = std::clamp(static_cast<long long>(from) + offset,
+        0LL, static_cast<long long>(state.order.size() - 1));
+    if (to == from) return;
+    auto value = *it;
+    state.order.erase(it);
+    state.order.insert(state.order.begin() + static_cast<std::ptrdiff_t>(to), std::move(value));
+    SaveState(root_, state);
+}
+
+void Store::Rollback(std::string_view id) {
+    StoreLock lock(game_root_, root_);
+    auto state = LoadState(game_root_, root_);
+    auto& record = Record(state, id);
+    const auto previous = record.value("previous", std::string{});
+    Require(!previous.empty(), "没有可回滚的 MOD 版本。");
+    const auto old = ReadManifest(game_root_, VersionDirectory(root_, id, previous), true).manifest;
+    Require(old.id == id && old.version == previous && old.public_key == record.value("key", std::string{}),
+        "回滚版本与已确认的作者公钥不匹配。");
+    if (record.at("enabled").get<bool>()) CheckConflicts(game_root_, root_, state, old);
+    record["previous"] = record.at("version").get<std::string>();
+    record["version"] = previous;
+    SaveState(root_, state);
+}
+
+Json Store::ReadSettings(std::string_view id) const {
+    Record(LoadState(game_root_, root_), id);
+    return LoadSettings(game_root_, root_, id);
+}
+
+void Store::WriteSettings(std::string_view id, const Json& settings) {
+    StoreLock lock(game_root_, root_);
+    const auto state = LoadState(game_root_, root_);
+    const auto previous = ReadInstalled(game_root_, root_, state, std::string(id), false);
+    if (!previous.error.empty()) throw std::runtime_error(previous.error);
+    Require(settings.is_object(), "MOD 设置必须为 JSON 对象。");
+    for (const auto& [key, value] : settings.items()) {
+        std::string error;
+        const auto old = previous.settings.find(key);
+        if (!ValidatePanelValue(previous.manifest.panel, key, value, error) &&
+            (old == previous.settings.end() || *old != value)) throw std::runtime_error(error);
+    }
+    const auto text = settings.dump(2);
+    Require(text.size() <= kMaxDocument, "MOD 设置超过允许大小。");
+    const auto path = SettingsPath(root_, id);
+    CheckPath(game_root_, path);
+    AtomicWrite(path, text);
+}
+
+std::string Store::PinnedKey(std::string_view id) const {
+    const auto state = LoadState(game_root_, root_);
+    if (!state.entries.contains(id)) return {};
+    return Record(state, id).value("key", std::string{});
+}
+
+Manifest Store::InspectPackage(const fs::path& zip) const {
+    Stage stage(game_root_, root_);
+    return ReadManifest(game_root_, stage.Unpack(zip, L"package"), true).manifest;
+}
+
+void Store::InstallPackage(const fs::path& zip, bool trust_new_native_key) {
+    Stage stage(game_root_, root_);
+    const auto payload = stage.Unpack(zip, L"package");
+    const auto verified = ReadManifest(game_root_, payload, true);
+    StoreLock lock(game_root_, root_);
+    auto state = LoadState(game_root_, root_);
+    Promote(game_root_, root_, payload, verified, state, trust_new_native_key, false);
+    SaveState(root_, state);
+}
+
+void Store::InstallPackage(const fs::path& zip, const AuthorApproval& approval) {
+    Stage stage(game_root_, root_);
+    const auto payload = stage.Unpack(zip, L"package");
+    const auto verified = ReadManifest(game_root_, payload, true);
+    const auto& manifest = verified.manifest;
+    Require(!manifest.public_key.empty() && manifest.id == approval.id &&
+        manifest.public_key == approval.public_key, "MOD 的 ID 或公钥与已确认的包不一致。");
+    StoreLock lock(game_root_, root_);
+    auto state = LoadState(game_root_, root_);
+    Promote(game_root_, root_, payload, verified, state, true, false);
+    SaveState(root_, state);
+}
+
+namespace {
+
+using BundledPackages = std::vector<std::pair<fs::path, Verified>>;
+
+BundledPackages ReadBundle(const fs::path& base, const fs::path& zip, const Stage& stage) {
+    const auto bundle = stage.Unpack(zip, L"bundle");
+    const auto description = bundle / L"bundle.json";
+    std::vector<fs::path> paths;
+    if (fs::exists(description)) {
+        const auto doc = Json::parse(Read(description));
+        Require(doc.is_object() && doc.at("schema") == 1, "MOD 套装清单无效。");
+        if (doc.contains("packages") && doc.at("packages").is_array()) {
+            for (const auto& read_entry : doc.at("packages")) {
+                const auto path = read_entry.is_string() ? read_entry.get<std::string>() :
+                    Field(read_entry, "file", 800, true);
+                SafeRelative(path);
+                Require(path.find('/') == std::string::npos && Fold(fs::path(updater::Wide(path)).extension().wstring()) == L".ZIP",
+                    "MOD 套装包含无效包路径。");
+                paths.push_back(bundle / fs::path(updater::Wide(path)));
+            }
+        }
+    }
+    if (paths.empty()) {
+        for (const auto& entry : fs::directory_iterator(bundle))
+            if (Fold(entry.path().extension().wstring()) == L".ZIP") paths.push_back(entry.path());
+        std::sort(paths.begin(), paths.end());
+    }
+    Require(!paths.empty() && paths.size() <= 40, "MOD 套装包数量无效。");
+    std::set<std::string> seen;
+    BundledPackages packages;
+    std::uint64_t expanded = 0;
+    for (const auto& path : paths) {
+        const auto destination = stage.Unpack(path, L"package", std::to_wstring(packages.size()));
+        auto verified = ReadManifest(base, destination, true);
+        Require(seen.insert(verified.manifest.id).second && verified.manifest.kind == "official",
+            "推荐套装必须只包含各不相同的官方功能。");
+        for (const auto& file : verified.manifest.files) {
+            Require(file.size <= kMaxExpanded - expanded, "MOD 套装解压大小超过限制。");
+            expanded += file.size;
+        }
+        packages.emplace_back(destination, std::move(verified));
+    }
+    return packages;
+}
+
+void ValidateBundleApprovals(const BundledPackages& packages, const std::vector<AuthorApproval>& approvals) {
+    std::set<std::string> seen;
+    for (const auto& approval : approvals) {
+        const auto found = std::find_if(packages.begin(), packages.end(), [&](const auto& item) {
+            const auto& manifest = item.second.manifest;
+            return !manifest.public_key.empty() && manifest.id == approval.id &&
+                manifest.public_key == approval.public_key;
+        });
+        Require(found != packages.end() && seen.insert(approval.id).second,
+            "MOD 套装中的作者公钥与确认记录不一致。");
+    }
+}
+
+void CheckBundleConflicts(const fs::path& base, const fs::path& root,
+    const State& state, const BundledPackages& packages) {
+    for (const auto& item : packages) {
+        const auto& manifest = item.second.manifest;
+        if (!Record(state, manifest.id).at("enabled").get<bool>()) continue;
+        for (const auto& id : state.order) {
+            if (id == manifest.id || !Record(state, id).at("enabled").get<bool>()) continue;
+            const auto bundled = std::find_if(packages.begin(), packages.end(), [&](const auto& other) {
+                return other.second.manifest.id == id;
+            });
+            if (bundled != packages.end()) {
+                const auto& other = bundled->second.manifest;
+                if (HasConflict(manifest, other)) throw std::runtime_error("MOD 与 " + other.name + " 冲突。");
+            } else {
+                const auto other = ReadInstalled(base, root, state, id, false);
+                if (other.error.empty() && HasConflict(manifest, other.manifest))
+                    throw std::runtime_error("MOD 与 " + other.manifest.name + " 冲突。");
+            }
+        }
+    }
+}
+
+}  // namespace
+
+std::vector<Manifest> Store::InspectBundle(const fs::path& zip) const {
+    const Stage stage(game_root_, root_);
+    auto packages = ReadBundle(game_root_, zip, stage);
+    std::vector<Manifest> entries;
+    entries.reserve(packages.size());
+    for (auto& item : packages) entries.push_back(std::move(item.second.manifest));
+    return entries;
+}
+
+void Store::InstallBundle(const fs::path& zip, const std::vector<AuthorApproval>& approvals) {
+    const Stage stage(game_root_, root_);
+    const auto packages = ReadBundle(game_root_, zip, stage);
+    ValidateBundleApprovals(packages, approvals);
+    StoreLock lock(game_root_, root_);
+    auto state = LoadState(game_root_, root_);
+    std::optional<inject::InjectPersistedSettings> legacy;
+    const auto legacy_config = game_root_ / L"pal4_inject/inject_settings.ini";
+    CheckPath(game_root_, legacy_config);
+    if (fs::exists(legacy_config)) {
+        legacy.emplace();
+        std::string error;
+        if (!inject::LoadInjectPersistedSettings(legacy_config, &*legacy, &error))
+            throw std::runtime_error("无法迁移 v0.2.8 设置。 " + error);
+    }
+
+    struct Promotion {
+        std::optional<fs::path> destination;
+        fs::path settings;
+        Json legacy_settings;
+    };
+    std::vector<Promotion> promotions;
+    promotions.reserve(packages.size());
+    for (const auto& item : packages) {
+        const auto& verified = item.second;
+        const auto& manifest = verified.manifest;
+        const bool fresh = !state.entries.contains(manifest.id);
+        const bool approved = std::any_of(approvals.begin(), approvals.end(), [&](const auto& approval) {
+            return approval.id == manifest.id && approval.public_key == manifest.public_key;
+        });
+        auto destination = PreparePromotion(game_root_, root_, verified, state, approved, false);
+        const auto settings = SettingsPath(root_, manifest.id);
+        CheckPath(game_root_, settings);
+        auto options = legacy && fresh ? MigrateLegacyPreferences(manifest, *legacy, state) : Json::object();
+        promotions.push_back({std::move(destination), settings, std::move(options)});
+    }
+    CheckBundleConflicts(game_root_, root_, state, packages);
+
+    std::vector<std::size_t> moved;
+    std::vector<std::size_t> migrated;
+    moved.reserve(promotions.size());
+    migrated.reserve(promotions.size());
+    try {
+        for (std::size_t index = 0; index < packages.size(); ++index) {
+            const auto& plan = promotions[index];
+            MovePayload(packages[index].first, plan.destination);
+            if (plan.destination) moved.push_back(index);
+            if (!plan.legacy_settings.empty() && !fs::exists(plan.settings)) {
+                AtomicWrite(plan.settings, plan.legacy_settings.dump(2));
+                migrated.push_back(index);
+            }
+        }
+        SaveState(root_, state);
+    } catch (...) {
+        std::error_code error;
+        for (const auto index : migrated) fs::remove(promotions[index].settings, error);
+        for (const auto index : moved) fs::rename(*promotions[index].destination, packages[index].first, error);
+        throw;
+    }
+}
+
+std::optional<Update> Store::CheckUpdate(std::string_view id) const {
+    const auto state = LoadState(game_root_, root_);
+    const auto& record = Record(state, id);
+    const auto source = record.value("source", std::string{});
+    if (source.empty()) return {};
+    const auto update = ReadUpdate(*Http(transport_), source, id, record.value("key", std::string{}));
+    if (!updater::IsNewerVersion(update.version, record.at("version").get<std::string>())) return {};
+    return update;
+}
+
+void Store::InstallUpdate(const Update& selected) {
+    const auto state = LoadState(game_root_, root_);
+    const auto& record = Record(state, selected.id);
+    const auto source = record.value("source", std::string{});
+    const auto key = record.value("key", std::string{});
+    auto transport = Http(transport_);
+    const auto live = ReadUpdate(*transport, source, selected.id, key);
+    Require(live.version == selected.version && live.sha256 == selected.sha256, "作者已更换更新包，请重新检查更新。");
+    DownloadAndInstall(game_root_, root_, *transport, live, key, source, false, true);
+}
+
+void Store::SetUpdateSource(std::string_view id, std::string_view https_url) {
+    Require(https_url.empty() || updater::IsHttpsUrl(https_url), "MOD 更新源必须使用 HTTPS。");
+    StoreLock lock(game_root_, root_);
+    auto state = LoadState(game_root_, root_);
+    Record(state, id)["source"] = https_url;
+    SaveState(root_, state);
+}
+
+std::vector<CatalogEntry> Store::ReadCatalog(std::string_view https_url) const {
+    Require(updater::IsHttpsUrl(https_url), "MOD 目录地址必须使用 HTTPS。");
+    const auto path = root_ / L"catalog.json";
+    CheckPath(game_root_, path);
+    try {
+        auto catalogue = Http(transport_)->Get(std::string(https_url));
+        auto result = ParseCatalog(catalogue);
+        StoreLock lock(game_root_, root_);
+        AtomicWrite(path, Json{{"url", https_url}, {"catalog", std::move(catalogue)}}.dump());
+        return result;
+    } catch (...) {
+        if (fs::exists(path)) {
+            const auto cached = Json::parse(Read(path, kMaxDocument * 2 + 4096));
+            if (cached.at("url").get<std::string>() == https_url) return ParseCatalog(cached.at("catalog").get<std::string>());
+        }
+        throw;
+    }
+}
+
+CatalogEntry Store::InspectSource(std::string_view https_url) const {
+    Require(updater::IsHttpsUrl(https_url), "MOD 更新源必须使用 HTTPS。");
+    auto transport = Http(transport_);
+    const auto raw = transport->Get(std::string(https_url));
+    Require(raw.size() <= kMaxDocument, "MOD 更新清单太大。");
+    const auto doc = Json::parse(raw);
+    auto entry = ParseSourceEntry(doc);
+    entry.update_url = https_url;
+    (void)ParseUpdateDocument(doc);
+    if (!entry.public_key.empty())
+        Require(VerifySignature(entry.public_key, raw, transport->Get(SignatureUrl(https_url))),
+            "MOD 更新清单签名无效。");
+    return entry;
+}
+
+void Store::InstallFromCatalog(const CatalogEntry& entry, bool trust_new_native_key) {
+    auto transport = Http(transport_);
+    const auto update = ReadUpdate(*transport, entry.update_url, entry.id, entry.public_key);
+    DownloadAndInstall(game_root_, root_, *transport, update, entry.public_key,
+        entry.update_url, trust_new_native_key, false);
+}
+
+}  // namespace pal4::mods

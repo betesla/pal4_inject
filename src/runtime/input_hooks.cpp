@@ -1,4 +1,9 @@
 #include "input_hooks.h"
+#include <cmath>
+#include "mod_overlay.h"
+#include "mod_session.h"
+#include "pal4mods/host.h"
+#include "feature_providers.h"
 #include "four_party_combat.h"
 #include "vr_runtime.h"
 
@@ -729,22 +734,27 @@ bool HandleGiTalkVolumeHotkeyMessage(
     const bool auto_repeat =
         (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) &&
         (lparam & kPreviousKeyStateMask) != 0;
-    const auto decision = ResolveGiTalkVolumeHotkey(
-        message,
-        static_cast<std::uint32_t>(wparam),
-        auto_repeat);
-    if (!decision.consume) {
+    const auto* provider = DialogueVolumeProvider();
+    int32_t direction = 0;
+    if (!provider || !provider->key_step(message, static_cast<std::uint32_t>(wparam), auto_repeat, &direction)) {
         return false;
     }
-    if (decision.step_direction == 0) {
-        return true;
-    }
+    if (direction == 0) return true;
 
     auto& state = GetRuntimeState();
     const float previous = state.GetGiTalkVolume();
-    const float requested = StepGiTalkVolume(previous, decision.step_direction);
+    const float requested = provider->step_gain(previous, direction);
     if (requested != previous) {
-        ApplyGiTalkVolumePreference(requested, true, true);
+        if (!IsModSession()) {
+            ApplyGiTalkVolumePreference(requested, true, true);
+        } else {
+            std::string error;
+            if (!SaveModFeatureSetting("dialogue_volume", "volume",
+                                       static_cast<std::int32_t>(std::lround(requested * 100.0F)), error)) {
+                state.SetLastError(error);
+                return true;
+            }
+        }
     }
     ShowGiTalkVolumeOsd(requested);
 
@@ -753,7 +763,7 @@ bool HandleGiTalkVolumeHotkeyMessage(
         RefreshActiveGiTalkVoiceVolume(&active_voice_error);
     std::ostringstream log;
     log << "feature=gi_talk_volume event=hotkey"
-        << " key=" << (decision.step_direction < 0 ? "[" : "]")
+        << " key=" << (direction < 0 ? "[" : "]")
         << " previous=" << previous
         << " current=" << requested
         << " active_voice_applied=" << (active_voice_applied ? 1 : 0);
@@ -796,8 +806,14 @@ bool __fastcall Hook_ProcessUiEvent(
     } else if (msg == WM_SETCURSOR && LOWORD(lparam) == HTCLIENT) {
         RefreshGamepadCursorForClient();
     }
-    if (HandleFourPartyInputMessage(msg, wparam, lparam) ||
-        HandleVrHotkey(msg, wparam, lparam) || HandleGiTalkVolumeHotkeyMessage(msg, wparam, lparam)) {
+    if ((!IsModSession() || ModFeatureEnabled("four_party")) &&
+        HandleFourPartyInputMessage(msg, wparam, lparam)) {
+        ReadCurrentPalivEntry();
+        return true;
+    }
+    if (HandleVrHotkey(msg, wparam, lparam) ||
+        ((!IsModSession() || ModFeatureEnabled("dialogue_volume")) &&
+         HandleGiTalkVolumeHotkeyMessage(msg, wparam, lparam))) {
         ReadCurrentPalivEntry();
         return true;
     }
@@ -818,14 +834,29 @@ char __fastcall Hook_HandleUiMessageAndProcess(
     auto& state = GetRuntimeState();
     state.IncrementHookCall(HookId::handle_ui_message);
     state.SetUiDispatchReady(true);
+    const bool key = msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP;
+    const auto code = static_cast<std::int32_t>(wparam);
+    const auto down = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) ? 1 : 0;
+    if (IsModSession() && (HandleModOverlayMessage(hwnd, msg, wparam, lparam) ||
+        (key && DispatchModEvent(PAL4_MOD_EVENT_KEY, PAL4_MOD_BEFORE, code, down)))) {
+        return 1;
+    }
+    struct KeyAfter {
+        bool key;
+        std::int32_t code, down;
+        ~KeyAfter() { if (key) DispatchModEvent(PAL4_MOD_EVENT_KEY, PAL4_MOD_AFTER, code, down); }
+    } notify{key && IsModSession(), code, down};
     if (msg == WM_MOUSEMOVE) {
         ObserveMouseMoveActivity(hwnd, lparam);
     } else if (msg == WM_SETCURSOR && LOWORD(lparam) == HTCLIENT) {
         // PAL4_Main_WndProc picks the scene cursor before calling this seam.
         RefreshGamepadCursorForClient();
     }
-    if (HandleFourPartyInputMessage(msg, wparam, lparam) ||
-        HandleVrHotkey(msg, wparam, lparam) || HandleGiTalkVolumeHotkeyMessage(msg, wparam, lparam)) {
+    if (((!IsModSession() || ModFeatureEnabled("four_party")) &&
+         HandleFourPartyInputMessage(msg, wparam, lparam)) ||
+        HandleVrHotkey(msg, wparam, lparam) ||
+        ((!IsModSession() || ModFeatureEnabled("dialogue_volume")) &&
+         HandleGiTalkVolumeHotkeyMessage(msg, wparam, lparam))) {
         ReadCurrentPalivEntry();
         return 1;
     }
@@ -935,6 +966,10 @@ int __cdecl Hook_ProcessInputs() {
     auto& state = GetRuntimeState();
     state.IncrementHookCall(HookId::process_inputs);
     DrainMainThreadUiQueue();
+    DispatchModEvent(PAL4_MOD_EVENT_FRAME, PAL4_MOD_BEFORE);
+    struct FrameAfter {
+        ~FrameAfter() { DispatchModEvent(PAL4_MOD_EVENT_FRAME, PAL4_MOD_AFTER); }
+    } notify;
     RefreshWidescreenUiLayoutProfiles();
     LogLowLevelObserveOnlyHook(HookId::process_inputs, nullptr);
     const auto mode = state.GetHookMode(HookId::process_inputs);
@@ -973,7 +1008,7 @@ int __cdecl Hook_ProcessInputs() {
 
     update_input_device_state(input_manager);
     ReadCurrentPalivEntry();
-    TickGamepadInput();
+    TickGamepadInput(!IsModSession() || !ModOverlayCapturesInput());
 
     int result = 0;
     for (int index = 0; index < kInputManagerKeyCount; ++index) {

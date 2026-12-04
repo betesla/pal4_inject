@@ -15,6 +15,8 @@ public:
     virtual void Download(const std::string& url, const std::filesystem::path& path,
         std::uint64_t size, const std::function<void(float)>& progress) = 0;
 };
+std::unique_ptr<Transport> MakeHttpTransport();
+
 enum class Phase { checking, idle, available, downloading, verifying, waiting_for_game, ready, failed };
 struct Status {
     Phase phase = Phase::checking;

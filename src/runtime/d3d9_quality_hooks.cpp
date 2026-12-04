@@ -8,9 +8,8 @@
 #endif
 #include <windows.h>
 
-#include "borderless_window_runtime.h"
+#include "feature_providers.h"
 #include "hook_logging.h"
-#include "pal4inject/borderless_window.h"
 #include "pal4inject/ida_addresses.h"
 #include "runtime_state.h"
 
@@ -20,20 +19,6 @@ namespace {
 using D3d9SetPresentParametersFn = int (__cdecl*)(int*, int, int);
 
 D3d9SetPresentParametersFn g_original_d3d9_set_present_parameters = nullptr;
-
-std::uint32_t RequestedMsaaTypeForLevel(const MsaaLevel level) noexcept {
-    switch (level) {
-    case MsaaLevel::x2:
-        return 2;
-    case MsaaLevel::x4:
-        return 4;
-    case MsaaLevel::x8:
-        return 8;
-    case MsaaLevel::off:
-        return 1;
-    }
-    return 1;
-}
 
 std::string DescribeMsaaType(const std::uint32_t type) {
     switch (type) {
@@ -73,28 +58,19 @@ bool ForcePresentParametersMsaa(
         return false;
     }
 
-    if (level == MsaaLevel::off) {
-        *present_type = 0;
-        *present_quality = 0;
-        if (error) {
-            error->clear();
-        }
+    const auto* graphics = GraphicsProvider();
+    if (!graphics) {
+        if (error) error->clear();
         return true;
     }
-
-    const int requested_type = static_cast<int>(RequestedMsaaTypeForLevel(level));
-    const int supported_type = *max_type;
-    const int supported_quality_levels = *max_quality_levels;
-    if (supported_type <= 1) {
-        if (error) {
-            *error = "runtime reports no multisample support for the current mode";
-        }
+    std::int32_t applied = 0;
+    std::int32_t quality = 0;
+    if (!graphics->choose_msaa(static_cast<std::int32_t>(level), *max_type, &applied, &quality)) {
+        if (error) *error = "runtime reports no multisample support for the current mode";
         return false;
     }
-
-    *present_type = requested_type <= supported_type ? requested_type : supported_type;
-    *present_quality =
-        supported_quality_levels > 0 ? 0 : 0;
+    *present_type = applied;
+    *present_quality = quality;
     if (error) {
         error->clear();
     }
@@ -130,7 +106,12 @@ bool ApplyRequestedMsaaLevel(const MsaaLevel level, std::string* error) {
         return false;
     }
 
-    *type_ptr = static_cast<int>(RequestedMsaaTypeForLevel(level));
+    const auto* graphics = GraphicsProvider();
+    if (!graphics) {
+        if (error) error->clear();
+        return true;
+    }
+    *type_ptr = graphics->requested_msaa(static_cast<std::int32_t>(level));
     *quality_ptr = 1;
     if (error) {
         error->clear();
@@ -209,10 +190,9 @@ int __cdecl Hook_D3d9SetPresentParameters(
         }
     }
 
-    const int effective_fullscreen = ResolveBorderlessPresentFullscreenFlag(
-        fullscreen,
-        borderless_requested,
-        replacement_enabled);
+    const auto* borderless = BorderlessProvider();
+    const int effective_fullscreen = replacement_enabled && borderless_requested && borderless
+        ? borderless->force_windowed(fullscreen) : fullscreen;
     const int result =
         g_original_d3d9_set_present_parameters(display_mode, effective_fullscreen, format);
     if (replacement_enabled) {
@@ -224,12 +204,11 @@ int __cdecl Hook_D3d9SetPresentParameters(
             state.ClearHookError(HookId::d3d9_set_present_parameters);
         }
     }
-    if (replacement_enabled && borderless_requested) {
-        std::string summary;
+    if (replacement_enabled && borderless_requested && borderless) {
+        char text[1024]{};
         const auto requested_monitor = state.BorderlessMonitor();
-        const bool applied = ApplyBorderlessWindowToCurrentProcess(
-            requested_monitor,
-            &summary);
+        const bool applied = borderless->apply(requested_monitor.c_str(), text, sizeof(text)) != 0;
+        const std::string summary(text);
         state.SetBorderlessWindowApplied(applied, summary);
         AppendCriticalHookEventLog(
             std::string("borderless_window desired=1 applied=") +
@@ -243,7 +222,8 @@ int __cdecl Hook_D3d9SetPresentParameters(
         }
     } else {
         state.SetBorderlessWindowApplied(false, borderless_requested
-            ? "D3D9 present-parameter replacement is disabled"
+            ? (borderless ? "D3D9 present-parameter replacement is disabled"
+                          : "borderless MOD provider is unavailable")
             : "disabled");
     }
     LogMsaaEvent(level, mode, result);

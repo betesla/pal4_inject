@@ -7,8 +7,8 @@
 
 #include <windows.h>
 
+#include "feature_providers.h"
 #include "hook_logging.h"
-#include "pal4inject/dialogue_voice_volume.h"
 #include "runtime_state.h"
 
 namespace pal4::inject {
@@ -16,7 +16,6 @@ namespace {
 
 using AudioSystemPlaySampleFn = std::uint32_t* (__thiscall*)(
     void*, std::uint32_t*, const char*, int);
-using AudioSampleSetVolumeFn = int (__thiscall*)(void*);
 using GiPlayMovieFn = int (__cdecl*)(void*);
 using BinkPlayerOpenVideoFn = char (__thiscall*)(void*, const char*, float, char);
 
@@ -38,96 +37,13 @@ bool ReadCurrentProcessValue(const void* const address, T* const out) {
         bytes_read == sizeof(T);
 }
 
-bool IsExecutableAddress(const void* const address) {
-    MEMORY_BASIC_INFORMATION info{};
-    if (!address || VirtualQuery(address, &info, sizeof(info)) != sizeof(info) ||
-        info.State != MEM_COMMIT || (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) {
-        return false;
-    }
-    const DWORD protection = info.Protect & 0xFFU;
-    return protection == PAGE_EXECUTE || protection == PAGE_EXECUTE_READ ||
-        protection == PAGE_EXECUTE_READWRITE || protection == PAGE_EXECUTE_WRITECOPY;
-}
-
-bool ApplyGiTalkVolumeToSample(
-    void* const audio_manager,
-    const std::uint32_t sample_id,
-    const float multiplier,
-    std::string* const error) {
-    // AudioSystem+0x30 is the vector object; its begin/end fields are +4/+8.
-    constexpr std::size_t kActiveSamplesBeginOffset = 52;
-    constexpr std::size_t kActiveSamplesEndOffset = 56;
-    constexpr std::size_t kSampleIdOffset = 4;
-    constexpr std::size_t kSampleVolumeMultiplierOffset = 20;
-    constexpr std::size_t kSetVolumeVtableIndex = 11;
-    constexpr std::size_t kMaxActiveSamples = 4096;
-
-    std::uintptr_t begin = 0;
-    std::uintptr_t end = 0;
-    const auto* const manager_bytes = static_cast<const unsigned char*>(audio_manager);
-    if (!ReadCurrentProcessValue(manager_bytes + kActiveSamplesBeginOffset, &begin) ||
-        !ReadCurrentProcessValue(manager_bytes + kActiveSamplesEndOffset, &end) ||
-        begin == 0 || end < begin || (end - begin) % sizeof(void*) != 0 ||
-        (end - begin) / sizeof(void*) > kMaxActiveSamples) {
-        if (error) {
-            *error = "invalid active AudioSample vector";
-        }
-        return false;
-    }
-
-    for (std::uintptr_t cursor = begin; cursor < end; cursor += sizeof(void*)) {
-        void* sample = nullptr;
-        if (!ReadCurrentProcessValue(reinterpret_cast<const void*>(cursor), &sample) || !sample) {
-            continue;
-        }
-        std::uint32_t object_id = 0;
-        const auto* const sample_bytes = static_cast<const unsigned char*>(sample);
-        if (!ReadCurrentProcessValue(sample_bytes + kSampleIdOffset, &object_id) ||
-            object_id != sample_id) {
-            continue;
-        }
-
-        void** vtable = nullptr;
-        if (!ReadCurrentProcessValue(sample, &vtable) || !vtable) {
-            if (error) {
-                *error = "AudioSample vtable is unreadable";
-            }
-            return false;
-        }
-        void* setter_address = nullptr;
-        if (!ReadCurrentProcessValue(vtable + kSetVolumeVtableIndex, &setter_address) ||
-            !IsExecutableAddress(setter_address)) {
-            if (error) {
-                *error = "AudioSample::SetVolume slot is invalid";
-            }
-            return false;
-        }
-
-        SIZE_T bytes_written = 0;
-        if (!WriteProcessMemory(
-                GetCurrentProcess(),
-                const_cast<unsigned char*>(sample_bytes) + kSampleVolumeMultiplierOffset,
-                &multiplier,
-                sizeof(multiplier),
-                &bytes_written) ||
-            bytes_written != sizeof(multiplier)) {
-            if (error) {
-                *error = "failed to write AudioSample volume multiplier";
-            }
-            return false;
-        }
-
-        reinterpret_cast<AudioSampleSetVolumeFn>(setter_address)(sample);
-        if (error) {
-            error->clear();
-        }
-        return true;
-    }
-
-    if (error) {
-        *error = "created AudioSample id was not found";
-    }
-    return false;
+bool ApplyVolumeToSample(void* audio, std::uint32_t sample, float multiplier, std::string* error) {
+    const auto* feature = DialogueVolumeProvider();
+    if (!feature) return false;
+    char message[256]{};
+    const bool applied = feature->apply_gain(audio, sample, multiplier, message, sizeof(message)) != 0;
+    if (error) *error = message;
+    return applied;
 }
 
 std::string ReadBoundedCString(const char* const address) {
@@ -204,7 +120,8 @@ std::uint32_t* __fastcall Hook_AudioSystemPlayMusic(
         return result;
     }
 
-    if (IsGiTalkVoiceResource(resource)) {
+    const auto* dialogue = DialogueVolumeProvider();
+    if (dialogue && dialogue->is_voice(resource.c_str())) {
         const bool success = result_out && *result_out != 0;
         const bool gi_talk_request = IsGiTalkVoiceRequestActive();
         bool volume_applied = false;
@@ -214,7 +131,7 @@ std::uint32_t* __fastcall Hook_AudioSystemPlayMusic(
             if (success) {
                 g_last_gi_talk_audio_manager.store(self, std::memory_order_release);
                 g_last_gi_talk_sample_id.store(*result_out, std::memory_order_release);
-                volume_applied = ApplyGiTalkVolumeToSample(
+                volume_applied = ApplyVolumeToSample(
                     self, *result_out, multiplier, &volume_error);
             } else {
                 g_last_gi_talk_sample_id.store(0, std::memory_order_release);
@@ -328,7 +245,7 @@ bool RefreshActiveGiTalkVoiceVolume(std::string* const error) {
     }
 
     std::string apply_error;
-    const bool applied = ApplyGiTalkVolumeToSample(
+    const bool applied = ApplyVolumeToSample(
         audio_manager, sample_id, multiplier, &apply_error);
     std::ostringstream summary;
     if (applied) {

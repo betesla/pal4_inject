@@ -1,136 +1,1037 @@
 #include "launcher_mods_page.h"
 
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <future>
+#include <map>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <windows.h>
+#include <commdlg.h>
+
 #include "imgui.h"
-#include "launcher_hook_settings.h"
+#include "../mods/game_profile.h"
+#include "../mods/panel.h"
+#include "../mods/store.h"
+
+#ifdef _MSC_VER
+#pragma comment(lib, "Comdlg32.lib")
+#endif
 
 namespace pal4::inject::launcher {
 namespace {
 
-using DrawModToggle = void (*)(const char*, InjectPersistedSettings&);
+using pal4::mods::AuthorApproval;
+using pal4::mods::CatalogEntry;
+using pal4::mods::Installed;
+using pal4::mods::Manifest;
+using pal4::mods::Store;
+using pal4::mods::Update;
+using Clock = std::chrono::steady_clock;
 
-struct LauncherMod {
-    const char* id;
-    const char* name;
-    const char* author;
-    const char* description;
-    const char* homepage;
-    DrawModToggle draw_toggle;
+constexpr char kOfficialCatalogUrl[] = "https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog.json";
+
+struct OfficialCatalog {
+    std::optional<std::vector<CatalogEntry>> entries;
+    std::string error;
 };
 
-void DrawFourPartyToggle(const char* name, InjectPersistedSettings& settings) {
-    ImGui::Checkbox(name, &settings.four_party_combat);
+struct ResourceProvider {
+    std::string path;
+    std::string name;
+    int alternatives = 0;
+};
+
+enum class BootModKind {
+    configured,
+    loaded,
+    load_failed,
+    registration_failed,
+    conflict,
+};
+
+struct BootMod {
+    BootModKind kind = BootModKind::configured;
+    std::string version;
+};
+
+struct BootReport {
+    std::string host_status;
+    std::string build;
+    std::unordered_map<std::string, BootMod> mods;
+    bool safe = false;
+};
+
+struct LocalMods {
+    std::vector<Installed> installed;
+    std::map<std::string, ResourceProvider> resources;
+};
+
+struct GameFile {
+    const pal4::mods::GameProfile* profile = nullptr;
+    bool found = false;
+};
+
+struct HostStatus {
+    BootReport boot;
+    bool safe_next_launch = false;
+};
+
+struct InstallReview {
+    std::string prompt;
+    std::function<void(Store&)> install;
+    const char* success;
+};
+
+enum class JobKind { operation, initialize, official_catalog, host_status, settings };
+
+struct JobResult {
+    std::optional<std::unordered_map<std::string, Update>> updates;
+    std::optional<std::vector<CatalogEntry>> catalog;
+    std::optional<CatalogEntry> source;
+    std::optional<LocalMods> local;
+    std::optional<GameFile> game;
+    std::optional<HostStatus> status;
+    std::optional<InstallReview> review;
+    std::string erase_update;
+    std::string message;
+    std::string error;
+    bool recheck_updates = false;
+};
+
+struct ModSettingsWindow {
+    std::string id;
+    std::string version;
+    std::string title;
+    std::string feedback;
+    nlohmann::json saved;
+    nlohmann::json draft;
+    pal4::mods::PanelState panel;
+};
+
+struct ModsPage {
+    std::filesystem::path executable;
+    std::optional<GameFile> game;
+    std::vector<Installed> installed;
+    std::map<std::string, ResourceProvider> resources;
+    std::array<char, 512> resource_query{};
+    std::unordered_map<std::string, Update> updates;
+    std::vector<CatalogEntry> catalog;
+    std::optional<CatalogEntry> author_source;
+    OfficialCatalog official;
+    std::future<JobResult> job;
+    JobKind job_kind = JobKind::operation;
+    std::string message;
+    std::string selected;
+    std::string edit_id;
+    std::optional<ModSettingsWindow> settings_window;
+    std::array<char, 2048> author_url{};
+    std::array<char, 2048> catalog_url{};
+    std::array<char, 2048> edit_update_url{};
+    Clock::time_point check_after{};
+    Clock::time_point poll_status_after{};
+    HostStatus status;
+};
+
+std::filesystem::path BrowseFile(const wchar_t* filter) {
+    std::array<wchar_t, 32768> selected{};
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = GetActiveWindow();
+    dialog.lpstrFile = selected.data();
+    dialog.nMaxFile = static_cast<DWORD>(selected.size());
+    dialog.lpstrFilter = filter;
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    return GetOpenFileNameW(&dialog) ? std::filesystem::path(selected.data())
+                                    : std::filesystem::path();
 }
 
-void DrawVrToggle(const char* name, InjectPersistedSettings& settings) {
-    ImGui::Checkbox(name, &settings.vr.enabled);
+std::filesystem::path BrowseZip() {
+    return BrowseFile(L"MOD 压缩包 (*.zip)\0*.zip\0全部文件 (*.*)\0*.*\0");
 }
 
-void DrawTextScriptToggle(const char* name, InjectPersistedSettings& settings) {
-    bool enabled = settings.script_mode == ScriptMode::cs;
-    if (ImGui::Checkbox(name, &enabled)) {
-        settings.script_mode = enabled ? ScriptMode::cs : ScriptMode::csb;
+std::filesystem::path ManagerFolder() {
+    std::array<wchar_t, 32768> path{};
+    const auto length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+    return length && length < path.size() ? std::filesystem::path(path.data()).parent_path()
+                                          : std::filesystem::path();
+}
+
+bool CanOpenHomepage(const std::string& link) {
+    return link.starts_with("https://") && link.size() > 8 &&
+        std::none_of(link.begin(), link.end(), [](unsigned char c) { return c <= 0x20 || c == 0x7f; });
+}
+
+void DrawAuthor(const std::string& name, const std::string& homepage) {
+    if (!name.empty() && CanOpenHomepage(homepage)) {
+        ImGui::TextLinkOpenURL(name.c_str(), homepage.c_str());
+    } else {
+        ImGui::TextWrapped("%s", name.c_str());
     }
 }
 
-bool IsHookReplacing(const HookMode mode) {
-    return mode == HookMode::replace_with_fallback || mode == HookMode::replace_strict;
+bool ConfirmTrustPrompt(const std::string& prompt) {
+    const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, prompt.data(),
+                                         static_cast<int>(prompt.size()), nullptr, 0);
+    if (size <= 0) return false;
+    std::wstring wide(static_cast<std::size_t>(size), L'\0');
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, prompt.data(), static_cast<int>(prompt.size()),
+                             wide.data(), size)) {
+        return false;
+    }
+    return MessageBoxW(GetActiveWindow(), wide.c_str(), L"确认 MOD 作者",
+                       MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES;
 }
 
-template <HookId Id>
-void DrawHookToggle(const char* name, InjectPersistedSettings& settings) {
-    auto* const hook = FindHookSetting(&settings, Id);
-    bool enabled = hook && IsHookReplacing(hook->mode);
-    ImGui::BeginDisabled(!hook);
-    if (ImGui::Checkbox(name, &enabled) && hook) {
-        if (enabled && !IsHookReplacing(hook->active_mode)) {
-            hook->active_mode = HookMode::replace_with_fallback;
+std::string AuthorPrompt(const std::string& name, const std::string& public_key) {
+    return "允许 " + name + " 的代码在游戏进程中执行？\n\n"
+        "请先向作者确认下面的公钥。后续更新使用该公钥验证。\n\n" + public_key;
+}
+
+std::string BundleAuthorPrompt(const Store& store, const std::vector<Manifest>& manifests,
+                               std::vector<AuthorApproval>& approvals) {
+    std::map<std::string, std::vector<std::string>> authors;
+    for (const auto& manifest : manifests) {
+        if (manifest.public_key.empty()) continue;
+        const auto pinned = store.PinnedKey(manifest.id);
+        if (pinned == manifest.public_key) continue;
+
+        approvals.push_back({manifest.id, manifest.public_key});
+        auto& entries = authors[manifest.public_key];
+        entries.push_back(manifest.author + " · " + manifest.name + " (" + manifest.id + ")"
+            + (pinned.empty() ? " · 首次信任" : " · 公钥变更"));
+    }
+    if (approvals.empty()) return {};
+
+    std::string prompt = "本套装包含需要确认作者身份的 MOD。原生 MOD 可在游戏进程中执行代码。"
+                         "\n请核对以下公钥，确认后将按 MOD 分别保存。";
+    for (const auto& [key, entries] : authors) {
+        prompt += "\n\n公钥：" + key;
+        for (const auto& entry : entries) prompt += "\n  " + entry;
+    }
+    return prompt;
+}
+
+std::string ResourceKey(std::string path) {
+    for (char& c : path) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 'a' - 'A');
+        if (c == '\\') c = '/';
+    }
+    return path;
+}
+
+LocalMods ReadLocalMods(const Store& store, const pal4::mods::GameProfile* profile) {
+    LocalMods local;
+    local.installed = store.List();
+    if (!profile) return local;
+
+    for (const auto& mod : local.installed) {
+        const auto& manifest = mod.manifest;
+        if (!mod.enabled || !mod.error.empty() || !pal4::mods::IsCompatible(manifest, profile->id)) {
+            continue;
         }
-        ToggleFeature(hook, enabled);
+        for (const auto& file : mod.manifest.files) {
+            const auto path = ResourceKey(file.path);
+            if (!path.starts_with("gamedata/")) continue;
+            auto [entry, inserted] = local.resources.try_emplace(path,
+                ResourceProvider{file.path, mod.manifest.name});
+            if (!inserted) ++entry->second.alternatives;
+        }
+    }
+    return local;
+}
+
+template<class Action>
+bool BeginJob(ModsPage& page, JobKind kind, const char* progress, Action action) {
+    if (page.job.valid() || page.executable.empty()) return false;
+    try {
+        page.job = std::async(std::launch::async,
+            [root = page.executable.parent_path(), action = std::move(action)]() mutable {
+                Store store(root);
+                return action(store);
+            });
+        page.job_kind = kind;
+        if (progress) page.message = progress;
+        return true;
+    } catch (const std::exception& error) {
+        if (kind == JobKind::official_catalog) page.official.error = error.what();
+        else if (kind != JobKind::host_status) page.message = error.what();
+        return false;
+    }
+}
+
+template<class Action>
+void Perform(ModsPage& page, Action action, const char* success, bool recheck_updates = false) {
+    BeginJob(page, JobKind::operation, "正在保存 MOD 更改…",
+        [action = std::move(action), profile = page.game->profile, success, recheck_updates](Store& store) {
+            action(store);
+            JobResult result;
+            result.local = ReadLocalMods(store, profile);
+            result.message = success;
+            result.recheck_updates = recheck_updates;
+            return result;
+        });
+}
+
+void CollectJob(ModsPage& page, const std::filesystem::path& target) {
+    if (!page.job.valid() || page.job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        return;
+    }
+    JobResult result;
+    try {
+        result = page.job.get();
+    } catch (const std::exception& error) {
+        result.error = error.what();
+    }
+    if (page.executable != target) return;
+    if (page.job_kind == JobKind::official_catalog) {
+        if (result.catalog) page.official.entries = std::move(result.catalog);
+        page.official.error = std::move(result.error);
+        return;
+    }
+    if (page.job_kind == JobKind::host_status) {
+        if (result.status) page.status = std::move(*result.status);
+        return;
+    }
+    if (page.job_kind == JobKind::settings && page.settings_window) {
+        auto& settings = *page.settings_window;
+        settings.feedback = result.error.empty() ? result.message : result.error;
+        if (result.error.empty()) settings.saved = settings.draft;
+    }
+    if (!result.error.empty()) {
+        page.message = std::move(result.error);
+        return;
+    }
+    if (result.game) page.game = result.game;
+    if (result.status) page.status = std::move(*result.status);
+    if (result.local) {
+        page.installed = std::move(result.local->installed);
+        page.resources = std::move(result.local->resources);
+        page.edit_id.clear();
+    }
+    if (result.updates) page.updates = std::move(*result.updates);
+    if (!result.erase_update.empty()) page.updates.erase(result.erase_update);
+    if (result.catalog) page.catalog = std::move(*result.catalog);
+    if (result.source) page.author_source = std::move(*result.source);
+    if (result.recheck_updates) page.check_after = Clock::now();
+    page.message = std::move(result.message);
+    if (result.review) {
+        if (ConfirmTrustPrompt(result.review->prompt)) {
+            Perform(page, std::move(result.review->install), result.review->success, true);
+        } else {
+            page.message = "已取消安装";
+        }
+    }
+}
+
+void CheckUpdates(ModsPage& page) {
+    std::vector<std::string> ids;
+    for (const auto& installed : page.installed) {
+        if (installed.error.empty() && !installed.update_source.empty()) ids.push_back(installed.manifest.id);
+    }
+    if (BeginJob(page, JobKind::operation, "正在检查 MOD 更新…", [ids = std::move(ids)](Store& store) {
+        JobResult result;
+        result.updates.emplace();
+        int failed = 0;
+        for (const auto& id : ids) {
+            try {
+                auto update = store.CheckUpdate(id);
+                if (update) result.updates->emplace(id, std::move(*update));
+            } catch (const std::exception&) {
+                ++failed;
+            }
+        }
+        result.message = "发现 " + std::to_string(result.updates->size()) + " 项更新";
+        if (failed) result.message += "，" + std::to_string(failed) + " 项检查失败";
+        return result;
+    })) page.check_after = Clock::now() + std::chrono::minutes(20);
+}
+
+std::string_view LogField(std::string_view line, const std::string_view key) {
+    while (!line.empty()) {
+        const auto split = line.find(' ');
+        const auto token = line.substr(0, split);
+        if (token.starts_with(key)) return token.substr(key.size());
+        if (split == line.npos) return {};
+        line.remove_prefix(split + 1);
+    }
+    return {};
+}
+
+void RecordBootMod(BootReport& report, const std::string_view line) {
+    constexpr std::pair<std::string_view, BootModKind> events[] = {
+        {"mod_enabled ", BootModKind::configured},
+        {"mod_loaded ", BootModKind::loaded},
+        {"mod_load_failed ", BootModKind::load_failed},
+        {"mod_registration_failed ", BootModKind::registration_failed},
+        {"mod_conflict ", BootModKind::conflict},
+    };
+    for (const auto& [prefix, kind] : events) {
+        if (!line.starts_with(prefix)) continue;
+        const auto id = LogField(line, "id=");
+        if (id.empty()) return;
+        auto& outcome = report.mods[std::string(id)];
+        if (kind == BootModKind::registration_failed && outcome.kind == BootModKind::conflict) {
+            return;
+        }
+        const auto version = LogField(line, "version=");
+        outcome.kind = kind;
+        if (!version.empty()) outcome.version = version;
+        return;
+    }
+}
+
+BootReport ReadHostStatus(const std::filesystem::path& directory) {
+    BootReport report;
+    std::ifstream log(directory / "mod_host.log", std::ios::binary | std::ios::ate);
+    if (!log) {
+        report.host_status = "尚无宿主启动记录";
+        return report;
+    }
+    const auto count = log.tellg();
+    if (count < 0) {
+        report.host_status = "无法读取宿主日志";
+        return report;
+    }
+    constexpr std::streamoff kMaxTailBytes = 64 * 1024;
+    const auto read_bytes = (std::min)(static_cast<std::streamoff>(count), kMaxTailBytes);
+    log.seekg(-read_bytes, std::ios::end);
+    std::string tail(static_cast<std::size_t>(read_bytes), '\0');
+    log.read(tail.data(), read_bytes);
+    tail.resize(static_cast<std::size_t>(log.gcount()));
+
+    report.host_status = "启动日志存在，最近会话信息不完整";
+    std::istringstream events(tail);
+    for (std::string event; std::getline(events, event);) {
+        if (!event.empty() && event.back() == '\r') event.pop_back();
+        if (event.starts_with("mod_host_start ")) {
+            report = {};
+            report.build = LogField(event, "build=");
+            report.safe = LogField(event, "safe=") == "1";
+            if (LogField(event, "mode=") == "d3d9_only") {
+                report.host_status = "最近启动：宿主已加载，D3D9 转发模式";
+            } else {
+                report.host_status = report.safe ? "最近启动：宿主已加载，安全模式"
+                                                 : "最近启动：宿主已加载";
+            }
+        } else if (event.starts_with("mod_host_passthrough ")) {
+            report = {};
+            report.host_status = "最近启动：未知游戏指纹，已直接转发 D3D9";
+        } else if (!report.build.empty()) {
+            if (event == "mod_phase=ready") {
+                report.host_status = report.safe ? "最近启动：宿主已就绪，安全模式"
+                                                 : "最近启动：宿主已就绪";
+            } else if (event == "mod_phase=hook_registration_failed" ||
+                       event == "mod_phase=bootstrap_failed") {
+                report.host_status = "最近启动：宿主加载后出现注册错误";
+            } else {
+                RecordBootMod(report, event);
+            }
+        }
+    }
+    return report;
+}
+
+HostStatus ReadStatus(const std::filesystem::path& data) {
+    std::error_code error;
+    return {ReadHostStatus(data), std::filesystem::exists(data / "disable-mods", error)};
+}
+
+void ReadGame(ModsPage& page) {
+    BeginJob(page, JobKind::initialize, "正在识别游戏并读取 MOD…",
+        [executable = page.executable](Store& store) {
+            std::error_code error;
+            JobResult result;
+            result.game = GameFile{pal4::mods::IdentifyGame(executable),
+                std::filesystem::is_regular_file(executable, error)};
+            if (result.game->profile) {
+                result.local = ReadLocalMods(store, result.game->profile);
+                result.status = ReadStatus(executable.parent_path() / "pal4_inject");
+            }
+            return result;
+        });
+}
+
+void PollHostStatus(ModsPage& page) {
+    if (Clock::now() < page.poll_status_after) return;
+    const auto data = page.executable.parent_path() / "pal4_inject";
+    if (BeginJob(page, JobKind::host_status, nullptr, [data](Store&) {
+        JobResult result;
+        result.status = ReadStatus(data);
+        return result;
+    })) page.poll_status_after = Clock::now() + std::chrono::seconds(2);
+}
+
+std::string ModBootStatus(const ModsPage& page, const Manifest& manifest) {
+    const auto& boot = page.status.boot;
+    if (boot.build.empty()) return "无会话记录";
+    if (!page.game->profile || boot.build != page.game->profile->id) return "不同游戏版本";
+    if (boot.safe) return "安全模式";
+    const auto event = boot.mods.find(manifest.id);
+    if (event == boot.mods.end()) return "本次会话无记录";
+
+    const auto& outcome = event->second;
+    if (!outcome.version.empty() && outcome.version != manifest.version) {
+        return "上次为 " + outcome.version;
+    }
+    switch (outcome.kind) {
+    case BootModKind::configured: return "配置已启用";
+    case BootModKind::loaded: return "DLL 已注册";
+    case BootModKind::load_failed: return "DLL 加载失败";
+    case BootModKind::registration_failed: return "DLL 注册失败";
+    case BootModKind::conflict: return "入口冲突";
+    }
+    return "本次会话无记录";
+}
+
+std::string CompatibilityMessage(const ModsPage& page, const Manifest& manifest) {
+    const auto profile = page.game->profile;
+    if (pal4::mods::IsCompatible(manifest, profile->id)) return {};
+    return "MOD 未声明支持当前游戏档案 " + std::string(profile->id) + "。";
+}
+
+void ImportArchive(ModsPage& page, std::filesystem::path archive, bool bundle) {
+    if (archive.empty()) return;
+    BeginJob(page, JobKind::operation, bundle ? "正在校验推荐套装…" : "正在校验 MOD 压缩包…",
+        [archive = std::move(archive), bundle, profile = page.game->profile](Store& store) {
+            JobResult result;
+            constexpr char single_success[] = "MOD 已安装";
+            constexpr char bundle_success[] = "推荐套装已导入";
+            if (bundle) {
+                std::vector<AuthorApproval> approvals;
+                auto prompt = BundleAuthorPrompt(store, store.InspectBundle(archive), approvals);
+                if (!approvals.empty()) {
+                    result.review = InstallReview{std::move(prompt),
+                        [archive, approvals = std::move(approvals)](Store& target) {
+                            target.InstallBundle(archive, approvals);
+                        }, "推荐套装已导入"};
+                    return result;
+                }
+                store.InstallBundle(archive);
+            } else {
+                const auto manifest = store.InspectPackage(archive);
+                if (!manifest.public_key.empty() && store.PinnedKey(manifest.id) != manifest.public_key) {
+                    auto prompt = AuthorPrompt(manifest.author + " · " + manifest.name, manifest.public_key);
+                    result.review = InstallReview{std::move(prompt),
+                        [archive, approval = AuthorApproval{manifest.id, manifest.public_key}](Store& target) {
+                            target.InstallPackage(archive, approval);
+                        }, "MOD 已安装"};
+                    return result;
+                }
+                store.InstallPackage(archive);
+            }
+            result.local = ReadLocalMods(store, profile);
+            result.message = bundle ? bundle_success : single_success;
+            result.recheck_updates = true;
+            return result;
+        });
+}
+
+void DrawInstallActions(ModsPage& page) {
+    const auto data = page.executable.parent_path() / "pal4_inject";
+    ImGui::Text("游戏版本：%s", std::string(page.game->profile->name).c_str());
+    ImGui::TextDisabled("%s", page.status.boot.host_status.c_str());
+    ImGui::BeginDisabled(page.job.valid());
+    if (ImGui::Button("安装 D3D9 宿主")) {
+        BeginJob(page, JobKind::operation, "正在安装 D3D9 宿主…", [executable = page.executable](Store&) {
+            std::string error;
+            if (!pal4::mods::InstallProxy(executable, ManagerFolder(), error)) throw std::runtime_error(error);
+            JobResult result;
+            result.message = "D3D9 宿主已安装，下一次正常启动游戏时加载";
+            return result;
+        });
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("导入 MOD")) {
+        ImportArchive(page, BrowseZip(), false);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("导入推荐套装")) {
+        ImportArchive(page, BrowseZip(), true);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("检查 MOD 更新")) {
+        CheckUpdates(page);
+    }
+    const auto marker = data / "disable-mods";
+    bool safe_next_launch = page.status.safe_next_launch;
+    if (ImGui::Checkbox("下次启动禁用全部 MOD", &safe_next_launch)) {
+        BeginJob(page, JobKind::operation, "正在保存安全启动选项…", [data, marker, safe_next_launch](Store&) {
+            if (safe_next_launch) {
+                std::filesystem::create_directories(data);
+                const HANDLE file = CreateFileW(marker.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                    nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (file == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_EXISTS) {
+                    throw std::runtime_error("无法保存安全启动选项");
+                }
+                if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+            } else {
+                std::filesystem::remove(marker);
+            }
+            JobResult result;
+            result.status = ReadStatus(data);
+            result.message = "安全启动选项已保存，下一次启动生效";
+            return result;
+        });
     }
     ImGui::EndDisabled();
 }
 
-constexpr char kNorthWindAuthor[] = "北风7P";
-constexpr char kNorthWindHome[] = "https://space.bilibili.com/109801988";
+void DownloadCatalogMod(ModsPage& page, const CatalogEntry& entry) {
+    BeginJob(page, JobKind::operation, "正在检查 MOD 作者…", [entry, profile = page.game->profile](Store& store) {
+        JobResult result;
+        if (!entry.public_key.empty() && store.PinnedKey(entry.id) != entry.public_key) {
+            result.review = InstallReview{AuthorPrompt(entry.author + " · " + entry.name, entry.public_key),
+                [entry](Store& target) { target.InstallFromCatalog(entry, true); }, "MOD 已安装"};
+        } else {
+            store.InstallFromCatalog(entry);
+            result.local = ReadLocalMods(store, profile);
+            result.message = "MOD 已安装";
+            result.recheck_updates = true;
+        }
+        return result;
+    });
+}
 
-constexpr LauncherMod kLauncherMods[] = {
-    {
-        "four_party_combat",
-        "四人出战",
-        "一行琉璃",
-        "四名可参战角色全员上场，显示第四人的状态卡和行动条头像。游戏内可在「队列」切换。",
-        "https://space.bilibili.com/524991397",
-        &DrawFourPartyToggle,
-    },
-    {
-        "steamvr",
-        "SteamVR 第三人称",
-        kNorthWindAuthor,
-        "探索时使用双眼立体与头部跟踪，战斗、菜单和过场在虚拟大屏显示。F9 回正，F11 切换大屏。",
-        kNorthWindHome,
-        &DrawVrToggle,
-    },
-    {
-        "loose_file_overlay",
-        "松散文件覆盖",
-        kNorthWindAuthor,
-        "优先读取游戏目录下 gamepatch 中的同路径资源，便于替换贴图、模型、界面和脚本。",
-        kNorthWindHome,
-        &DrawHookToggle<HookId::loose_file_overlay>,
-    },
-    {
-        "text_scripts",
-        "CS 文本脚本",
-        kNorthWindAuthor,
-        "开启时运行 CS 文本脚本，关闭时运行原版 CSB。配合松散文件覆盖可从 gamepatch 读取文本脚本。",
-        kNorthWindHome,
-        &DrawTextScriptToggle,
-    },
-    {
-        "camera_pitch_guard",
-        "相机俯仰保护",
-        kNorthWindAuthor,
-        "限制自由镜头的上下视角，防止接近垂直方向时发生翻转。",
-        kNorthWindHome,
-        &DrawHookToggle<HookId::camera_update_matrix>,
-    },
-};
+void DrawCatalogRow(ModsPage& page, const CatalogEntry& entry) {
+    ImGui::PushID(entry.id.c_str());
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(0);
+    ImGui::TextWrapped("%s", entry.name.c_str());
+    ImGui::TableSetColumnIndex(1);
+    ImGui::TextUnformatted(entry.version.c_str());
+    ImGui::TableSetColumnIndex(2);
+    DrawAuthor(entry.author, entry.homepage);
+    ImGui::TableSetColumnIndex(3);
+    if (!entry.description.empty()) ImGui::TextWrapped("%s", entry.description.c_str());
+    ImGui::TableSetColumnIndex(4);
+    const auto installed = std::find_if(page.installed.cbegin(), page.installed.cend(),
+        [&](const auto& mod) { return mod.manifest.id == entry.id; });
+
+    ImGui::BeginDisabled(page.job.valid());
+    if (installed == page.installed.cend()) {
+        if (ImGui::SmallButton("安装")) DownloadCatalogMod(page, entry);
+    } else if (!installed->error.empty()) {
+        ImGui::TextDisabled("需修复");
+        if (ImGui::SmallButton("重新安装")) DownloadCatalogMod(page, entry);
+    } else {
+        ImGui::TextDisabled("已安装 %s", installed->manifest.version.c_str());
+        if (installed->manifest.public_key != entry.public_key) {
+            if (ImGui::SmallButton("安装此来源")) DownloadCatalogMod(page, entry);
+        } else if (installed->update_source.empty()) {
+            if (ImGui::SmallButton("关联更新源")) {
+                Perform(page, [id = entry.id, url = entry.update_url](Store& store) {
+                    store.SetUpdateSource(id, url);
+                }, "已关联更新源", true);
+            }
+        } else if (installed->update_source != entry.update_url) {
+            ImGui::TextDisabled("自定义更新源");
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::PopID();
+}
+
+void DrawCatalogEntries(ModsPage& page, const char* table_id, const std::vector<CatalogEntry>& entries,
+                        const CatalogEntry* author_source = nullptr) {
+    if (!ImGui::BeginTable(table_id, 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) return;
+    ImGui::TableSetupColumn("MOD", ImGuiTableColumnFlags_WidthStretch, 1.0F);
+    ImGui::TableSetupColumn("版本", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 4.8F);
+    ImGui::TableSetupColumn("作者", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 5.4F);
+    ImGui::TableSetupColumn("说明", ImGuiTableColumnFlags_WidthStretch, 2.1F);
+    ImGui::TableSetupColumn("状态 / 操作", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 8.2F);
+    ImGui::TableHeadersRow();
+    if (author_source) {
+        ImGui::PushID("author_source");
+        DrawCatalogRow(page, *author_source);
+        ImGui::PopID();
+    }
+    for (const auto& entry : entries) DrawCatalogRow(page, entry);
+    ImGui::EndTable();
+}
+
+void RefreshOfficialCatalog(ModsPage& page) {
+    page.official.error.clear();
+    BeginJob(page, JobKind::official_catalog, nullptr, [](Store& store) {
+        JobResult result;
+        result.catalog = store.ReadCatalog(kOfficialCatalogUrl);
+        return result;
+    });
+}
+
+void DrawOfficialCatalog(ModsPage& page) {
+    const auto& catalog = page.official;
+    if (!catalog.entries && !page.job.valid() && catalog.error.empty()) {
+        RefreshOfficialCatalog(page);
+    }
+    ImGui::BeginDisabled(page.job.valid());
+    if (ImGui::Button(catalog.error.empty() ? "刷新官方目录" : "重试官方目录")) {
+        RefreshOfficialCatalog(page);
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::TextLinkOpenURL("Gitee 官方清单", kOfficialCatalogUrl);
+
+    if (page.job.valid() && page.job_kind == JobKind::official_catalog) {
+        ImGui::TextDisabled("正在加载官方目录…");
+    } else if (!catalog.error.empty()) {
+        ImGui::TextWrapped("官方目录加载失败%s。%s",
+            catalog.entries ? "，显示上次结果" : "", catalog.error.c_str());
+    }
+    if (catalog.entries) {
+        ImGui::Text("官方目录 · %zu 个 MOD", catalog.entries->size());
+        DrawCatalogEntries(page, "official_catalog", *catalog.entries);
+    }
+}
+
+void DrawOtherSources(ModsPage& page) {
+    ImGui::BeginDisabled(page.job.valid());
+    ImGui::InputTextWithHint("##catalog", "HTTPS 目录地址", page.catalog_url.data(), page.catalog_url.size());
+    ImGui::SameLine();
+    if (ImGui::Button("读取目录") && page.catalog_url[0]) {
+        BeginJob(page, JobKind::operation, "正在读取自定义目录…", [url = std::string(page.catalog_url.data())](Store& store) {
+            JobResult result;
+            result.catalog = store.ReadCatalog(url);
+            result.message = "已读取 " + std::to_string(result.catalog->size()) + " 个目录条目";
+            return result;
+        });
+    }
+    ImGui::InputTextWithHint("##author_feed", "作者提供的 HTTPS 更新清单",
+                             page.author_url.data(), page.author_url.size());
+    ImGui::SameLine();
+    if (ImGui::Button("读取作者链接") && page.author_url[0]) {
+        page.author_source.reset();
+        BeginJob(page, JobKind::operation, "正在读取作者链接…", [url = std::string(page.author_url.data())](Store& store) {
+            JobResult result;
+            result.source = store.InspectSource(url);
+            result.message = "已读取作者发布信息";
+            return result;
+        });
+    }
+    ImGui::EndDisabled();
+    if (page.author_source || !page.catalog.empty()) {
+        DrawCatalogEntries(page, "other_catalog", page.catalog, page.author_source ? &*page.author_source : nullptr);
+    }
+}
+
+void DrawDetails(ModsPage& page, const Installed& mod) {
+    const auto id = mod.manifest.id;
+    const auto& manifest = mod.manifest;
+    if (page.edit_id != id) {
+        page.edit_id = id;
+        page.edit_update_url.fill(0);
+        const auto& url = mod.update_source;
+        url.copy(page.edit_update_url.data(), page.edit_update_url.size() - 1);
+    }
+
+    ImGui::SeparatorText(manifest.name.c_str());
+    DrawAuthor(manifest.author, manifest.homepage);
+    ImGui::SameLine();
+    ImGui::TextDisabled("· %s", manifest.version.c_str());
+    const auto boot_status = ModBootStatus(page, manifest);
+    ImGui::TextDisabled("上次启动：%s", boot_status.c_str());
+    if (const auto reason = CompatibilityMessage(page, manifest); !reason.empty()) {
+        ImGui::TextWrapped("%s", reason.c_str());
+    }
+    if (!manifest.description.empty()) ImGui::TextWrapped("%s", manifest.description.c_str());
+    if (!mod.error.empty()) {
+        ImGui::TextWrapped("%s", mod.error.c_str());
+        return;
+    }
+    if (!mod.previous_version.empty() && ImGui::Button("回滚到上一版")) {
+        Perform(page, [id](Store& store) { store.Rollback(id); }, "已回滚，下一次启动生效", true);
+        return;
+    }
+    if (const auto update = page.updates.find(id); update != page.updates.end()) {
+        ImGui::Text("可更新到 %s", update->second.version.c_str());
+        if (!update->second.notes.empty()) ImGui::TextWrapped("%s", update->second.notes.c_str());
+        if (ImGui::Button("安装更新")) {
+            BeginJob(page, JobKind::operation, "正在下载并校验 MOD 更新…",
+                [next = update->second, profile = page.game->profile](Store& store) {
+                    store.InstallUpdate(next);
+                    JobResult result;
+                    result.local = ReadLocalMods(store, profile);
+                    result.erase_update = next.id;
+                    result.message = "已更新，下一次启动生效";
+                    return result;
+                });
+            return;
+        }
+    }
+    ImGui::SetNextItemWidth((std::min)(ImGui::GetContentRegionAvail().x * 0.58F, 450.0F));
+    ImGui::InputTextWithHint("##update_source", "作者的 HTTPS 更新源",
+                             page.edit_update_url.data(), page.edit_update_url.size());
+    ImGui::SameLine();
+    if (ImGui::Button("保存更新源")) {
+        Perform(page, [id, url = std::string(page.edit_update_url.data())](Store& store) {
+            store.SetUpdateSource(id, url);
+        }, "更新源已保存", true);
+        return;
+    }
+}
+
+void OpenModSettings(ModsPage& page, const Installed& row) {
+    const auto& mod = row.manifest;
+    ModSettingsWindow window;
+    window.id = mod.id;
+    window.version = mod.version;
+    window.title = mod.name + " 设置###installed_mod_settings";
+    window.saved = pal4::mods::ResolvePanelValues(mod.panel, row.settings);
+    window.draft = window.saved;
+    page.settings_window = std::move(window);
+    ImGui::OpenPopup(page.settings_window->title.c_str());
+}
+
+void DrawModSettingsWindow(ModsPage& page) {
+    if (!page.settings_window) return;
+    auto& window = *page.settings_window;
+    const auto mod = std::find_if(page.installed.begin(), page.installed.end(),
+        [&](const auto& row) { return row.manifest.id == window.id; });
+    const bool available = mod != page.installed.end() && mod->error.empty() &&
+        mod->manifest.version == window.version && !mod->manifest.panel.empty();
+    const bool saving = page.job.valid() && page.job_kind == JobKind::settings;
+    const auto viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowSize({(std::min)(600.0F, viewport->WorkSize.x * 0.92F),
+                              (std::min)(530.0F, viewport->WorkSize.y * 0.88F)}, ImGuiCond_Appearing);
+
+    bool open = true;
+    if (ImGui::BeginPopupModal(window.title.c_str(), &open)) {
+        const float footer = ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing();
+        if (ImGui::BeginChild("settings_fields", {0, -footer}, ImGuiChildFlags_Borders)) {
+            if (available) {
+                ImGui::BeginDisabled(saving);
+                pal4::mods::DrawModPanel(mod->manifest.panel, window.draft, window.panel);
+                ImGui::EndDisabled();
+            } else {
+                ImGui::TextWrapped("MOD 版本已变化，请重新打开设置。");
+            }
+        }
+        ImGui::EndChild();
+
+        ImGui::BeginDisabled(!available || page.job.valid() || window.draft == window.saved);
+        if (ImGui::Button("保存设置")) {
+            const bool started = BeginJob(page, JobKind::settings, nullptr,
+                [id = window.id, draft = window.draft, profile = page.game->profile](Store& store) {
+                    auto settings = store.ReadSettings(id);
+                    settings.update(draft);
+                    store.WriteSettings(id, settings);
+                    JobResult result;
+                    result.local = ReadLocalMods(store, profile);
+                    result.message = "设置已保存，下次启动生效。";
+                    return result;
+                });
+            window.feedback = started ? "正在保存设置…" : page.message;
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("关闭")) ImGui::CloseCurrentPopup();
+        if (!window.feedback.empty()) ImGui::TextWrapped("%s", window.feedback.c_str());
+        ImGui::EndPopup();
+    }
+    if (!open || !ImGui::IsPopupOpen(window.title.c_str())) page.settings_window.reset();
+}
+
+void DrawInstalled(ModsPage& page) {
+    std::optional<std::pair<std::string, bool>> change;
+    std::optional<std::pair<std::string, int>> move;
+    const Installed* settings_target = nullptr;
+    if (page.installed.empty()) {
+        ImGui::TextDisabled("还没有安装 MOD");
+        DrawModSettingsWindow(page);
+        return;
+    }
+    if (ImGui::BeginTable("installed_mods", 7, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
+        ImGui::TableSetupColumn("MOD", ImGuiTableColumnFlags_WidthStretch, 1.5F);
+        ImGui::TableSetupColumn("版本", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 4.8F);
+        ImGui::TableSetupColumn("作者", ImGuiTableColumnFlags_WidthStretch, 1.0F);
+        ImGui::TableSetupColumn("下次启动");
+        ImGui::TableSetupColumn("上次启动");
+        ImGui::TableSetupColumn("优先级", ImGuiTableColumnFlags_WidthFixed);
+        ImGui::TableSetupColumn("设置", ImGuiTableColumnFlags_WidthFixed);
+        ImGui::TableHeadersRow();
+        for (std::size_t index = 0; index < page.installed.size(); ++index) {
+            const auto& row = page.installed[index];
+            const auto& mod = row.manifest;
+            ImGui::PushID(mod.id.c_str());
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            const auto incompatible = CompatibilityMessage(page, mod);
+            bool enabled = row.enabled;
+            ImGui::BeginDisabled(page.job.valid() || !row.error.empty() || (!incompatible.empty() && !enabled));
+            if (ImGui::Checkbox("##enabled", &enabled)) change.emplace(mod.id, enabled);
+            if (!incompatible.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                ImGui::SetTooltip("%s", incompatible.c_str());
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (ImGui::Selectable(mod.name.c_str(), page.selected == mod.id)) page.selected = mod.id;
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextUnformatted(mod.version.c_str());
+            ImGui::TableSetColumnIndex(2);
+            DrawAuthor(mod.author, mod.homepage);
+            ImGui::TableSetColumnIndex(3);
+            if (!row.error.empty()) ImGui::TextUnformatted("损坏");
+            else if (!incompatible.empty()) ImGui::TextUnformatted("不兼容");
+            else ImGui::TextUnformatted(enabled ? "启用" : "停用");
+            if (page.updates.contains(mod.id)) ImGui::TextDisabled("可更新");
+            ImGui::TableSetColumnIndex(4);
+            const auto outcome = ModBootStatus(page, mod);
+            ImGui::TextUnformatted(outcome.c_str());
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("配置已启用表示宿主识别到设置。DLL 已注册表示入口注册成功。");
+            }
+            ImGui::TableSetColumnIndex(5);
+            ImGui::BeginDisabled(page.job.valid() || index == 0);
+            if (ImGui::SmallButton("上移")) move.emplace(mod.id, -1);
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(page.job.valid() || index + 1 == page.installed.size());
+            if (ImGui::SmallButton("下移")) move.emplace(mod.id, 1);
+            ImGui::EndDisabled();
+            ImGui::TableSetColumnIndex(6);
+            if (row.error.empty() && !mod.panel.empty()) {
+                ImGui::BeginDisabled(page.job.valid() && page.job_kind == JobKind::settings);
+                if (ImGui::SmallButton("设置")) settings_target = &row;
+                ImGui::EndDisabled();
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (settings_target) OpenModSettings(page, *settings_target);
+    DrawModSettingsWindow(page);
+    if (change) {
+        Perform(page, [request = std::move(*change)](Store& store) {
+            store.SetEnabled(request.first, request.second);
+        }, "修改已保存，下一次启动生效");
+    }
+    if (move) {
+        Perform(page, [request = std::move(*move)](Store& store) {
+            store.Move(request.first, request.second);
+        }, "优先级已更新");
+    }
+    ImGui::BeginDisabled(page.job.valid());
+    for (const auto& row : page.installed) {
+        if (row.manifest.id == page.selected) {
+            DrawDetails(page, row);
+            break;
+        }
+    }
+    ImGui::EndDisabled();
+}
+
+void DrawResources(ModsPage& page) {
+    ImGui::InputTextWithHint("##resource_query", "按资源路径查找当前 MOD 提供者",
+                             page.resource_query.data(), page.resource_query.size());
+    const auto query = ResourceKey(page.resource_query.data());
+    ImGui::TextDisabled("%s", query.empty() ? "显示以下次启动优先级计算的重叠资源"
+                                           : "显示匹配路径及其下次启动提供者");
+    if (ImGui::BeginTable("mod_resources", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
+        ImGui::TableSetupColumn("资源路径", ImGuiTableColumnFlags_WidthStretch, 2.0F);
+        ImGui::TableSetupColumn("提供者", ImGuiTableColumnFlags_WidthStretch, 1.0F);
+        ImGui::TableSetupColumn("其他覆盖", ImGuiTableColumnFlags_WidthFixed);
+        ImGui::TableHeadersRow();
+        std::size_t shown = 0;
+        for (const auto& [key, provider] : page.resources) {
+            if (query.empty() ? provider.alternatives == 0 : key.find(query) == std::string::npos) continue;
+            if (++shown > 100) break;
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::TextWrapped("%s", provider.path.c_str());
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextUnformatted(provider.name.c_str());
+            ImGui::TableSetColumnIndex(2);
+            ImGui::Text("%d", provider.alternatives);
+        }
+        ImGui::EndTable();
+        if (!shown) ImGui::TextDisabled("没有匹配的资源");
+        if (shown > 100) ImGui::TextDisabled("仅显示前 100 项，请缩小搜索范围");
+    }
+}
 
 }  // namespace
 
-void DrawModsPage(InjectPersistedSettings& settings) {
-    ImGui::TextUnformatted("其他 MOD");
-    ImGui::Separator();
-
-    if (!ImGui::BeginTable(
-            "other_mods",
-            4,
-            ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg)) {
-        return;
+void DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog) {
+    static ModsPage page;
+    try {
+        CollectJob(page, game_exe);
+        ImGui::BeginDisabled(page.job.valid());
+        if (ImGui::Button("选择游戏程序")) {
+            const auto picked = BrowseFile(L"游戏程序 (*.exe)\0*.exe\0");
+            if (!picked.empty()) game_exe = picked;
+        }
+        ImGui::EndDisabled();
+        const auto& target = game_exe;
+        if (page.executable != target && !page.job.valid()) {
+            page = ModsPage{};
+            page.executable = target;
+            if (!target.empty()) ReadGame(page);
+        }
+        if (!target.empty()) {
+            ImGui::SameLine();
+            const auto path = target.u8string();
+            ImGui::TextWrapped("%s", reinterpret_cast<const char*>(path.c_str()));
+        }
+        if (page.executable.empty()) {
+            ImGui::TextDisabled("请先选择游戏程序");
+            return;
+        }
+        if (!page.game) {
+            if (!page.message.empty()) ImGui::TextWrapped("%s", page.message.c_str());
+            if (!page.job.valid() && ImGui::Button("重试读取 MOD")) ReadGame(page);
+            return;
+        }
+        if (!page.game->profile) {
+            ImGui::TextWrapped("%s", page.game->found
+                ? "游戏程序的文件指纹与原版 RW 1.1 不符。请选择该版本的游戏程序。"
+                : "请选择存在的原版 RW 1.1 游戏程序。");
+            return;
+        }
+        DrawInstallActions(page);
+        if (!page.message.empty()) ImGui::TextWrapped("%s", page.message.c_str());
+        ImGui::Separator();
+        if (ImGui::BeginTabBar("mods_tabs")) {
+            if (ImGui::BeginTabItem("已安装")) {
+                DrawInstalled(page);
+                ImGui::EndTabItem();
+            }
+            const auto catalog_flags = open_official_catalog ? ImGuiTabItemFlags_SetSelected : 0;
+            if (ImGui::BeginTabItem("官方目录", nullptr, catalog_flags)) {
+                open_official_catalog = false;
+                DrawOfficialCatalog(page);
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("其他来源")) {
+                DrawOtherSources(page);
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("资源覆盖")) {
+                DrawResources(page);
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
+        }
+        if (!page.settings_window && !page.job.valid() && Clock::now() >= page.check_after &&
+            std::any_of(page.installed.begin(), page.installed.end(),
+                [](const Installed& mod) { return mod.error.empty() && !mod.update_source.empty(); })) {
+            CheckUpdates(page);
+        }
+        if (!page.settings_window && !page.job.valid()) PollHostStatus(page);
+    } catch (const std::exception& error) {
+        ImGui::TextWrapped("%s", error.what());
     }
-    ImGui::TableSetupColumn("MOD", ImGuiTableColumnFlags_WidthFixed, 185.0F);
-    ImGui::TableSetupColumn("作者", ImGuiTableColumnFlags_WidthFixed, 90.0F);
-    ImGui::TableSetupColumn("说明", ImGuiTableColumnFlags_WidthStretch);
-    ImGui::TableSetupColumn("链接", ImGuiTableColumnFlags_WidthFixed, 88.0F);
-    ImGui::TableHeadersRow();
-
-    for (const auto& mod : kLauncherMods) {
-        ImGui::PushID(mod.id);
-        ImGui::TableNextRow();
-        ImGui::TableSetColumnIndex(0);
-        mod.draw_toggle(mod.name, settings);
-        ImGui::TableSetColumnIndex(1);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(mod.author);
-        ImGui::TableSetColumnIndex(2);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextWrapped("%s", mod.description);
-        ImGui::TableSetColumnIndex(3);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextLinkOpenURL("作者主页", mod.homepage);
-        ImGui::PopID();
-    }
-    ImGui::EndTable();
 }
 
 }  // namespace pal4::inject::launcher

@@ -7,6 +7,7 @@ param(
     [string]$Configuration = "Release",
     [string]$GeneratorPlatform = "Win32",
     [string]$ReleaseNotesPath = "",
+    [string]$PreparedPackageDirectory = "",
     [switch]$SkipBuild,
     [switch]$SkipTests,
     [switch]$SkipGitHubRelease,
@@ -322,7 +323,7 @@ function Invoke-GiteeGitPush {
     $remote = "https://gitee.com/$Repository.git"
 
     Invoke-Checked -FilePath "git" -Arguments @("push", $remote, "${branch}:${branch}") -WorkingDirectory $repoRoot
-    Invoke-Checked -FilePath "git" -Arguments @("push", $remote, "--force", "${Version}:${Version}") -WorkingDirectory $repoRoot
+    Invoke-Checked -FilePath "git" -Arguments @("push", $remote, "refs/tags/${Version}:refs/tags/${Version}") -WorkingDirectory $repoRoot
 }
 
 function Publish-GitHubRelease {
@@ -478,6 +479,33 @@ function Publish-GiteeRelease {
     }
 }
 
+function Get-ModHostReleaseAssets {
+    param([string]$Directory, [string]$Version)
+
+    $root = (Resolve-Path -LiteralPath $Directory).Path
+    $hostName = "PAL4Plus_Host_${Version}_win32.zip"
+    $files = @(
+        (Join-Path $root $hostName)
+        (Join-Path $root "PAL4Plus_Recommended_MODs_${Version}.zip")
+        (Join-Path $root "PAL4Plus_MOD_SDK_${Version}.zip")
+        (Join-Path $root "PAL4Plus-Reference-Source.zip")
+        (Join-Path $root "host-update/update.json")
+    )
+    foreach ($file in $files) {
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+            throw "Missing prepared release asset: $file"
+        }
+    }
+    $manifest = Get-Content -LiteralPath $files[-1] -Raw -Encoding UTF8 | ConvertFrom-Json
+    $hostPackage = Get-Item -LiteralPath $files[0]
+    if ($manifest.schema_version -ne 2 -or $manifest.version -ne $Version.Substring(1) -or
+        $manifest.package.name -cne $hostName -or $manifest.package.size -ne $hostPackage.Length -or
+        (Get-FileHash -LiteralPath $hostPackage.FullName -Algorithm SHA256).Hash -ne $manifest.package.sha256) {
+        throw "The prepared host package does not match its update manifest."
+    }
+    $files
+}
+
 $repoRoot = Resolve-RepoRoot
 Set-Location $repoRoot
 
@@ -491,69 +519,80 @@ if ($Version -ne (Get-ProjectVersion -RepoRoot $repoRoot)) {
     throw "Release version must match CMakeLists.txt. Bump the project version and rebuild first."
 }
 
+$modHostRelease = [version]($Version.Substring(1)) -ge [version]'0.3.0'
 $buildPath = Join-Path $repoRoot $BuildDir
-$distPath = Join-Path $repoRoot "dist"
-$payloadPath = Join-Path $distPath "pal4_inject"
-$zipPath = Join-Path $repoRoot "${ProductName}_${Version}_win32.zip"
-$gameExeName = "PAL4.exe"
-$gameExePath = Join-Path $distPath $gameExeName
-$preservedGameExe = $null
-if (-not (Test-Path -LiteralPath $gameExePath -PathType Leaf)) {
-    throw "The unified release requires dist\PAL4.exe. Restore it before packaging."
-}
+if ($modHostRelease) {
+    if (-not $PreparedPackageDirectory) {
+        throw "Build the 0.3+ packages with scripts/package-mod-host.ps1 and pass their directory as -PreparedPackageDirectory."
+    }
+    if (-not $SkipTests) {
+        Invoke-Checked -FilePath "ctest" -Arguments @("-C", $Configuration, "--output-on-failure") -WorkingDirectory $buildPath
+    }
+    $releaseAssets = Get-ModHostReleaseAssets -Directory $PreparedPackageDirectory -Version $Version
+} else {
+    $distPath = Join-Path $repoRoot "dist"
+    $payloadPath = Join-Path $distPath "pal4_inject"
+    $zipPath = Join-Path $repoRoot "${ProductName}_${Version}_win32.zip"
+    $gameExeName = "PAL4.exe"
+    $gameExePath = Join-Path $distPath $gameExeName
+    $preservedGameExe = $null
+    if (-not (Test-Path -LiteralPath $gameExePath -PathType Leaf)) {
+        throw "The unified release requires dist\PAL4.exe. Restore it before packaging."
+    }
 
-if (-not $SkipBuild) {
-    Invoke-Checked -FilePath "git" -Arguments @("submodule", "update", "--init", "--recursive") -WorkingDirectory $repoRoot
-    Invoke-Checked -FilePath "cmake" -Arguments @("-S", ".", "-B", $BuildDir, "-A", $GeneratorPlatform, "-DPAL4_INJECT_ENABLE_DEV_PUBLISH=OFF") -WorkingDirectory $repoRoot
-    Invoke-Checked -FilePath "cmake" -Arguments @("--build", $BuildDir, "--config", $Configuration) -WorkingDirectory $repoRoot
-}
+    if (-not $SkipBuild) {
+        Invoke-Checked -FilePath "git" -Arguments @("submodule", "update", "--init", "--recursive") -WorkingDirectory $repoRoot
+        Invoke-Checked -FilePath "cmake" -Arguments @("-S", ".", "-B", $BuildDir, "-A", $GeneratorPlatform, "-DPAL4_INJECT_ENABLE_DEV_PUBLISH=OFF") -WorkingDirectory $repoRoot
+        Invoke-Checked -FilePath "cmake" -Arguments @("--build", $BuildDir, "--config", $Configuration, "--parallel", "10") -WorkingDirectory $repoRoot
+    }
 
-if (-not $SkipTests) {
-    Invoke-Checked -FilePath "ctest" -Arguments @("-C", $Configuration, "--output-on-failure") -WorkingDirectory $buildPath
-}
+    if (-not $SkipTests) {
+        Invoke-Checked -FilePath "ctest" -Arguments @("-C", $Configuration, "--output-on-failure") -WorkingDirectory $buildPath
+    }
 
-if (Test-Path -LiteralPath $gameExePath) {
-    $tempGameExe = Join-Path ([System.IO.Path]::GetTempPath()) ("pal4_inject_release_" + [guid]::NewGuid().ToString("N") + "_PAL4.exe")
-    Copy-Item -LiteralPath $gameExePath -Destination $tempGameExe -Force
-    $preservedGameExe = $tempGameExe
-}
+    if (Test-Path -LiteralPath $gameExePath) {
+        $tempGameExe = Join-Path ([System.IO.Path]::GetTempPath()) ("pal4_inject_release_" + [guid]::NewGuid().ToString("N") + "_PAL4.exe")
+        Copy-Item -LiteralPath $gameExePath -Destination $tempGameExe -Force
+        $preservedGameExe = $tempGameExe
+    }
 
-if ((Test-Path -LiteralPath $distPath) -and ((Resolve-Path -LiteralPath $distPath).Path.StartsWith($repoRoot))) {
-    Remove-Item -LiteralPath $distPath -Recurse -Force
-}
-New-Item -ItemType Directory -Force -Path $payloadPath | Out-Null
-Copy-Item -Force -LiteralPath (Join-Path $buildPath "$Configuration\$LauncherExeName") -Destination (Join-Path $distPath $LauncherExeName)
-Copy-Item -Force -LiteralPath (Join-Path $buildPath "$Configuration\runtime.dll") -Destination (Join-Path $payloadPath "runtime.dll")
-Copy-Item -Force -LiteralPath (Join-Path $repoRoot "third_party\openvr\bin\win32\openvr_api.dll") -Destination (Join-Path $payloadPath "openvr_api.dll")
-Copy-Item -Force -LiteralPath (Join-Path $repoRoot "third_party\openvr\LICENSE") -Destination (Join-Path $payloadPath "OPENVR_LICENSE.txt")
-Copy-Item -Force -LiteralPath (Join-Path $buildPath "$Configuration\vr_probe.exe") -Destination (Join-Path $payloadPath "vr_probe.exe")
-Copy-Item -Force -LiteralPath (Join-Path $buildPath "$Configuration\cli.exe") -Destination (Join-Path $payloadPath "cli.exe")
-$notices = "JSON for Modern C++ (nlohmann/json) v3.11.3`r`n`r`n" +
-    (Get-Content -LiteralPath (Join-Path $repoRoot 'third_party/nlohmann/LICENSE.MIT') -Raw) +
-    "`r`n`r`nDear ImGui`r`n`r`n" +
-    (Get-Content -LiteralPath (Join-Path $repoRoot 'third_party/imgui/LICENSE.txt') -Raw) +
-    "`r`n`r`nSDL3 3.4.20`r`n`r`n" +
-    (Get-Content -LiteralPath (Join-Path $repoRoot 'third_party/sdl/LICENSE.txt') -Raw)
-[IO.File]::WriteAllText((Join-Path $payloadPath 'THIRD_PARTY_NOTICES.txt'), $notices, [Text.UTF8Encoding]::new($false))
-if ($preservedGameExe) {
-    Copy-Item -LiteralPath $preservedGameExe -Destination $gameExePath -Force
-    Remove-Item -LiteralPath $preservedGameExe -Force
-}
+    if ((Test-Path -LiteralPath $distPath) -and ((Resolve-Path -LiteralPath $distPath).Path.StartsWith($repoRoot))) {
+        Remove-Item -LiteralPath $distPath -Recurse -Force
+    }
+    New-Item -ItemType Directory -Force -Path $payloadPath | Out-Null
+    Copy-Item -Force -LiteralPath (Join-Path $buildPath "$Configuration\$LauncherExeName") -Destination (Join-Path $distPath $LauncherExeName)
+    Copy-Item -Force -LiteralPath (Join-Path $buildPath "$Configuration\runtime.dll") -Destination (Join-Path $payloadPath "runtime.dll")
+    Copy-Item -Force -LiteralPath (Join-Path $repoRoot "third_party\openvr\bin\win32\openvr_api.dll") -Destination (Join-Path $payloadPath "openvr_api.dll")
+    Copy-Item -Force -LiteralPath (Join-Path $repoRoot "third_party\openvr\LICENSE") -Destination (Join-Path $payloadPath "OPENVR_LICENSE.txt")
+    Copy-Item -Force -LiteralPath (Join-Path $buildPath "$Configuration\vr_probe.exe") -Destination (Join-Path $payloadPath "vr_probe.exe")
+    Copy-Item -Force -LiteralPath (Join-Path $buildPath "$Configuration\cli.exe") -Destination (Join-Path $payloadPath "cli.exe")
+    $notices = "JSON for Modern C++ (nlohmann/json) v3.11.3`r`n`r`n" +
+        (Get-Content -LiteralPath (Join-Path $repoRoot 'third_party/nlohmann/LICENSE.MIT') -Raw) +
+        "`r`n`r`nDear ImGui`r`n`r`n" +
+        (Get-Content -LiteralPath (Join-Path $repoRoot 'third_party/imgui/LICENSE.txt') -Raw) +
+        "`r`n`r`nSDL3 3.4.20`r`n`r`n" +
+        (Get-Content -LiteralPath (Join-Path $repoRoot 'third_party/sdl/LICENSE.txt') -Raw)
+    [IO.File]::WriteAllText((Join-Path $payloadPath 'THIRD_PARTY_NOTICES.txt'), $notices, [Text.UTF8Encoding]::new($false))
+    if ($preservedGameExe) {
+        Copy-Item -LiteralPath $preservedGameExe -Destination $gameExePath -Force
+        Remove-Item -LiteralPath $preservedGameExe -Force
+    }
 
-$notes = Get-ReleaseNotes -Version $Version -ReleaseNotesPath $ReleaseNotesPath
-. (Join-Path $PSScriptRoot "update-package.ps1")
-$releaseAssets = New-UpdatePackage -Source $distPath -Output (Join-Path $buildPath "update-release") `
-    -PackagePath $zipPath -Version $Version -Notes $notes
+    $notes = Get-ReleaseNotes -Version $Version -ReleaseNotesPath $ReleaseNotesPath
+    . (Join-Path $PSScriptRoot "update-package.ps1")
+    $releaseAssets = New-UpdatePackage -Source $distPath -Output (Join-Path $buildPath "update-release") `
+        -PackagePath $zipPath -Version $Version -Notes $notes
 
-$zipListing = tar -tf $zipPath
-if ($zipListing -notcontains $LauncherExeName) {
-    throw "Release archive does not contain $LauncherExeName."
+    $zipListing = tar -tf $zipPath
+    if ($zipListing -notcontains $LauncherExeName) {
+        throw "Release archive does not contain $LauncherExeName."
+    }
+    if ($zipListing -contains "PAL4_inject.exe") {
+        throw "Release archive still contains the retired PAL4_inject.exe launcher."
+    }
+    $releaseAssets | ForEach-Object { Write-Host "Created $_" }
+    $zipListing | ForEach-Object { Write-Host "  $_" }
 }
-if ($zipListing -contains "PAL4_inject.exe") {
-    throw "Release archive still contains the retired PAL4_inject.exe launcher."
-}
-$releaseAssets | ForEach-Object { Write-Host "Created $_" }
-$zipListing | ForEach-Object { Write-Host "  $_" }
 
 $resolvedGiteeToken = ""
 if (-not $SkipGiteeRelease) {

@@ -62,7 +62,8 @@ bool IsNewerVersion(const std::string_view candidate, const std::string_view ins
 bool IsManagedPath(const std::string_view path) noexcept {
     // PAL4.exe is part of the unified release; saves, user INIs and arbitrary
     // executables or DLLs remain outside the explicit ownership list.
-    return path == "PAL4.exe" || path == "PAL4Plus.exe" ||
+    return path == "d3d9.dll" || path == "pal4_inject/modhost.dll" ||
+        path == "pal4_inject/proxy-owner" || path == "PAL4.exe" || path == "PAL4Plus.exe" ||
         path == "pal4_inject/runtime.dll" || path == "pal4_inject/cli.exe" ||
         path == "pal4_inject/openvr_api.dll" || path == "pal4_inject/OPENVR_LICENSE.txt" ||
         path == "pal4_inject/vr_probe.exe" ||
@@ -80,16 +81,19 @@ bool IsHttpsUrl(const std::string_view url) noexcept {
 
 Manifest ParseManifest(const std::string_view text) {
     const auto json = Json::parse(text);
-    Require(json.at("schema_version") == 1, "不支持此更新清单格式。");
+    const auto schema = json.at("schema_version").get<unsigned>();
+    Require(schema == 1 || schema == 2, "不支持此更新清单格式。");
     Require(json.at("channel") == "stable" && json.at("platform") == "win32", "更新渠道或平台不匹配。");
     Manifest result{};
+    result.schema_version = schema;
     result.version = json.at("version").get<std::string>();
     Version version{};
     Require(ParseVersion(result.version, &version), "更新版本号无效。");
     result.notes = json.value("notes", std::string{});
     const auto& package = json.at("package");
     result.package_name = package.at("name").get<std::string>();
-    Require(result.package_name == "PAL4Plus_v" + std::to_string(version.major) + "." +
+    const std::string prefix = schema == 2 ? "PAL4Plus_Host_v" : "PAL4Plus_v";
+    Require(result.package_name == prefix + std::to_string(version.major) + "." +
         std::to_string(version.minor) + "." + std::to_string(version.patch) + "_win32.zip",
         "更新包名称与版本不匹配。");
     result.package_size = Size(package, "size");
@@ -100,19 +104,28 @@ Manifest ParseManifest(const std::string_view text) {
     std::uint64_t total = 0;
     for (const auto& entry : json.at("files")) {
         File file{entry.at("path").get<std::string>(), Size(entry, "size"), entry.at("sha256").get<std::string>()};
-        Require(IsManagedPath(file.path) && file.path != "PAL4_inject.exe", "更新清单包含非托管文件。");
+        const bool host_path = file.path == "d3d9.dll" || file.path == "pal4_inject/modhost.dll" ||
+            file.path == "PAL4Plus.exe" || file.path == "pal4_inject/cli.exe" ||
+            file.path == "pal4_inject/THIRD_PARTY_NOTICES.txt" || file.path == "pal4_inject/proxy-owner";
+        const bool legacy_path = IsManagedPath(file.path) && file.path != "PAL4_inject.exe" &&
+            file.path != "d3d9.dll" && file.path != "pal4_inject/modhost.dll" &&
+            file.path != "pal4_inject/proxy-owner";
+        Require(schema == 2 ? host_path : legacy_path, "更新清单包含非托管文件。");
         Require(seen.insert(file.path).second, "更新清单包含重复文件。");
         Require(file.size > 0 && file.size <= kMaxInstalledBytes && IsHash(file.sha256), "文件校验信息无效。");
         total += file.size;
         Require(total <= kMaxInstalledBytes, "更新包解压大小超限。");
         result.files.push_back(std::move(file));
     }
-    Require(seen.contains("PAL4.exe") && seen.contains("PAL4Plus.exe") &&
-        seen.contains("pal4_inject/runtime.dll") && seen.contains("pal4_inject/cli.exe"),
-        "更新包必须包含配套的 PAL4.exe、增强启动器、运行库和 CLI。");
+    Require(seen.contains("PAL4Plus.exe") && seen.contains("pal4_inject/cli.exe") &&
+        (schema == 2 ? (seen.contains("d3d9.dll") && seen.contains("pal4_inject/modhost.dll")) :
+                       (seen.contains("PAL4.exe") && seen.contains("pal4_inject/runtime.dll"))),
+        "更新包缺少必需的运行文件。");
     for (const auto& entry : json.value("remove", Json::array())) {
         const auto path = entry.get<std::string>();
-        Require(IsManagedPath(path) && seen.insert(path).second, "更新清单包含无效删除项。");
+        Require(schema == 1 && IsManagedPath(path) && path != "d3d9.dll" &&
+            path != "pal4_inject/modhost.dll" && path != "pal4_inject/proxy-owner" &&
+            seen.insert(path).second, "更新清单包含无效删除项。");
         result.remove.push_back(path);
     }
     return result;
@@ -144,7 +157,7 @@ Release ParseRelease(const std::string_view text) {
 std::string FormatManifest(const Manifest& manifest) {
     Json files = Json::array();
     for (const auto& file : manifest.files) files.push_back({{"path", file.path}, {"size", file.size}, {"sha256", file.sha256}});
-    return Json{{"schema_version", 1}, {"version", manifest.version}, {"channel", "stable"}, {"platform", "win32"},
+    return Json{{"schema_version", manifest.schema_version}, {"version", manifest.version}, {"channel", "stable"}, {"platform", "win32"},
         {"notes", manifest.notes}, {"package", {{"name", manifest.package_name}, {"size", manifest.package_size},
         {"sha256", manifest.package_sha256}}}, {"files", files}, {"remove", manifest.remove}}.dump(2);
 }

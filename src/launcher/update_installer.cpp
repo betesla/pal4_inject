@@ -260,6 +260,18 @@ void InstallTransaction(const fs::path& root, const fs::path& stage, const Manif
     if (fs::exists(root / L".pal4plus-update/pending.json")) throw std::runtime_error("另一项更新尚未结束。");
     std::vector<std::string> paths = manifest.remove;
     for (const auto& file : manifest.files) paths.push_back(file.path);
+    if (manifest.schema_version == 2) {
+        const auto proxy = root / L"d3d9.dll";
+        const auto owner = root / L"pal4_inject/proxy-owner";
+        CheckPath(root, proxy);
+        CheckPath(root, owner);
+        if (fs::exists(proxy) && (!fs::is_regular_file(owner) || Read(owner) != Sha256(proxy) + "\n")) {
+            throw std::runtime_error("Existing d3d9.dll is not owned by this PAL4Plus installation.");
+        }
+        if (std::find(paths.begin(), paths.end(), "pal4_inject/proxy-owner") == paths.end()) {
+            paths.push_back("pal4_inject/proxy-owner");
+        }
+    }
     Json entries = Json::array();
     for (const auto& relative : paths) {
         if (!IsManagedPath(relative)) throw std::runtime_error("非托管文件拒绝更新。");
@@ -286,6 +298,9 @@ void InstallTransaction(const fs::path& root, const fs::path& stage, const Manif
         });
         for (const auto& file : files) Replace(stage / L"payload" / fs::path(Wide(file.path)), root / fs::path(Wide(file.path)));
         for (const auto& path : manifest.remove) fs::remove(root / fs::path(Wide(path)));
+        if (manifest.schema_version == 2) {
+            Write(root / L"pal4_inject/proxy-owner", Sha256(root / L"d3d9.dll") + "\n");
+        }
         auto journal = ReadJournal(root, stage);
         journal["phase"] = "installed";
         Write(stage / L"journal.json", journal.dump(2));

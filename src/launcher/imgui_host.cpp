@@ -2,6 +2,8 @@
 
 #include <d3d9.h>
 #include <algorithm>
+#include <array>
+#include <filesystem>
 #include "pal4inject/sdl_gamepad.h"
 
 #include "imgui.h"
@@ -17,6 +19,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
 namespace pal4::inject::launcher {
 namespace {
 
+HMODULE g_system_d3d9 = nullptr;
 IDirect3D9* g_d3d = nullptr;
 IDirect3DDevice9* g_device = nullptr;
 bool g_device_lost = false;
@@ -24,10 +27,22 @@ UINT g_resize_width = 0;
 UINT g_resize_height = 0;
 D3DPRESENT_PARAMETERS g_present_parameters{};
 
-void UpdateLauncherGamepad(SdlGamepad& gamepad, const bool focused) {
+struct LauncherGamepad {
+    SdlGamepad device;
+    ULONGLONG next_probe = 0;
+};
+
+void UpdateLauncherGamepad(LauncherGamepad& gamepad, const bool focused) {
     auto& io = ImGui::GetIO();
     XINPUT_STATE state{};
-    const bool connected = gamepad.Read(&state);
+    bool connected = false;
+    if (focused) {
+        const auto now = GetTickCount64();
+        if (now >= gamepad.next_probe) {
+            connected = gamepad.device.Read(&state);
+            gamepad.next_probe = connected ? 0 : now + 250;
+        }
+    }
     if (connected) io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
     else io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
     const auto buttons = focused && connected ? state.Gamepad.wButtons : 0;
@@ -71,10 +86,30 @@ void CleanupDevice() {
         g_d3d->Release();
         g_d3d = nullptr;
     }
+    if (g_system_d3d9) {
+        FreeLibrary(g_system_d3d9);
+        g_system_d3d9 = nullptr;
+    }
 }
 
 bool CreateDevice(const HWND hwnd) {
-    g_d3d = Direct3DCreate9(D3D_SDK_VERSION);
+    // The manager can reside beside the game's d3d9 proxy. Its own UI always
+    // uses Windows' Direct3D library and never starts the game's mod host.
+    std::array<wchar_t, MAX_PATH> system_directory{};
+    const UINT length = GetSystemDirectoryW(system_directory.data(),
+                                            static_cast<UINT>(system_directory.size()));
+    if (!length || length >= system_directory.size()) {
+        return false;
+    }
+    const auto library = std::filesystem::path(system_directory.data()) / L"d3d9.dll";
+    g_system_d3d9 = LoadLibraryExW(library.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!g_system_d3d9) {
+        return false;
+    }
+    using CreateDirect3DFn = IDirect3D9* (WINAPI*)(UINT);
+    const auto create = reinterpret_cast<CreateDirect3DFn>(
+        GetProcAddress(g_system_d3d9, "Direct3DCreate9"));
+    g_d3d = create ? create(D3D_SDK_VERSION) : nullptr;
     if (!g_d3d) {
         return false;
     }
@@ -268,7 +303,10 @@ bool RunImGuiHost(
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX9_Init(g_device);
 
-    SdlGamepad gamepad;
+    // SdlGamepad explicitly polls after pumping events. Disable SDL's
+    // automatic joystick poll for this launcher process.
+    SDL_SetHintWithPriority(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "0", SDL_HINT_OVERRIDE);
+    LauncherGamepad gamepad;
     bool done = false;
     while (!done) {
         MSG message{};

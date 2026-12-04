@@ -1,9 +1,9 @@
 #pragma once
 
-#include "pal4inject/inject_settings.h"
+#include <filesystem>
 
 namespace pal4::inject::launcher {
 
-void DrawModsPage(InjectPersistedSettings& settings);
+void DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog);
 
 }  // namespace pal4::inject::launcher

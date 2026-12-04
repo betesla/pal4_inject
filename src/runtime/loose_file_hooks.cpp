@@ -1,4 +1,7 @@
 #include "loose_file_hooks.h"
+#include "feature_providers.h"
+#include "mod_session.h"
+#include <mutex>
 
 #include <array>
 #include <cstddef>
@@ -290,13 +293,39 @@ PackageFileHandleLayout* OpenLooseFileInPackageHandlePool(
     return slot;
 }
 
+std::optional<LooseFileCandidate> ResolveOverlayResource(
+    const std::filesystem::path& root, const char* name, bool text = false) {
+    if (!name) {
+        return std::nullopt;
+    }
+    if (const auto package = ResolveModResource(name, text)) {
+        return LooseFileCandidate{*package};
+    }
+    const auto* provider = GamepatchProvider();
+    if (!provider) return std::nullopt;
+
+    wchar_t path[MAX_PATH]{};
+    const auto length = provider->find(root.c_str(), name, text, path, MAX_PATH);
+    if (!length) return std::nullopt;
+    if (length <= MAX_PATH) return LooseFileCandidate{path};
+    if (length > 32768) return std::nullopt;
+
+    std::wstring longer(length, L'\0');
+    const auto actual = provider->find(root.c_str(), name, text, longer.data(), length);
+    if (!actual || actual > length) return std::nullopt;
+    longer.resize(actual - 1);
+    return LooseFileCandidate{longer};
+}
+
 unsigned char __fastcall Hook_PackageResourceFileExists(
     void* self, void*, const char* resource_path) {
     auto& state = GetRuntimeState();
     state.IncrementHookCall(HookId::loose_file_exists);
     // Discovery and opening must obey the same user-facing overlay switch.
     const auto mode = state.GetHookMode(HookId::loose_file_overlay);
-    if (resource_path && HasValidLoosePackageFile(MainExecutableDirectory(), resource_path, mode)) {
+    const auto candidate = ResolveOverlayResource(MainExecutableDirectory(), resource_path);
+    if (IsLooseFileOverlayActiveMode(mode) && candidate &&
+        ValidateLoosePackageFile(resource_path, candidate->path, nullptr)) {
         LooseFileLoadLogEntry entry{};
         entry.event = "exists_override";
         entry.loader = "package_exists";
@@ -322,9 +351,9 @@ int __fastcall Hook_OpenPackageResourceFile(
     const std::string_view safe_resource_path = resource_path
         ? std::string_view(resource_path)
         : std::string_view{};
-    auto candidate = resource_path
-        ? FindExistingLooseFile(game_root, resource_path)
-        : std::nullopt;
+    static std::once_flag first_resource;
+    std::call_once(first_resource, [] { RecordModPhase("first_package_read"); });
+    auto candidate = ResolveOverlayResource(game_root, resource_path);
     std::optional<std::filesystem::path> rejected_candidate_path;
     std::string candidate_rejection_reason;
 
@@ -441,14 +470,15 @@ bool __fastcall Hook_TextScriptInitialize(
     state.IncrementHookCall(HookId::loose_text_script_overlay);
     state.IncrementHookCall(HookId::loose_file_overlay);
 
-    const HookMode mode = state.GetHookMode(HookId::loose_file_overlay);
+    const HookMode mode = state.GetHookMode(
+        IsModSession() ? HookId::loose_text_script_overlay : HookId::loose_file_overlay);
     const auto game_root = MainExecutableDirectory();
     const std::string_view safe_file_name = file_name
         ? std::string_view(file_name)
         : std::string_view{};
-    const auto candidate = file_name
-        ? FindExistingLooseTextScriptFile(game_root, file_name)
-        : std::nullopt;
+    static std::once_flag first_script;
+    std::call_once(first_script, [] { RecordModPhase("first_text_script_read"); });
+    const auto candidate = ResolveOverlayResource(game_root, file_name, true);
 
     if (!IsLooseFileOverlayActiveMode(mode)) {
         state.ClearHookError(HookId::loose_text_script_overlay);
@@ -476,6 +506,9 @@ bool __fastcall Hook_TextScriptInitialize(
     }
 
     if (!candidate) {
+        if (IsModSession()) {
+            return CallOriginalTextScript(self, file_name, unused_arg);
+        }
         const std::string error =
             "required gamepatch text script is missing: " +
             std::string(safe_file_name);

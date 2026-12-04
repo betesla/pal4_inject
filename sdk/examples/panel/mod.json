@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "pal4sdk.panel_example",
+  "name": "声明式面板示例",
+  "version": "1.0.0",
+  "author": "PAL4Plus SDK",
+  "description": "演示下次启动生效的字段和游戏内实时配置回调。",
+  "homepage": "",
+  "kind": "native",
+  "entry": "bin/p4mod_panel.dll",
+  "default_enabled": false,
+  "supports": ["pal4_rw_11"],
+  "conflicts": [],
+  "panel": [
+    {
+      "title": "演示",
+      "fields": [
+        {"id": "intensity", "label": "强度", "help": "修改后查看宿主日志。", "type": "slider", "min": 0, "max": 100, "step": 1, "default": 50, "live": true},
+        {"id": "profile", "label": "演示预设", "type": "enum", "default": "default", "options": [{"value": "default", "label": "默认"}, {"value": "alternate", "label": "备用"}]}
+      ]
+    }
+  ]
+}

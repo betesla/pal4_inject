@@ -1,0 +1,1 @@
+PAL4Plus: content packaging fixture.

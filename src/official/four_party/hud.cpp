@@ -1,22 +1,22 @@
-#include "four_party_hud.h"
+#include "hud.h"
 
-#include <algorithm>
 #include <cmath>
-#include <cstdint>
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#include "cegui_bindings.h"
+
+#include "../../runtime/cegui_bindings.h"
+#include "../../runtime/four_party_hud.h"
 #include "pal4inject/ida_addresses.h"
-#include "runtime_state.h"
-namespace pal4::inject {
+
+namespace pal4::inject::four_party {
 namespace {
+
+std::uintptr_t g_image_base = 0;
+
 std::uintptr_t Resolve(std::uint32_t address) {
-    auto& state = GetRuntimeState();
-    auto base = state.MainModuleBase();
-    if (!base) { base = reinterpret_cast<std::uintptr_t>(GetModuleHandleA(nullptr)); state.SetMainModuleBase(base); }
-    return base ? ida::ResolveRuntimeAddress(base, address) : 0;
+    return ida::ResolveRuntimeAddress(g_image_base, address);
 }
 // ---- CEGUI 0.4/0.5 ABI bindings ----
 struct CeguiUDim { float scale; float offset; };
@@ -380,6 +380,8 @@ const void* GetRolePortraitImage(int role_id) {
     return reinterpret_cast<GetPortraitFn>(Resolve(0x004AC3C0))(role_id, 1, 0);
 }
 
+} // namespace
+
 void UpdateHud(bool enabled, void* combat_main_window, void* combat_role_state_window) {
 
     if (!InitCeguiApi()) return;
@@ -659,26 +661,12 @@ void UpdateHud(bool enabled, void* combat_main_window, void* combat_role_state_w
     }
 }
 
-} // namespace
-
-std::array<float, 4> BuildFourPartyStatusCardOffsets(float panel_width) noexcept {
-    constexpr float kDefaultPanelWidth = 800.0F;
-    if (!std::isfinite(panel_width) || panel_width <= 0.0F) {
-        panel_width = kDefaultPanelWidth;
-    }
-
-    const float space_between_first_and_last = std::max(0.0F, panel_width - kFourPartyStatusCardWidth);
-    const float preferred_step = panel_width >= 920.0F ? 228.0F : 198.0F;
-    const float step = std::min(preferred_step, space_between_first_and_last / 3.0F);
-    const float start = (space_between_first_and_last - 3.0F * step) * 0.5F;
-    return {start, start + step, start + 2.0F * step, start + 3.0F * step};
+void SetHudImageBase(std::uintptr_t image_base) noexcept {
+    g_image_base = image_base;
 }
 
-bool FourPartyOwnsStatusCardLayout(const void* panel) noexcept {
+bool OwnsStatusCardLayout(const void* panel) noexcept {
     return panel && panel == g_role_root && g_ui4.moved_for_4party;
 }
 
-void UpdateFourthHeroHud(bool enabled, void* combat_main_window, void* combat_role_state_window) {
-    UpdateHud(enabled, combat_main_window, combat_role_state_window);
-}
-} // namespace pal4::inject
+} // namespace pal4::inject::four_party

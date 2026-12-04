@@ -22,6 +22,8 @@
 #include "update_installer.h"
 
 #include "launcher_ui.h"
+#include "../mods/game_profile.h"
+#include "../mods/store.h"
 #include "pal4inject/bug_report.h"
 #include "pal4inject/hook_inventory.h"
 #include "pal4inject/inject_feature_catalog.h"
@@ -36,11 +38,11 @@ namespace {
 using Resolution = pal4::inject::launcher::Resolution;
 using GameConfig = pal4::inject::launcher::GameDisplayConfig;
 using LauncherUiState = pal4::inject::launcher::LauncherUiState;
+using LauncherStartPage = pal4::inject::launcher::LauncherStartPage;
 using MonitorDisplayInfo = pal4::inject::launcher::MonitorDisplayInfo;
 
 constexpr const char kGiteeNewIssueUrl[] =
     "https://gitee.com/betesla/pal4_inject/issues/new";
-
 
 std::filesystem::path CurrentExecutableDirectory() {
     wchar_t buffer[32768]{};
@@ -309,25 +311,6 @@ std::vector<MonitorDisplayInfo> EnumerateMonitorDisplays() {
     return monitors;
 }
 
-const MonitorDisplayInfo* ResolveConfiguredMonitor(const LauncherUiState& state) {
-    const auto selected = std::find_if(
-        state.monitors.begin(),
-        state.monitors.end(),
-        [&state](const MonitorDisplayInfo& monitor) {
-            return monitor.device_name == state.inject_settings.borderless_monitor;
-        });
-    if (selected != state.monitors.end()) {
-        return &*selected;
-    }
-    const auto primary = std::find_if(
-        state.monitors.begin(),
-        state.monitors.end(),
-        [](const MonitorDisplayInfo& monitor) { return monitor.primary; });
-    return primary != state.monitors.end()
-        ? &*primary
-        : (state.monitors.empty() ? nullptr : &state.monitors.front());
-}
-
 std::optional<std::size_t> FindConfigValueOffset(
     const std::vector<std::uint8_t>& data,
     const char* const key) {
@@ -448,95 +431,6 @@ bool SaveGameConfig(
     return true;
 }
 
-const pal4::inject::PersistedHookSetting* FindPersistedHook(
-    const pal4::inject::InjectPersistedSettings& settings,
-    const pal4::inject::HookId id) {
-    const auto found = std::find_if(
-        settings.hooks.begin(),
-        settings.hooks.end(),
-        [id](const pal4::inject::PersistedHookSetting& setting) { return setting.id == id; });
-    return found == settings.hooks.end() ? nullptr : &*found;
-}
-
-pal4::inject::HookMode DefaultModeForHook(const pal4::inject::HookId id) {
-    const auto inventory = pal4::inject::BuildHookInventorySkeleton();
-    const auto found = std::find_if(
-        inventory.begin(),
-        inventory.end(),
-        [id](const pal4::inject::HookDescriptor& descriptor) { return descriptor.id == id; });
-    return found == inventory.end()
-        ? pal4::inject::HookMode::observe_only
-        : found->mode;
-}
-
-pal4::inject::InjectPersistedSettings NormalizeInjectSettings(
-    const pal4::inject::InjectPersistedSettings& loaded) {
-    pal4::inject::InjectPersistedSettings normalized{};
-    normalized.vr = loaded.vr;
-    normalized.script_mode = loaded.script_mode;
-    normalized.msaa_level = loaded.msaa_level;
-    normalized.bink_scaling_mode = loaded.bink_scaling_mode;
-    normalized.gi_talk_volume = loaded.gi_talk_volume;
-    normalized.four_party_combat = loaded.four_party_combat;
-    normalized.gamepad_enabled = loaded.gamepad_enabled;
-    normalized.gamepad_log_enabled = loaded.gamepad_log_enabled;
-    normalized.gamepad_modern_controls = loaded.gamepad_modern_controls;
-    normalized.gamepad_invert_camera_x = loaded.gamepad_invert_camera_x;
-    normalized.gamepad_invert_camera_y = loaded.gamepad_invert_camera_y;
-    normalized.gamepad_preserve_free_camera = loaded.gamepad_preserve_free_camera;
-    normalized.gamepad_run_threshold = loaded.gamepad_run_threshold;
-    normalized.gamepad_fast_run_threshold = loaded.gamepad_fast_run_threshold;
-    normalized.gamepad_camera_sensitivity = loaded.gamepad_camera_sensitivity;
-    normalized.gamepad_mapping = loaded.gamepad_mapping;
-    normalized.borderless_window = loaded.borderless_window;
-    normalized.borderless_monitor = loaded.borderless_monitor;
-    for (const auto& feature : pal4::inject::BuildInjectFeatureCatalog()) {
-        if (const auto* persisted = FindPersistedHook(loaded, feature.id)) {
-            normalized.hooks.push_back(*persisted);
-            continue;
-        }
-        const auto mode = DefaultModeForHook(feature.id);
-        normalized.hooks.push_back({
-            feature.id,
-            mode,
-            mode == pal4::inject::HookMode::observe_only
-                ? pal4::inject::HookMode::replace_with_fallback
-                : mode,
-            false,
-        });
-    }
-    if (normalized.borderless_window) {
-        const auto present_hook = std::find_if(
-            normalized.hooks.begin(),
-            normalized.hooks.end(),
-            [](const pal4::inject::PersistedHookSetting& hook) {
-                return hook.id == pal4::inject::HookId::d3d9_set_present_parameters;
-            });
-        if (present_hook != normalized.hooks.end() &&
-            (present_hook->mode == pal4::inject::HookMode::observe_only ||
-             present_hook->mode == pal4::inject::HookMode::mirror_compare)) {
-            present_hook->mode = pal4::inject::HookMode::replace_with_fallback;
-            present_hook->active_mode = present_hook->mode;
-        }
-    }
-    const auto process_inputs_hook = std::find_if(
-        normalized.hooks.begin(),
-        normalized.hooks.end(),
-        [](const pal4::inject::PersistedHookSetting& hook) {
-            return hook.id == pal4::inject::HookId::process_inputs;
-        });
-    if (process_inputs_hook != normalized.hooks.end()) {
-        if (normalized.gamepad_enabled) {
-            process_inputs_hook->mode = pal4::inject::HookMode::replace_with_fallback;
-            process_inputs_hook->active_mode = process_inputs_hook->mode;
-        } else if (process_inputs_hook->mode != pal4::inject::HookMode::observe_only) {
-            process_inputs_hook->active_mode = process_inputs_hook->mode;
-            process_inputs_hook->mode = pal4::inject::HookMode::observe_only;
-        }
-    }
-    return normalized;
-}
-
 void AddCurrentResolution(std::vector<Resolution>* const resolutions, const Resolution current) {
     if (!resolutions) {
         return;
@@ -547,100 +441,75 @@ void AddCurrentResolution(std::vector<Resolution>* const resolutions, const Reso
     }
 }
 
-bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options) {
-    if (!options) {
-        return false;
-    }
+void SelectLauncherGame(LauncherUiState* state, const std::filesystem::path& executable) {
+    state->game_exe = executable;
+    const auto root = executable.parent_path();
+    state->config_path = root / "config.cfg";
+    state->runtime_dll = root / "pal4_inject" / "modhost.dll";
+    state->bug_report = pal4::inject::LoadLatestBugReportData(
+        pal4::inject::PackagedPayloadDirectory(root), BuildBugReportRedactions(root));
+    state->display = LoadGameConfig(state->config_path);
+    state->common_resolutions = BuildCommonResolutions();
+    state->display_resolutions = state->monitors.empty()
+        ? std::vector<Resolution>{}
+        : state->monitors.front().resolutions;
+    const Resolution current{state->display.width, state->display.height};
+    AddCurrentResolution(&state->common_resolutions, current);
+    AddCurrentResolution(&state->display_resolutions, current);
+}
 
+std::filesystem::path DefaultGameExecutable(const std::filesystem::path& directory) {
+    const auto preferred = directory / "PAL4.exe";
+    if (pal4::mods::IdentifyGame(preferred)) return preferred;
+    const auto alternate = directory / "launch.exe";
+    return pal4::mods::IdentifyGame(alternate) ? alternate : preferred;
+}
+
+bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options, LauncherStartPage start_page) {
     LauncherUiState state{};
-    const auto install_directory = CurrentExecutableDirectory();
-    state.game_exe = install_directory / "PAL4.exe";
-    state.runtime_dll = install_directory / "pal4_inject" / "runtime.dll";
-    state.config_path = install_directory / "config.cfg";
-    state.inject_settings_path = pal4::inject::DefaultInjectSettingsPath();
-    state.bug_report = pal4::inject::LoadLatestBugReportData(
-        pal4::inject::PackagedPayloadDirectory(install_directory),
-        BuildBugReportRedactions(install_directory));
-    state.display = LoadGameConfig(state.config_path);
-    state.common_resolutions = BuildCommonResolutions();
+    state.start_page = start_page;
+    state.manager_directory = CurrentExecutableDirectory();
     state.monitors = EnumerateMonitorDisplays();
-    const Resolution current_resolution{state.display.width, state.display.height};
-    AddCurrentResolution(&state.common_resolutions, current_resolution);
+    SelectLauncherGame(&state, DefaultGameExecutable(state.manager_directory));
 
-    pal4::inject::InjectPersistedSettings loaded_settings{};
-    std::string settings_error;
-    const auto settings_load_path =
-        !std::filesystem::exists(state.inject_settings_path) &&
-            std::filesystem::exists(pal4::inject::LegacyInjectPanelSettingsPath())
-        ? pal4::inject::LegacyInjectPanelSettingsPath()
-        : state.inject_settings_path;
-    if (!pal4::inject::LoadInjectPersistedSettings(
-            settings_load_path,
-            &loaded_settings,
-            &settings_error)) {
-        ShowGuiError(L"无法读取注入配置：\n\n" + WideFromUtf8(settings_error));
-        return false;
-    }
-    state.inject_settings = NormalizeInjectSettings(loaded_settings);
-    if (const auto* monitor = ResolveConfiguredMonitor(state)) {
-        state.inject_settings.borderless_monitor = monitor->device_name;
-        state.display_resolutions = monitor->resolutions;
-    }
-    AddCurrentResolution(&state.display_resolutions, current_resolution);
-    pal4::inject::launcher::SynchronizeAutomaticWidescreen(&state);
-
-    std::wstring ui_error;
-    if (!pal4::inject::launcher::RunLauncherUi(
-            &state,
-            &OpenBugReport,
-            &ui_error)) {
-        ShowGuiError(ui_error);
-        return false;
-    }
-    if (!state.accepted && state.update_stage.empty()) {
+    std::wstring error;
+    if (!pal4::inject::launcher::RunLauncherUi(&state, &OpenBugReport, &SelectLauncherGame, &error)) {
+        ShowGuiError(error);
         return false;
     }
     if (!state.update_stage.empty()) {
-        pal4::inject::launcher::SynchronizeAutomaticWidescreen(&state);
-        std::wstring config_error;
-        if (!SaveGameConfig(state.config_path, state.display, &config_error) ||
-            !pal4::inject::SaveInjectPersistedSettings(
-                state.inject_settings_path, state.inject_settings, &settings_error)) {
-            ShowGuiError(L"更新前保存设置失败：\n" + config_error + WideFromUtf8(settings_error));
-            return false;
-        }
         try {
-            pal4::inject::update::LaunchInstaller(install_directory, state.update_stage);
-        } catch (const std::exception& error) {
-            ShowGuiError(WideFromUtf8(error.what()));
+            pal4::inject::update::LaunchInstaller(state.manager_directory, state.update_stage);
+        } catch (const std::exception& problem) {
+            ShowGuiError(WideFromUtf8(problem.what()));
         }
         return false;
     }
-    if (!std::filesystem::exists(state.game_exe)) {
-        ShowGuiError(L"没有找到 PAL4.exe。\n\n请把 PAL4Plus.exe 放到 PAL4.exe 所在目录。");
+    if (!state.accepted) {
         return false;
     }
-    if (!std::filesystem::exists(state.runtime_dll)) {
-        ShowGuiError(L"没有找到 pal4_inject\\runtime.dll。\n\n请确认发布文件已复制完整。");
+    if (!std::filesystem::is_regular_file(state.game_exe)) {
+        ShowGuiError(L"请在「MODs」选择实际的游戏程序。");
         return false;
     }
-    pal4::inject::launcher::SynchronizeAutomaticWidescreen(&state);
-    std::wstring config_error;
-    if (!SaveGameConfig(state.config_path, state.display, &config_error)) {
-        ShowGuiError(config_error);
+    if (!pal4::mods::IdentifyGame(state.game_exe)) {
+        ShowGuiError(L"无法核对原版 RW 1.1 的文件指纹。请在「MODs」选择该版本的游戏程序。");
         return false;
     }
-    if (!pal4::inject::SaveInjectPersistedSettings(
-            state.inject_settings_path,
-            state.inject_settings,
-            &settings_error)) {
-        ShowGuiError(L"无法保存注入配置：\n\n" + WideFromUtf8(settings_error));
+    std::string install_error;
+    if (!pal4::mods::InstallProxy(state.game_exe, state.manager_directory, install_error)) {
+        ShowGuiError(WideFromUtf8(install_error));
         return false;
     }
-
+    const auto original = LoadGameConfig(state.config_path);
+    const auto& edited = state.display;
+    if ((edited.fullscreen != original.fullscreen || edited.width != original.width ||
+         edited.height != original.height || edited.sync != original.sync) &&
+        !SaveGameConfig(state.config_path, edited, &error)) {
+        ShowGuiError(error);
+        return false;
+    }
     options->executable_path = state.game_exe;
-    options->dll_path = state.runtime_dll;
-    options->script_mode = state.inject_settings.script_mode;
     return true;
 }
 
@@ -652,14 +521,72 @@ int main(int argc, char** argv) {
     int wide_count = 0;
     auto* wide_args = CommandLineToArgvW(GetCommandLineW(), &wide_count);
     const bool update_start = wide_count == 3 && std::wstring_view(wide_args[1]) == L"--update-ready";
+    if (wide_count >= 4 && std::wstring_view(wide_args[1]) == L"--mod-tool") {
+        const std::filesystem::path executable = wide_args[2];
+        const std::wstring command = wide_args[3];
+        const std::filesystem::path argument = wide_count > 4 ? wide_args[4] : L"";
+        const bool trust = wide_count == 6 && std::wstring_view(wide_args[5]) == L"--trust";
+        LocalFree(wide_args);
+        try {
+            if (!pal4::mods::IdentifyGame(executable)) {
+                throw std::runtime_error("Unsupported PAL4 executable. Select the verified RW 1.1 executable.");
+            }
+            pal4::mods::Store store(std::filesystem::absolute(executable).parent_path());
+            if (command == L"list" && wide_count == 4) {
+                for (const auto& mod : store.List()) {
+                    std::cout << mod.manifest.id << ' ' << mod.manifest.version
+                        << " enabled=" << mod.enabled << " " << mod.error << '\n';
+                }
+            } else if (command == L"import-bundle" && (wide_count == 5 || trust)) {
+                std::vector<pal4::mods::AuthorApproval> approvals;
+                if (trust) {
+                    for (const auto& mod : store.InspectBundle(argument)) {
+                        if (!mod.public_key.empty()) approvals.push_back({mod.id, mod.public_key});
+                    }
+                }
+                store.InstallBundle(argument, approvals);
+            } else if (command == L"install" && (wide_count == 5 || trust)) {
+                if (trust) {
+                    const auto mod = store.InspectPackage(argument);
+                    store.InstallPackage(argument, pal4::mods::AuthorApproval{mod.id, mod.public_key});
+                } else {
+                    store.InstallPackage(argument);
+                }
+            } else if ((command == L"enable" || command == L"disable") && wide_count == 5) {
+                store.SetEnabled(argument.string(), command == L"enable");
+            } else if (command == L"rollback" && wide_count == 5) {
+                store.Rollback(argument.string());
+            } else {
+                throw std::runtime_error("Usage: --mod-tool <game.exe> list | import-bundle <zip> [--trust] | "
+                    "install <zip> [--trust] | enable <id> | disable <id> | rollback <id>");
+            }
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            return 1;
+        }
+    }
+    if (wide_count == 3 && std::wstring_view(wide_args[1]) == L"--install-proxy") {
+        const std::filesystem::path executable = wide_args[2];
+        LocalFree(wide_args);
+        std::string error;
+        if (!pal4::mods::InstallProxy(executable, CurrentExecutableDirectory(), error)) {
+            std::cerr << error << '\n';
+            return 1;
+        }
+        return 0;
+    }
     if (wide_count == 3 && std::wstring_view(wide_args[1]) == L"--apply-update") {
         const std::filesystem::path job = wide_args[2];
         LocalFree(wide_args);
         return pal4::inject::update::RunInstaller(job);
     }
+    const std::wstring_view gui_arg = wide_count == 2 ? std::wstring_view(wide_args[1]) : std::wstring_view{};
+    const auto start_page = gui_arg == L"--mods-catalog" ? LauncherStartPage::official_catalog :
+        gui_arg == L"--mods" ? LauncherStartPage::installed_mods : LauncherStartPage::game;
     if (update_start) pal4::inject::update::SetReadyEvent(wide_args[2]);
     if (wide_args) LocalFree(wide_args);
-    const bool gui_mode = argc == 1 || update_start;
+    const bool gui_mode = argc == 1 || update_start || start_page != LauncherStartPage::game;
     if (gui_mode && !update_start) {
         try {
             if (pal4::inject::update::RecoverInterruptedUpdate(CurrentExecutableDirectory())) return 0;
@@ -668,7 +595,7 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
-    if (gui_mode && !ConfigureGuiLaunch(&options)) {
+    if (gui_mode && !ConfigureGuiLaunch(&options, start_page)) {
         return 0;
     }
     if (!gui_mode) {
@@ -705,12 +632,25 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (gui_mode) {
+        const auto workdir = options.executable_path.parent_path();
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", options.executable_path.c_str(),
+                                                   nullptr, workdir.c_str(), SW_SHOWNORMAL)) <= 32) {
+            ShowGuiError(L"无法启动游戏。");
+            return 1;
+        }
+        return 0;
+    }
+    if (options.executable_path.empty()) {
+        options.executable_path = DefaultGameExecutable(options.game_root);
+    }
+    if (!pal4::mods::IdentifyGame(options.executable_path)) {
+        std::cerr << "Unsupported PAL4 executable. Select the verified RW 1.1 executable.\n";
+        return 1;
+    }
     pal4::inject::InjectedProcess process{};
     const auto result = pal4::inject::LaunchInjectedProcess(options, &process);
     if (!result.ok) {
-        if (gui_mode) {
-            ShowGuiError(WideFromUtf8(result.error));
-        }
         std::cerr << result.error << '\n';
         return 1;
     }
