@@ -1,0 +1,104 @@
+name: MOD 投稿
+description: 申请将作者自行发布的 MOD 收录到 PAL4Mods 官方目录。
+title: "[MOD 投稿] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先将 MOD 发布到作者维护的发布页、仓库或网站，再用此表单提交收录申请。审核通过后，由维护者将条目登记到官方目录，后续版本由作者通过自己的更新源发布。
+
+        原生 MOD 和其他签名包需在 ZIP 中包含 `mod.sig`，并在公开更新地址提供 `update.json.sig`。此表单是公开的，只填写签名公钥，私钥请留在本地。
+
+  - type: input
+    id: mod-name
+    attributes:
+      label: MOD 名称
+      description: 在管理器目录中显示的名称。
+    validations:
+      required: true
+
+  - type: input
+    id: author
+    attributes:
+      label: 作者
+      description: 填写需要在目录中署名的个人或团队名称。
+    validations:
+      required: true
+
+  - type: input
+    id: mod-id
+    attributes:
+      label: MOD ID
+      description: 填写与包内 mod.json 一致的 ID。
+      placeholder: example.my-mod
+    validations:
+      required: true
+
+  - type: input
+    id: mod-version
+    attributes:
+      label: 当前版本
+      description: 填写更新清单当前指向的已发布版本。
+      placeholder: "1.0.0"
+    validations:
+      required: true
+
+  - type: input
+    id: author-homepage
+    attributes:
+      label: 作者主页
+      description: 填写作者或团队的公开主页。
+      placeholder: https://example.org/author
+    validations:
+      required: true
+
+  - type: input
+    id: release-page
+    attributes:
+      label: 作者维护的发布页或仓库
+      description: 填写玩家可查看 MOD 介绍和版本发布记录的公开页面。
+      placeholder: https://example.org/my-mod/releases
+    validations:
+      required: true
+
+  - type: input
+    id: update-url
+    attributes:
+      label: HTTPS 更新清单地址
+      description: 填写无需登录即可直接获取 update.json 的 HTTPS 地址。签名包的清单签名通过该地址加 .sig 获取。
+      placeholder: https://example.org/my-mod/update.json
+    validations:
+      required: true
+
+  - type: input
+    id: public-key
+    attributes:
+      label: 签名公钥
+      description: 签名包填写 mod.json 中 public_key 的完整十六进制值。未签名的内容包可留空。
+    validations:
+      required: false
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: MOD 简介
+      description: 简述玩法或功能、使用方式及已知冲突，便于玩家判断是否安装。
+    validations:
+      required: true
+
+  - type: textarea
+    id: tested-versions
+    attributes:
+      label: 实测版本与结果
+      description: 填写实际测试的游戏发行版、PAL4Mods 宿主版本、测试场景和结果。可附兼容限制。
+      placeholder: 在 RW 1.1 与 PAL4Mods 0.3.2 上安装并启用，进入新游戏后确认……
+    validations:
+      required: true
+
+  - type: textarea
+    id: license-and-sources
+    attributes:
+      label: 许可与来源
+      description: 说明代码和资源的来源与分发许可。使用第三方素材时注明来源、许可或授权。
+    validations:
+      required: true

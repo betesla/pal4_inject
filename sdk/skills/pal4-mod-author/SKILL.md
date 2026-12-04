@@ -1,6 +1,6 @@
 ---
 name: pal4-mod-author
-description: Develop, verify, sign, package, or prepare release files for PAL4Plus MODs. Use for original PAL4 content overlays, Win32 x86 MODs using the PAL4Plus C ABI, declarative MOD configuration panels, and verified original-function research.
+description: Develop, verify, sign, publish, or prepare catalog submissions for PAL4Plus MODs. Use for PAL4 content overlays, Win32 x86 MODs using the PAL4Plus C ABI, declarative settings panels, and verified original-function research.
 ---
 
 # PAL4Plus MOD 开发
@@ -14,6 +14,12 @@ description: Develop, verify, sign, package, or prepare release files for PAL4Pl
 3. 用 `p4mod.py init content|native|panel 输出目录` 创建模板，修改模板的 `mod.json`。内容资源进入 `files/gamedata`，原生插件按 Win32 x86 构建后放到 `files/bin`。所有共享入口由宿主协调，声明互斥资源和 ABI 兼容范围。直接修改原程序的 MOD 用 `patch_ranges` 逐项声明游戏版本 `build`、映像相对偏移 `rva` 和字节数 `size`，再用验证通过的原版样本检查范围。
 4. 需要面板时参考 `examples/panel/mod.json`，给字段使用稳定 ID、可读名称、合理的默认值和范围。实时字段要验证前置回调拒绝和后置回调生效，其他字段检查重启后生效。
 5. 执行 Win32 构建、`pack` 和 `inspect`。用游戏目录的 `mods/cli.exe mod <PAL4.exe> <命令>` 安装、启用、设置和卸载本地测试包，细节见 SDK 中的 `docs/mod_cli.md`。使用单独的游戏测试目录，按目标发行版的原入口启动，记录实际经过的游戏阶段、日志、面板配置和更新结果。
-6. 分发时增加 MOD 版本号，用原作者密钥签名；仅发布到用户授权的仓库或站点。运行 `feed` 生成更新清单，上传包与签名后复核下载地址、文件哈希、升级和回滚。完整命令见作者指南。
+6. 分发时增加 MOD 版本号，已签名的包沿用原作者密钥。运行 `feed` 生成更新清单，把 ZIP 和更新清单发布到作者自己的仓库或站点，复核下载、验签、升级和回滚。完整命令见作者指南。
+
+## 申请官方目录收录
+
+先在作者自己的发布仓库公开 MOD 包和稳定的 HTTPS 更新清单，再用「MOD 投稿」表单提供名称、ID、版本、作者和主页、发布页、更新地址、公钥（签名包）、简介、实测版本和结果，以及资源许可或授权。按作者指南核对清单和签名后准备投稿，由用户授权提交。 [MOD 投稿表单](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml) · [投稿与审核步骤](https://github.com/betesla/pal4_inject/blob/main/docs/mod_author_guide.md#申请收录到官方目录)
+
+维护者审核通过后把条目加进官方目录。之后作者沿用原 MOD ID、更新地址和签名密钥独立发新版，玩家通过管理器更新。更新地址或公钥变更时，在原投稿 Issue 联系维护者。
 
 密钥只在本机打包时使用。MOD 包、测试夹具、日志和发布附件中保留公钥及签名即可。

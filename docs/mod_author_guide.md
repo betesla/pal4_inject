@@ -59,10 +59,17 @@ SDK 头文件是 `include/pal4mods/host.h`。Win32 x86 DLL 使用 `__cdecl`，�
 python tools/p4mod.py feed ./my-mod.p4mod.zip --url "https://example.org/releases/my-mod.p4mod.zip" --private-key ./author.p4key --notes-file ./changes.md --output ./update.json
 ```
 
-在 GitHub Release、Gitee Release 或自己的服务器上先上传 ZIP，再上传 `update.json.sig` 与 `update.json`。应以平台实际可下载的 HTTPS 附件地址为准，核对相同 ZIP 的哈希，并确认清单与附加签名可以通过作者设置的更新地址取得。首次进入官方目录时提交作者主页、更新源与公钥，之后由作者维护自己的发布。
+在 GitHub Release、Gitee Release 或自己的服务器上先上传供玩家下载的 ZIP，再公开 `update.json` 及签名包对应的 `update.json.sig`。使用无需登录的 HTTPS 直链，确认清单里的包链接、大小和 SHA-256 与实际下载一致。从「MOD 管理 → 其他来源 → 网络安装」粘贴清单地址，即可测试安装。
 
 管理器检查到新版后由玩家选择何时安装，退出游戏后切换安装版本。回滚从该 MOD 的历史版本中选择，适合确认兼容性问题。替换签名公钥时在管理器重新核对指纹。SPDX 声明和许可文件按源代码来源保留，SDK 新写示例与头文件使用 MIT，参考源码另附其自身许可。
 
 原生包的 `supports` 列出逐一验证过的版本 ID，例如 `["pal4_rw_11"]`。独占能力需要写入已签名清单的 `claims` 并在注册阶段申请，管理器会拒绝同时启用声明相同独占标识的 MOD。公共 ABI 提供回调和仲裁。新的原版入口需要由宿主提供可测试的公共事件或操作。
 
 原生 MOD 若另有直接修改原程序代码的操作，应在已签名清单的 `patch_ranges` 逐项声明覆盖区间。每项填写 `build`（`supports` 中的版本 ID）、`rva`（从 EXE 映像基址起算的偏移，至少 4096）和 `size`（修改字节数，大于 0）。偏移和长度使用 JSON 十进制整数，`rva + size` 至多为 4294967296，每包至多声明 256 项。相同版本的两个 MOD 若声明区间重叠，管理器会提示冲突。仅订阅宿主回调的 MOD 无需填写宿主自身接管的区间。
+
+## 申请收录到官方目录
+
+1. **在自己的仓库发布。** 用自己的 MOD ID 打包并上传 ZIP。准备一个可长期复用的 HTTPS 更新清单地址。签名包用作者密钥签发包和清单，并将清单签名放在清单 URL 后加 `.sig` 的位置。先用管理器测试网络安装、启用和功能表现。
+2. **提交投稿表单。** 填写 MOD 名称、ID、当前版本、作者和主页、作者的发布页、HTTPS 更新清单、简介、已实测的游戏版本和 PAL4Plus 版本、测试步骤与结果，以及代码和资源的来源或许可。签名包填入 `mod.json` 中的 `public_key`。私钥留在作者本机。 [提交 MOD 投稿](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml)
+3. **等待维护者审核。** 维护者核对 ID、作者信息、许可、兼容范围和实际下载，核验清单与包的哈希、签名及公钥，再在隔离目录试装。审核通过后，维护者把 MOD 信息和更新源登记到 Gitee 的 `mod-catalog` 分支的 `catalog-v2.json`，并从管理器验证条目可显示和安装。 [官方目录](https://gitee.com/betesla/pal4_inject/tree/mod-catalog)
+4. **自行发布后续版本。** 沿用 MOD ID、更新清单地址和签名密钥，提高版本号，在自己的发布仓库上传新 ZIP 并替换清单和签名。玩家下载与检查更新时读取作者的清单，日常发新版无需重提收录申请。若要更换更新地址或签名公钥，在原投稿 Issue 联系维护者重新核验。
