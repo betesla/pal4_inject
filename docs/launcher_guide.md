@@ -1,5 +1,7 @@
 # PAL4Plus（P4P）使用说明
 
+本文适用于 v0.2.x 整合包。当前 `PAL4Mods.exe` 的安装、游戏配置和 MOD 管理见 [MOD 宿主](mod_host.md)。
+
 双击 `PAL4Plus.exe` 会打开中文启动器。所有常用配置都在游戏启动前保存，runtime DLL 不再创建游戏内控制面板。
 
 启动器左侧分为 `游戏 / 视频 / 音频 / 控制 / 其他 MOD / 反馈 Bug / 高级`。

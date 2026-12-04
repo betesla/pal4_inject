@@ -23,10 +23,11 @@ MAX_PACKAGE = 256 * 1024 * 1024
 MAX_PAYLOAD = 512 * 1024 * 1024
 MAX_ENTRIES = 10_000
 OFFICIAL_FEATURES = {
-    "widescreen", "borderless", "graphics", "gamepad", "dialogue_volume",
-    "camera_pitch", "gamepatch", "cs_scripts", "steamvr", "four_party",
+    "widescreen", "graphics", "gamepad", "dialogue_volume",
+    "cs_scripts", "steamvr", "four_party",
 }
 STEAMVR_SUPPORT = {"bin/openvr_api.dll", "bin/OPENVR_LICENSE.txt", "bin/vr_probe.exe"}
+CS_SCRIPT_DIRECTORY = "gamedata/editData/script/"
 
 
 def json_bytes(value):
@@ -118,9 +119,8 @@ def validate_manifest(manifest):
     elif kind == "official":
         require(feature in OFFICIAL_FEATURES and mod_id == "pal4plus." + feature,
                 "Official id must match a registered feature.")
-        if entry:
-            require(entry == f"bin/{feature}.dll",
-                    "An official entry DLL must be named bin/<feature>.dll.")
+        require(entry == f"bin/{feature}.dll",
+                "An official MOD requires an entry DLL named bin/<feature>.dll.")
     if kind != "official":
         require(not feature and not mod_id.startswith("pal4plus."), "Only official MODs may use official IDs.")
     if kind == "content":
@@ -132,10 +132,19 @@ def validate_payload(manifest, paths):
     if entry:
         require(entry in paths, "The entry DLL is missing from the payload.")
     if manifest["kind"] == "official":
-        allowed = set(STEAMVR_SUPPORT) if manifest["feature"] == "steamvr" else set()
-        if entry:
-            allowed.add(entry)
-        require(set(paths) <= allowed, "Official packages can contain only their adapter and SteamVR dependencies.")
+        allowed = {entry}
+        if manifest["feature"] == "steamvr":
+            allowed.update(STEAMVR_SUPPORT)
+        if manifest["feature"] == "cs_scripts":
+            allowed.update(path for path in paths if is_cs_script(path))
+        require(set(paths) <= allowed, "Official package contains files outside the locations allowed for its feature.")
+
+
+def is_cs_script(path):
+    if not path.startswith(CS_SCRIPT_DIRECTORY):
+        return False
+    name = path[len(CS_SCRIPT_DIRECTORY):]
+    return len(name) > 3 and "/" not in name and name.lower().endswith(".cs")
 
 
 def validate_x86_dll(path):
@@ -261,7 +270,7 @@ def create_package(manifest, payload_root, output, private_key=None):
     kind = manifest["kind"]
     paths = collect_payload(payload_root, kind)
     validate_payload(manifest, paths)
-    if kind == "native" or (kind == "official" and manifest.get("entry")):
+    if kind in ("native", "official"):
         require(private_key is not None, "A MOD containing an entry DLL requires a signing key.")
         validate_x86_dll(paths[manifest["entry"]])
     manifest["files"] = [
@@ -309,12 +318,10 @@ def inspect_package(path):
         validate_manifest(manifest)
         key = manifest.get("public_key")
         validate_payload(manifest, {entry["path"] for entry in manifest["files"]})
+        require(key or manifest["kind"] == "content", "ZIP contains an unsigned entry DLL.")
         if key:
             require(archive.getinfo("mod.sig").file_size == 64, "Invalid P-256 signature size.")
             verify_signature(raw, archive.read("mod.sig"), key)
-        else:
-            require(manifest["kind"] != "native" and not (
-                manifest["kind"] == "official" and manifest.get("entry")), "ZIP contains an unsigned entry DLL.")
         expected = {"mod.json", "mod.sig"} if key else {"mod.json"}
         for entry in manifest["files"]:
             path = entry["path"]

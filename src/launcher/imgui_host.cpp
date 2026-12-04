@@ -1,9 +1,14 @@
 #include "imgui_host.h"
 
 #include <d3d9.h>
+#include <dwmapi.h>
+#include <wincodec.h>
+#include <wrl/client.h>
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <vector>
+#include "launcher_resources.h"
 #include "pal4inject/sdl_gamepad.h"
 
 #include "imgui.h"
@@ -26,6 +31,67 @@ bool g_device_lost = false;
 UINT g_resize_width = 0;
 UINT g_resize_height = 0;
 D3DPRESENT_PARAMETERS g_present_parameters{};
+
+class ComApartment {
+public:
+    ComApartment() : status_(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)) {}
+    ~ComApartment() { if (SUCCEEDED(status_)) CoUninitialize(); }
+    bool Available() const { return SUCCEEDED(status_) || status_ == RPC_E_CHANGED_MODE; }
+
+private:
+    HRESULT status_;
+};
+
+Microsoft::WRL::ComPtr<IDirect3DTexture9> ReadImageTexture(
+    const ImGuiImageResource& image_resource) {
+    const auto module = GetModuleHandleW(nullptr);
+    constexpr WORD raw_resource = 10;  // RT_RCDATA used with FindResourceW.
+    const auto resource = FindResourceW(module, MAKEINTRESOURCEW(image_resource.id), MAKEINTRESOURCEW(raw_resource));
+    if (!resource) return {};
+    auto* bytes = static_cast<BYTE*>(LockResource(LoadResource(module, resource)));
+    const DWORD size = SizeofResource(module, resource);
+    if (!bytes || !size) return {};
+
+    ComApartment apartment;
+    if (!apartment.Available()) return {};
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                IID_PPV_ARGS(factory.GetAddressOf()))) ||
+        FAILED(factory->CreateStream(stream.GetAddressOf())) ||
+        FAILED(stream->InitializeFromMemory(bytes, size)) ||
+        FAILED(factory->CreateDecoderFromStream(stream.Get(), &GUID_VendorMicrosoft,
+                WICDecodeMetadataCacheOnDemand, decoder.GetAddressOf())) ||
+        FAILED(decoder->GetFrame(0, frame.GetAddressOf())) ||
+        FAILED(factory->CreateFormatConverter(converter.GetAddressOf())) ||
+        FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGRA,
+                WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) return {};
+
+    const auto& region = image_resource.region;
+    const WICRect clip{static_cast<INT>(region.left), static_cast<INT>(region.top),
+        static_cast<INT>(region.right - region.left), static_cast<INT>(region.bottom - region.top)};
+    UINT width = 0;
+    UINT height = 0;
+    if (clip.X < 0 || clip.Y < 0 || clip.Width <= 0 || clip.Height <= 0 ||
+        FAILED(converter->GetSize(&width, &height)) ||
+        static_cast<UINT>(region.right) > width || static_cast<UINT>(region.bottom) > height) return {};
+
+    ComPtr<IDirect3DTexture9> texture;
+    D3DLOCKED_RECT lock{};
+    if (FAILED(g_device->CreateTexture(static_cast<UINT>(clip.Width), static_cast<UINT>(clip.Height), 1,
+                0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, texture.GetAddressOf(), nullptr)) ||
+        FAILED(texture->LockRect(0, &lock, nullptr, 0))) return {};
+    const auto stride = static_cast<UINT>(lock.Pitch);
+    const auto copied = converter->CopyPixels(&clip, stride, stride * static_cast<UINT>(clip.Height),
+        static_cast<BYTE*>(lock.pBits));
+    texture->UnlockRect(0);
+    if (FAILED(copied)) return {};
+    return texture;
+}
 
 struct LauncherGamepad {
     SdlGamepad device;
@@ -178,28 +244,97 @@ LRESULT WINAPI HostWindowProc(
     return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
+ImVec4 Tint(unsigned rgb, float alpha = 1.0F) {
+    constexpr float channel = 1.0F / 255.0F;
+    return {static_cast<float>((rgb >> 16) & 0xff) * channel,
+            static_cast<float>((rgb >> 8) & 0xff) * channel,
+            static_cast<float>(rgb & 0xff) * channel, alpha};
+}
+
 void ConfigureStyle(const float dpi_scale) {
     ImGui::StyleColorsDark();
     auto& style = ImGui::GetStyle();
-    style.WindowRounding = 10.0F;
-    style.ChildRounding = 8.0F;
-    style.FrameRounding = 6.0F;
-    style.PopupRounding = 6.0F;
-    style.ScrollbarRounding = 8.0F;
+    style.WindowRounding = 12.0F;
+    style.ChildRounding = 11.0F;
+    style.FrameRounding = 7.0F;
+    style.PopupRounding = 9.0F;
+    style.TabRounding = 7.0F;
+    style.ScrollbarRounding = 7.0F;
     style.WindowPadding = {18.0F, 16.0F};
     style.FramePadding = {10.0F, 7.0F};
     style.ItemSpacing = {10.0F, 9.0F};
-    style.Colors[ImGuiCol_WindowBg] = ImVec4(0.055F, 0.067F, 0.090F, 1.0F);
-    style.Colors[ImGuiCol_ChildBg] = ImVec4(0.075F, 0.090F, 0.120F, 1.0F);
-    style.Colors[ImGuiCol_Header] = ImVec4(0.12F, 0.28F, 0.36F, 1.0F);
-    style.Colors[ImGuiCol_HeaderHovered] = ImVec4(0.16F, 0.38F, 0.48F, 1.0F);
-    style.Colors[ImGuiCol_HeaderActive] = ImVec4(0.18F, 0.45F, 0.56F, 1.0F);
-    style.Colors[ImGuiCol_Button] = ImVec4(0.10F, 0.36F, 0.45F, 1.0F);
-    style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.13F, 0.47F, 0.58F, 1.0F);
-    style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.10F, 0.31F, 0.39F, 1.0F);
-    style.Colors[ImGuiCol_CheckMark] = ImVec4(0.30F, 0.88F, 0.86F, 1.0F);
+    style.CellPadding = {8.0F, 3.0F};
+    style.FrameBorderSize = 1.0F;
+    auto* const colors = style.Colors;
+    colors[ImGuiCol_Text] = Tint(0xf3f1ee);
+    colors[ImGuiCol_TextDisabled] = Tint(0xa8a7ae);
+    colors[ImGuiCol_TextLink] = Tint(0xd8c098);
+    colors[ImGuiCol_WindowBg] = Tint(0x1a1a1d, 0.30F);
+    colors[ImGuiCol_ChildBg] = Tint(0x202024, 0.93F);
+    colors[ImGuiCol_PopupBg] = Tint(0x252529);
+    colors[ImGuiCol_Border] = Tint(0x68676a, 0.58F);
+    colors[ImGuiCol_Separator] = Tint(0x636268, 0.55F);
+    colors[ImGuiCol_FrameBg] = Tint(0x303034);
+    colors[ImGuiCol_FrameBgHovered] = Tint(0x434247);
+    colors[ImGuiCol_FrameBgActive] = Tint(0x514e55);
+    colors[ImGuiCol_Header] = Tint(0x3c3a40);
+    colors[ImGuiCol_HeaderHovered] = Tint(0x47454a);
+    colors[ImGuiCol_HeaderActive] = Tint(0x505056);
+    colors[ImGuiCol_Button] = Tint(0x353438);
+    colors[ImGuiCol_ButtonHovered] = Tint(0x48464a);
+    colors[ImGuiCol_ButtonActive] = Tint(0x525055);
+    colors[ImGuiCol_CheckMark] = Tint(0xe7ca99);
+    colors[ImGuiCol_SliderGrab] = Tint(0xd3b68b);
+    colors[ImGuiCol_SliderGrabActive] = Tint(0xf0d4a5);
+    colors[ImGuiCol_Tab] = Tint(0x262629);
+    colors[ImGuiCol_TabHovered] = Tint(0x403e43);
+    colors[ImGuiCol_TabSelected] = Tint(0x39373d);
+    colors[ImGuiCol_TabSelectedOverline] = Tint(0xd0b68f);
+    colors[ImGuiCol_TabDimmed] = Tint(0x252529);
+    colors[ImGuiCol_TabDimmedSelected] = Tint(0x333236);
+    colors[ImGuiCol_TabDimmedSelectedOverline] = Tint(0xa59175);
+    colors[ImGuiCol_TableHeaderBg] = Tint(0x333236);
+    colors[ImGuiCol_TableBorderStrong] = Tint(0x48474c);
+    colors[ImGuiCol_TableBorderLight] = Tint(0x38383c);
+    colors[ImGuiCol_TableRowBgAlt] = Tint(0x2a292d);
+    colors[ImGuiCol_TextSelectedBg] = Tint(0x7e7199, 0.46F);
+    colors[ImGuiCol_NavCursor] = Tint(0xc1b2ed);
+    colors[ImGuiCol_TitleBg] = Tint(0x222225);
+    colors[ImGuiCol_TitleBgActive] = Tint(0x333236);
+    colors[ImGuiCol_TitleBgCollapsed] = Tint(0x222225);
+    colors[ImGuiCol_ScrollbarBg] = Tint(0x1b1b1d, 0.72F);
+    colors[ImGuiCol_ScrollbarGrab] = Tint(0x535257);
+    colors[ImGuiCol_ScrollbarGrabHovered] = Tint(0x67656a);
+    colors[ImGuiCol_ScrollbarGrabActive] = Tint(0x78767c);
+    colors[ImGuiCol_ModalWindowDimBg] = Tint(0x111113, 0.67F);
     style.ScaleAllSizes(dpi_scale);
     style.FontScaleDpi = dpi_scale;
+}
+
+void ConfigureWindowChrome(HWND hwnd) {
+    constexpr BOOL dark_title = TRUE;
+    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_title, sizeof(dark_title));
+    constexpr COLORREF caption = RGB(35, 35, 38);
+    constexpr COLORREF text = RGB(237, 232, 225);
+    constexpr COLORREF border = RGB(70, 69, 72);
+    DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
+    DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text, sizeof(text));
+    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border, sizeof(border));
+}
+
+void DrawLauncherBackdrop() {
+    const ImGuiViewport* const viewport = ImGui::GetMainViewport();
+    auto* const draw = ImGui::GetBackgroundDrawList();
+    const ImVec2 origin = viewport->Pos;
+    const ImVec2 limit{origin.x + viewport->Size.x, origin.y + viewport->Size.y};
+    draw->AddRectFilledMultiColor(origin, limit, IM_COL32(52, 51, 54, 255),
+        IM_COL32(34, 34, 37, 255), IM_COL32(16, 16, 18, 255), IM_COL32(26, 26, 28, 255));
+    for (int stripe = 0; stripe < 8; ++stripe) {
+        const float offset = static_cast<float>(stripe) * 17.0F;
+        draw->AddLine({limit.x - viewport->Size.x * 0.38F + offset, origin.y},
+            {limit.x + offset, origin.y + viewport->Size.y * 0.56F},
+            IM_COL32(239, 228, 218, 12), 1.0F);
+    }
 }
 
 void LoadLauncherFont(ImGuiIO& io) {
@@ -232,6 +367,7 @@ bool RunImGuiHost(
     const wchar_t* const title,
     const int client_width,
     const int client_height,
+    const std::span<const ImGuiImageResource> image_resources,
     const ImGuiFrameCallback frame_callback,
     void* const context,
     std::wstring* const error) {
@@ -245,19 +381,21 @@ bool RunImGuiHost(
     ImGui_ImplWin32_EnableDpiAwareness();
     const float dpi_scale = ImGui_ImplWin32_GetDpiScaleForMonitor(
         MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY));
+    const auto module = GetModuleHandleW(nullptr);
+    const auto icon = LoadIconW(module, MAKEINTRESOURCEW(IDI_PAL4_INJECT_ICON));
     WNDCLASSEXW window_class{
         sizeof(WNDCLASSEXW),
         CS_CLASSDC,
         &HostWindowProc,
         0,
         0,
-        GetModuleHandleW(nullptr),
-        nullptr,
+        module,
+        icon,
         nullptr,
         nullptr,
         nullptr,
         L"PAL4InjectImGuiLauncher",
-        nullptr,
+        icon,
     };
     RegisterClassExW(&window_class);
 
@@ -289,6 +427,7 @@ bool RunImGuiHost(
         return false;
     }
 
+    ConfigureWindowChrome(hwnd);
     ShowWindow(hwnd, SW_SHOWDEFAULT);
     UpdateWindow(hwnd);
     IMGUI_CHECKVERSION();
@@ -302,6 +441,12 @@ bool RunImGuiHost(
     LoadLauncherFont(io);
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX9_Init(g_device);
+    std::vector<Microsoft::WRL::ComPtr<IDirect3DTexture9>> textures(image_resources.size());
+    std::vector<void*> images(image_resources.size());
+    for (std::size_t i = 0; i < image_resources.size(); ++i) {
+        textures[i] = ReadImageTexture(image_resources[i]);
+        images[i] = textures[i].Get();
+    }
 
     // SdlGamepad explicitly polls after pumping events. Disable SDL's
     // automatic joystick poll for this launcher process.
@@ -348,7 +493,8 @@ bool RunImGuiHost(
         ImGui_ImplWin32_NewFrame();
         UpdateLauncherGamepad(gamepad, GetForegroundWindow() == hwnd);
         ImGui::NewFrame();
-        if (!frame_callback(hwnd, context)) {
+        DrawLauncherBackdrop();
+        if (!frame_callback(images, context)) {
             done = true;
         }
 
@@ -356,7 +502,7 @@ bool RunImGuiHost(
         g_device->SetRenderState(D3DRS_ZENABLE, FALSE);
         g_device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
         g_device->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
-        g_device->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_XRGB(9, 11, 15), 1.0F, 0);
+        g_device->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_XRGB(23, 23, 25), 1.0F, 0);
         if (SUCCEEDED(g_device->BeginScene())) {
             ImGui::Render();
             ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
@@ -370,6 +516,7 @@ bool RunImGuiHost(
     ImGui_ImplDX9_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
+    textures.clear();
     CleanupDevice();
     if (IsWindow(hwnd)) {
         DestroyWindow(hwnd);

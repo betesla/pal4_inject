@@ -32,7 +32,11 @@ HMODULE CurrentModuleHandle() {
 }  // namespace
 
 std::filesystem::path PackagedPayloadDirectory(const std::filesystem::path& install_dir) {
-    return install_dir / "pal4_inject";
+    return install_dir / kModDataDirectoryName;
+}
+
+std::filesystem::path InstalledModsDirectory(const std::filesystem::path& game_dir) {
+    return PackagedPayloadDirectory(game_dir) / L"packages";
 }
 
 std::filesystem::path PackagedRuntimeDllPath(const std::filesystem::path& install_dir) {
@@ -46,6 +50,7 @@ std::filesystem::path PackagedCliPath(const std::filesystem::path& install_dir) 
 bool IsLauncherExecutableName(const std::filesystem::path& path) {
     const auto filename = LowerAscii(path.filename().string());
     return filename == LowerAscii(kLauncherExecutableName) ||
+        filename == LowerAscii(kPreviousLauncherExecutableName) ||
         filename == LowerAscii(kLegacyLauncherExecutableName);
 }
 
@@ -66,8 +71,12 @@ std::filesystem::path InjectDataDirectory() {
         return module_dir;
     }
 
-    if (IsLauncherExecutableName(std::filesystem::path(std::string(buffer, len)))) {
-        return module_dir / "pal4_inject";
+    const auto executable = std::filesystem::path(std::string(buffer, len));
+    if (LowerAscii(executable.filename().string()) == LowerAscii(kLauncherExecutableName)) {
+        return PackagedPayloadDirectory(module_dir);
+    }
+    if (IsLauncherExecutableName(executable)) {
+        return module_dir / kLegacyDataDirectoryName;
     }
     return module_dir;
 }

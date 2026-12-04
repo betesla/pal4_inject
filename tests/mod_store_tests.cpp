@@ -1,7 +1,7 @@
 #include "../src/mods/store.h"
 #include "../src/launcher/update_client.h"
 #include "../src/launcher/update_manifest.h"
-#include "pal4inject/inject_settings.h"
+#include "../src/mods/panel.h"
 
 #include <algorithm>
 #include <array>
@@ -136,6 +136,15 @@ void TestInstall() {
     mods::Store store(fixture.root, transport);
     const std::string source = "https://example.invalid/update.json";
     const std::string url = "https://example.invalid/mod.zip";
+    const std::string catalog = "https://example.invalid/catalog.json";
+    transport->documents[catalog] = Json{{"schema", 1}, {"entries", Json::array({
+        {{"id", "pal4plus.gamepatch"}, {"update_url", source}},
+        {{"id", "pal4plus.widescreen"}, {"update_url", source}},
+        {{"id", "test.alpha"}, {"update_url", source}},
+    })}}.dump();
+    const auto entries = store.ReadCatalog(catalog);
+    Check(entries.size() == 2 && entries[0].id == "pal4plus.widescreen" && entries[1].id == "test.alpha",
+        "unsupported official MOD shown in catalog");
     auto alpha = Document("test.alpha");
     alpha["update_url"] = source;
     alpha["panel"] = Json::array({{{"fields", Json::array({
@@ -178,6 +187,87 @@ void TestInstall() {
     Write(malicious, Zip({{"mod.json", alpha.dump()}, {"gamedata/../../escape", "oops"}}));
     Rejects([&] { store.InspectPackage(malicious); }, "ZIP traversal accepted");
     Check(!fs::exists(fixture.root / L"escape"), "ZIP escaped stage");
+}
+
+void TestHostProvisioningOnEnable() {
+    Fixture fixture;
+    int provision_calls = 0;
+    bool provision_fails = true;
+    mods::Store store(fixture.root, {}, [&] {
+        ++provision_calls;
+        if (provision_fails) throw std::runtime_error("injected host provisioning failure");
+    });
+    const auto package = fixture.root / L"content.zip";
+    Write(package, Package(Document("test.provision")));
+    store.InstallPackage(package);
+    Check(provision_calls == 0 && !store.List().at(0).enabled, "disabled package install provisioned the host");
+
+    Rejects([&] { store.SetEnabled("test.missing", true); }, "missing MOD accepted for enabling");
+    Check(provision_calls == 0, "invalid enable provisioned the host");
+    Rejects([&] { store.SetEnabled("test.provision", true); }, "failed provisioning accepted while enabling");
+    Check(provision_calls == 1 && !store.List().at(0).enabled, "failed provisioning changed the enable flag");
+
+    provision_fails = false;
+    store.SetEnabled("test.provision", true);
+    Check(provision_calls == 2 && store.List().at(0).enabled, "successful provisioning did not enable MOD");
+    provision_fails = true;
+    store.SetEnabled("test.provision", false);
+    Check(provision_calls == 2 && !store.List().at(0).enabled, "disabling a MOD provisioned the host");
+}
+
+void TestUninstall() {
+    Fixture fixture;
+    mods::Store store(fixture.root);
+    auto document = Document("test.remove");
+    document["panel"] = Json::array({{{"fields", Json::array({
+        {{"id", "volume"}, {"label", "Volume"}, {"type", "int"}, {"default", 100}, {"min", 0}, {"max", 300}}
+    })}}});
+    const auto first = fixture.root / L"first.zip";
+    const auto second = fixture.root / L"second.zip";
+    const auto other = fixture.root / L"other.zip";
+    Write(first, Package(document));
+    document["version"] = "1.1.0";
+    Write(second, Package(document));
+    Write(other, Package(Document("test.keep")));
+    store.InstallPackage(first);
+    store.InstallPackage(second);
+    store.InstallPackage(other);
+    store.SetEnabled("test.remove", true);
+    store.WriteSettings("test.remove", Json{{"volume", 80}});
+
+    const auto installed = store.List();
+    Check(installed.size() == 2 && installed[0].previous_version == "1.0.0", "uninstall fixture has no previous version");
+    const auto versions = installed[0].directory.parent_path();
+    const auto settings = versions.parent_path() / L"settings.json";
+    const auto state_path = versions.parent_path().parent_path() / L"state.json";
+    const auto locked_state = CreateFileW(state_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    Check(locked_state != INVALID_HANDLE_VALUE, "unable to block the uninstall state commit");
+    bool refused = false;
+    try { store.Uninstall("test.remove", true); } catch (const std::exception&) { refused = true; }
+    CloseHandle(locked_state);
+    Check(refused && fs::exists(versions / L"1.0.0") && fs::exists(versions / L"1.1.0") &&
+          store.ReadSettings("test.remove").at("volume") == 80 && store.List()[0].enabled,
+          "failed uninstall did not restore versions, settings and state");
+
+    document["name"] = "Changed same-version package";
+    Write(second, Package(document));
+    Rejects([&] { store.InstallPackage(second); }, "same-version package changed before uninstall");
+    store.Uninstall("test.remove");
+    const auto remaining = store.List();
+    Check(remaining.size() == 1 && remaining[0].manifest.id == "test.keep" &&
+          !fs::exists(versions) && fs::is_regular_file(settings), "uninstall removed incorrect files or order state");
+    Rejects([&] { store.Rollback("test.remove"); }, "uninstalled version was still available for rollback");
+
+    store.InstallPackage(second);
+    const auto reinstalled = store.List();
+    Check(reinstalled.size() == 2 && reinstalled[1].manifest.name == "Changed same-version package" &&
+          reinstalled[1].previous_version.empty() && !reinstalled[1].enabled &&
+          reinstalled[1].settings.at("volume") == 80, "fresh reinstall did not preserve only the settings");
+    store.Uninstall("test.remove", true);
+    Check(!fs::exists(versions) && !fs::exists(settings), "purge left uninstall files behind");
+    store.InstallPackage(second);
+    Check(store.ReadSettings("test.remove").empty(), "purged settings reappeared after reinstall");
 }
 
 class AuthorKey {
@@ -338,6 +428,15 @@ void TestOfficialBundleApproval() {
     auto wide = Document("pal4plus.widescreen");
     wide["kind"] = "official";
     wide["feature"] = "widescreen";
+    Rejects([&] { mods::ParseManifest(wide.dump()); }, "manifest-only official package accepted");
+    const std::string wide_entry = "bin/widescreen.dll";
+    wide["entry"] = wide_entry;
+    wide["public_key"] = author.Public();
+    wide["files"] = Json::array({{{"path", wide_entry}, {"size", fs::file_size(payload)},
+        {"sha256", updater::Sha256(payload)}}});
+    const auto wide_bytes = wide.dump();
+    const auto wide_adapter = Zip({{"mod.json", wide_bytes}, {"mod.sig", author.Sign(wide_bytes)},
+        {wide_entry, "test official adapter"}});
     const std::string entry = "bin/four_party.dll";
     auto four = Document("pal4plus.four_party");
     four["kind"] = "official";
@@ -356,19 +455,19 @@ void TestOfficialBundleApproval() {
         const auto bytes = four.dump();
         const auto adapter = Zip({{"mod.json", bytes}, {"mod.sig", key.Sign(bytes)},
             {entry, "test official adapter"}});
-        Write(suite, Zip({{"a.p4mod.zip", Package(wide)}, {"b.p4mod.zip", adapter}}));
+        Write(suite, Zip({{"a.p4mod.zip", wide_adapter}, {"b.p4mod.zip", adapter}}));
     };
     write_suite(author);
     const auto inspected = store.InspectBundle(suite);
     Check(inspected.size() == 2 && inspected[1].entry == entry && inspected[1].public_key == author.Public(),
         "signed official adapter inspection failed");
     Rejects([&] { store.InstallBundle(suite); }, "official executable installed without author approval");
-    Rejects([&] { store.InstallBundle(suite, {{"pal4plus.four_party", rotated.Public()}}); },
+    Rejects([&] { store.InstallBundle(suite, {{"pal4plus.widescreen", author.Public()}, {"pal4plus.four_party", rotated.Public()}}); },
         "official executable accepted an unapproved key");
     Check(store.List().empty(), "rejected bundle published MOD state");
-    Check(!fs::exists(fixture.root / L"pal4_inject/mods/pal4plus.widescreen/versions/1.0.0"),
-        "unsigned package promoted before validating full bundle");
-    store.InstallBundle(suite, {{"pal4plus.four_party", author.Public()}});
+    Check(!fs::exists(fixture.root / L"mods/packages/pal4plus.widescreen/versions/1.0.0"),
+        "package promoted before validating full bundle");
+    store.InstallBundle(suite, {{"pal4plus.widescreen", author.Public()}, {"pal4plus.four_party", author.Public()}});
     Check(store.List().size() == 2 && store.PinnedKey("pal4plus.four_party") == author.Public(),
         "approved official key was not pinned");
     store.InstallBundle(suite);
@@ -377,10 +476,10 @@ void TestOfficialBundleApproval() {
     four["public_key"] = rotated.Public();
     write_suite(rotated);
     Rejects([&] { store.InstallBundle(suite); }, "official executable key rotated without approval");
-    const auto rotated_version = fixture.root / L"pal4_inject/mods/pal4plus.four_party/versions/1.1.0";
+    const auto rotated_version = fixture.root / L"mods/packages/pal4plus.four_party/versions/1.1.0";
     Check(!fs::exists(rotated_version), "unapproved rotated payload was promoted");
 
-    const auto state_file = fixture.root / L"pal4_inject/mods/state.json";
+    const auto state_file = fixture.root / L"mods/packages/state.json";
     const HANDLE read_only = CreateFileW(state_file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     Check(read_only != INVALID_HANDLE_VALUE, "unable to lock bundle state fixture");
@@ -397,35 +496,100 @@ void TestOfficialBundleApproval() {
     Check(store.PinnedKey("pal4plus.four_party") == rotated.Public(), "approved rotation was not pinned");
 }
 
-void TestBundleMigration() {
+void TestOfficialCsResources() {
+    auto doc = Document("pal4plus.cs_scripts");
+    doc["kind"] = "official";
+    doc["feature"] = "cs_scripts";
+    doc["entry"] = "bin/cs_scripts.dll";
+    doc["public_key"] = std::string(128, 'a');
+    const auto file = [](const char* path) {
+        return Json{{"path", path}, {"size", 1u}, {"sha256", std::string(64, 'a')}};
+    };
+    doc["files"].push_back(file("bin/cs_scripts.dll"));
+    Check(mods::ParseManifest(doc.dump()).files.size() == 1, "adapter-only CS package rejected");
+    doc["files"].push_back(file("gamedata/editData/script/Music.CS"));
+    Check(mods::ParseManifest(doc.dump()).files.size() == 2, "official CS package resource rejected");
+
+    for (const auto* path : {"gamedata/editData/script/.cs", "gamedata/editData/script/music.csb",
+                            "gamedata/editData/script/sub/music.cs", "gamedata/scripts/Music.cs"}) {
+        auto invalid = doc;
+        invalid["files"][1]["path"] = path;
+        Rejects([&] { mods::ParseManifest(invalid.dump()); }, "invalid official CS resource accepted");
+    }
+    doc["id"] = "pal4plus.graphics";
+    doc["feature"] = "graphics";
+    doc["entry"] = "bin/graphics.dll";
+    doc["files"][0]["path"] = "bin/graphics.dll";
+    Rejects([&] { mods::ParseManifest(doc.dump()); }, "unrelated official MOD gained CS resource access");
+}
+
+void TestBundleDefaults() {
     Fixture fixture;
-    mods::Store store(fixture.root);
-    auto four = Document("pal4plus.four_party");
-    four["kind"] = "official"; four["feature"] = "four_party";
+    int provision_calls = 0;
+    bool provision_fails = true;
+    mods::Store store(fixture.root, {}, [&] {
+        ++provision_calls;
+        if (provision_fails) throw std::runtime_error("injected host provisioning failure");
+    });
+    AuthorKey author;
+    const auto payload = fixture.root / L"adapter.dll";
+    const std::string adapter = "test official adapter";
+    Write(payload, adapter);
+    const std::string entry = "bin/dialogue_volume.dll";
     auto sound = Document("pal4plus.dialogue_volume");
-    sound["kind"] = "official"; sound["feature"] = "dialogue_volume"; sound["default_enabled"] = true;
+    sound["kind"] = "official";
+    sound["feature"] = "dialogue_volume";
+    sound["default_enabled"] = true;
+    sound["entry"] = entry;
+    sound["public_key"] = author.Public();
+    sound["files"] = Json::array({{{"path", entry}, {"size", fs::file_size(payload)},
+        {"sha256", updater::Sha256(payload)}}});
     sound["panel"] = Json::array({{{"fields", Json::array({
         {{"id", "volume"}, {"label", "Volume"}, {"type", "int"}, {"default", 100}, {"min", 0}, {"max", 300}}
     })}}});
+    const auto bytes = sound.dump();
+    const auto sound_package = Zip({{"mod.json", bytes}, {"mod.sig", author.Sign(bytes)}, {entry, adapter}});
+    const auto single = fixture.root / L"sound.zip";
+    Write(single, sound_package);
     const auto suite = fixture.root / L"suite.zip";
-    Write(suite, Zip({{"four.p4mod.zip", Package(four)}, {"sound.p4mod.zip", Package(sound)}}));
-    fs::create_directories(fixture.root / L"pal4_inject");
-    const auto legacy_file = fixture.root / L"pal4_inject/inject_settings.ini";
-    pal4::inject::InjectPersistedSettings previous{};
-    previous.gi_talk_volume = 0.7F;
-    previous.four_party_combat = true;
-    std::string error;
-    Check(pal4::inject::SaveInjectPersistedSettings(legacy_file, previous, &error), "cannot create legacy settings");
-    const auto original_hash = updater::Sha256(legacy_file);
-    store.InstallBundle(suite);
-    Check(store.Active("pal4_rw_11").size() == 2, "legacy enable settings not migrated");
-    Check(store.ReadSettings("pal4plus.dialogue_volume").at("volume") == 70.F, "legacy volume not migrated");
-    store.SetEnabled("pal4plus.four_party", false);
+    Write(suite, Zip({{"sound.p4mod.zip", sound_package}}));
+    fs::create_directory(fixture.root / L"pal4_inject");
+    Write(fixture.root / L"pal4_inject/inject_settings.ini", "obsolete config");
+    const auto sound_version = fixture.root / L"mods/packages/pal4plus.dialogue_volume/versions/1.0.0";
+    const auto state_path = fixture.root / L"mods/packages/state.json";
+    const mods::AuthorApproval approval{"pal4plus.dialogue_volume", author.Public()};
+
+    Rejects([&] { store.InstallInitialBundle(suite, {}); }, "unapproved initial bundle installed");
+    Check(provision_calls == 0, "unapproved official bundle provisioned the host");
+    Rejects([&] { store.InstallPackage(single, approval); }, "failed provisioning accepted during single install");
+    Check(provision_calls == 1 && !fs::exists(sound_version) && store.List().empty(),
+        "failed provisioning promoted the single package");
+    Rejects([&] { store.InstallBundle(suite, {approval}); }, "failed provisioning accepted during bundle install");
+    Check(provision_calls == 2 && !fs::exists(sound_version) && store.List().empty(),
+        "failed provisioning promoted a bundle payload");
+    Check(!fs::exists(state_path), "failed installs prevented an initial seed");
+
+    provision_fails = false;
+    Check(store.InstallInitialBundle(suite, {approval}), "fresh store did not install the initial bundle");
+    const auto active = store.Active("pal4_rw_11");
+    Check(provision_calls == 3 && active.size() == 1, "bundle did not provision and apply package enable default");
+    Check(mods::ResolvePanelValues(active[0].manifest.panel, active[0].settings).at("volume") == 100,
+        "bundle did not apply package panel default");
+    store.SetEnabled("pal4plus.dialogue_volume", false);
     store.WriteSettings("pal4plus.dialogue_volume", Json{{"volume", 42}});
+    provision_fails = true;
     store.InstallBundle(suite);
-    Check(store.Active("pal4_rw_11").size() == 1, "repeat bundle replaced choice");
+    Check(provision_calls == 3 && store.Active("pal4_rw_11").empty(), "repeat bundle provisioned or replaced choice");
     Check(store.ReadSettings("pal4plus.dialogue_volume").at("volume") == 42, "repeat bundle replaced settings");
-    Check(updater::Sha256(legacy_file) == original_hash, "legacy config was modified");
+
+    const auto absent_bundle = fixture.root / L"absent-bundle.zip";
+    Check(!store.InstallInitialBundle(absent_bundle, {approval}) && provision_calls == 3 &&
+          store.Active("pal4_rw_11").empty() && store.ReadSettings("pal4plus.dialogue_volume").at("volume") == 42,
+          "existing state did not skip unpacking or preserve user settings during initial seeding");
+    store.Uninstall("pal4plus.dialogue_volume");
+    Check(fs::is_regular_file(state_path) && store.List().empty(), "uninstall did not preserve empty store state");
+    Check(!store.InstallInitialBundle(suite, {approval}) && !fs::exists(sound_version) && store.List().empty(),
+          "initial seed reinstalled a MOD after uninstall");
 }
 
 void TestPublishedCatalog(const std::string& url, const fs::path& previous_package) {
@@ -475,10 +639,13 @@ int main(int argc, char** argv) {
             return 0;
         }
         TestInstall();
-        TestBundleMigration();
+        TestHostProvisioningOnEnable();
+        TestUninstall();
+        TestBundleDefaults();
         TestDeclaredConflicts();
         TestSignature();
         TestOfficialBundleApproval();
+        TestOfficialCsResources();
         return 0;
     } catch (const std::exception& ex) {
         std::cerr << ex.what() << '\n';

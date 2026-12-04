@@ -7,7 +7,8 @@ param(
     [string]$BuildId,
     [string]$Notes,
     [string]$OfficialKey,
-    [string]$OfficialPackages
+    [string]$OfficialPackages,
+    [string]$CsScriptsArchive
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,5 +28,6 @@ if ($BuildId) { $options += @('--build-id', $BuildId) }
 if ($Notes) { $options += @('--notes', $Notes) }
 if ($OfficialKey) { $options += @('--official-key', $OfficialKey) }
 if ($OfficialPackages) { $options += @('--official-packages', $OfficialPackages) }
+if ($CsScriptsArchive) { $options += @('--cs-scripts-archive', $CsScriptsArchive) }
 & python @options
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

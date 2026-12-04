@@ -1,4 +1,5 @@
 #include "update_installer.h"
+#include "pal4inject/product_identity.h"
 #include <algorithm>
 #include <fstream>
 #include <set>
@@ -78,6 +79,21 @@ PROCESS_INFORMATION Start(const fs::path& executable, const std::vector<std::wst
     return process;
 }
 
+void RestartInstalledLauncher(const fs::path& root, const std::string_view original) {
+    for (const auto name : {original, std::string_view(kLauncherExecutableName),
+             std::string_view(kPreviousLauncherExecutableName)}) {
+        if (name != kLauncherExecutableName && name != kPreviousLauncherExecutableName) continue;
+        const auto path = root / fs::path(name);
+        CheckPath(root, path);
+        if (!fs::is_regular_file(path)) continue;
+        auto process = Start(path, {}, root);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        return;
+    }
+    throw std::runtime_error("找不到已安装的启动器。");
+}
+
 HANDLE LockInstallation(const fs::path& root) {
     const auto path = root / L".pal4plus-update/install.lock";
     CheckPath(root, path);
@@ -122,7 +138,9 @@ try {
     foreach ($entry in $archive.Entries) {
         $name = $entry.FullName
         if ($name.EndsWith('/')) {
-            if ($name -ne 'pal4_inject/') { throw 'Unexpected ZIP directory' }
+            if (($name -cne 'pal4_inject/' -and $name -cne 'mods/') -or !$expected.ContainsKey("${name}cli.exe")) {
+                throw 'Unexpected ZIP directory'
+            }
             continue
         }
         if (!$expected.ContainsKey($name) -or $seen.ContainsKey($name)) { throw 'Unexpected or duplicate ZIP entry' }
@@ -260,16 +278,25 @@ void InstallTransaction(const fs::path& root, const fs::path& stage, const Manif
     if (fs::exists(root / L".pal4plus-update/pending.json")) throw std::runtime_error("另一项更新尚未结束。");
     std::vector<std::string> paths = manifest.remove;
     for (const auto& file : manifest.files) paths.push_back(file.path);
+    std::vector<std::string_view> ownership_paths;
     if (manifest.schema_version == 2) {
         const auto proxy = root / L"d3d9.dll";
-        const auto owner = root / L"pal4_inject/proxy-owner";
+        const auto current_owner = root / fs::path(Wide(kHostProxyOwnerPath));
         CheckPath(root, proxy);
+        CheckPath(root, current_owner);
+        const bool has_current_owner = fs::exists(current_owner);
+        const auto owner = has_current_owner ? current_owner : root / fs::path(Wide(kPreviousHostProxyOwnerPath));
         CheckPath(root, owner);
         if (fs::exists(proxy) && (!fs::is_regular_file(owner) || Read(owner) != Sha256(proxy) + "\n")) {
             throw std::runtime_error("Existing d3d9.dll is not owned by this PAL4Plus installation.");
         }
-        if (std::find(paths.begin(), paths.end(), "pal4_inject/proxy-owner") == paths.end()) {
-            paths.push_back("pal4_inject/proxy-owner");
+        ownership_paths.push_back(HostProxyOwnerPath(manifest));
+        if (has_current_owner && ownership_paths.front() != kHostProxyOwnerPath) {
+            ownership_paths.push_back(kHostProxyOwnerPath);
+        }
+        for (const auto path : ownership_paths) {
+            CheckPath(root, fs::path((root / fs::path(Wide(path))).wstring() + L".tmp"));
+            if (std::find(paths.begin(), paths.end(), path) == paths.end()) paths.emplace_back(path);
         }
     }
     Json entries = Json::array();
@@ -293,13 +320,15 @@ void InstallTransaction(const fs::path& root, const fs::path& stage, const Manif
         // Update the launcher last. Each individual replacement is atomic;
         // the journal makes a partial multi-file update recoverable.
         auto files = manifest.files;
-        std::stable_sort(files.begin(), files.end(), [](const File& a, const File& b) {
-            return (a.path == "PAL4Plus.exe") < (b.path == "PAL4Plus.exe");
+        const auto launcher = LauncherFileName(manifest);
+        std::stable_sort(files.begin(), files.end(), [launcher](const File& a, const File& b) {
+            return (a.path == launcher) < (b.path == launcher);
         });
         for (const auto& file : files) Replace(stage / L"payload" / fs::path(Wide(file.path)), root / fs::path(Wide(file.path)));
         for (const auto& path : manifest.remove) fs::remove(root / fs::path(Wide(path)));
-        if (manifest.schema_version == 2) {
-            Write(root / L"pal4_inject/proxy-owner", Sha256(root / L"d3d9.dll") + "\n");
+        if (!ownership_paths.empty()) {
+            const auto hash = Sha256(root / L"d3d9.dll") + "\n";
+            for (const auto path : ownership_paths) Write(root / fs::path(Wide(path)), hash);
         }
         auto journal = ReadJournal(root, stage);
         journal["phase"] = "installed";
@@ -376,15 +405,21 @@ bool RecoverInterruptedUpdate(const fs::path& root) {
 void LaunchInstaller(const fs::path& root, const fs::path& stage) {
     CheckStage(root, stage);
     const auto helper = stage / L"updater.exe";
+    const auto job = stage / L"job.json";
+    auto launcher = Utf8(ExecutablePath().filename().wstring());
+    if (fs::exists(stage / L"journal.json") && fs::exists(job)) {
+        launcher = Json::parse(Read(job)).value("launcher", launcher);
+    }
     fs::copy_file(ExecutablePath(), helper, fs::copy_options::overwrite_existing);
-    Write(stage / L"job.json", Json{{"parent_pid", GetCurrentProcessId()}}.dump());
-    auto process = Start(helper, {L"--apply-update", (stage / L"job.json").wstring()}, root, true);
+    Write(job, Json{{"parent_pid", GetCurrentProcessId()}, {"launcher", launcher}}.dump());
+    auto process = Start(helper, {L"--apply-update", job.wstring()}, root, true);
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
 }
 
 int RunInstaller(const fs::path& job_path, const std::function<void(const std::wstring&)>& report_error) {
     fs::path root, stage;
+    std::string original_launcher;
     bool installed = false;
     bool new_ready = false;
     Handle installation_lock;
@@ -392,15 +427,20 @@ int RunInstaller(const fs::path& job_path, const std::function<void(const std::w
         stage = job_path.parent_path();
         root = RootFromStage(stage);
         const auto job = Json::parse(Read(job_path));
+        original_launcher = job.value("launcher", std::string{});
         Handle parent{OpenProcess(SYNCHRONIZE, FALSE, job.at("parent_pid").get<DWORD>())};
         if (parent.value && WaitForSingleObject(parent.value, 30000) != WAIT_OBJECT_0)
             throw std::runtime_error("启动器未退出，更新已取消。");
         installation_lock.value = LockInstallation(root);
         if (fs::exists(stage / L"journal.json")) {
             const auto phase = ReadJournal(root, stage).at("phase").get<std::string>();
-            if (phase != "committed") RollbackTransaction(root, stage);
-            auto old = Start(root / L"PAL4Plus.exe", {}, root);
-            CloseHandle(old.hThread); CloseHandle(old.hProcess);
+            if (phase == "committed") {
+                const auto manifest = ParseManifest(Read(stage / L"manifest.json"));
+                RestartInstalledLauncher(root, LauncherFileName(manifest));
+            } else {
+                RollbackTransaction(root, stage);
+                RestartInstalledLauncher(root, original_launcher);
+            }
             return 0;
         }
         const auto manifest = ParseManifest(Read(stage / L"manifest.json"));
@@ -409,7 +449,7 @@ int RunInstaller(const fs::path& job_path, const std::function<void(const std::w
         const auto event_name = L"Local\\PAL4PlusUpdateReady-" + stage.filename().wstring();
         Handle ready{CreateEventW(nullptr, TRUE, FALSE, event_name.c_str())};
         if (!ready.value) throw std::runtime_error("无法等待新版启动器就绪。");
-        auto child = Start(root / L"PAL4Plus.exe", {L"--update-ready", event_name}, root);
+        auto child = Start(root / fs::path(LauncherFileName(manifest)), {L"--update-ready", event_name}, root);
         Handle process{child.hProcess}, thread{child.hThread};
         HANDLE waits[]{ready.value, process.value};
         if (WaitForMultipleObjects(2, waits, FALSE, 90000) != WAIT_OBJECT_0) {
@@ -431,8 +471,7 @@ int RunInstaller(const fs::path& job_path, const std::function<void(const std::w
                 // InstallTransaction already rolls back replacement failures.
                 // Leave an unfinished journal for recovery if that rollback failed.
                 if (fs::exists(root / L".pal4plus-update/pending.json")) throw std::runtime_error("更新恢复日志仍未完成。");
-                auto old = Start(root / L"PAL4Plus.exe", {}, root);
-                CloseHandle(old.hThread); CloseHandle(old.hProcess);
+                RestartInstalledLauncher(root, original_launcher);
             } catch (const std::exception& recovery_error) {
                 message += L"\n恢复尚未完成，请保留更新备份：\n" + stage.wstring() + L"\n" + Wide(recovery_error.what());
             }

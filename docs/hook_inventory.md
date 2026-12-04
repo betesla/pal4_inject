@@ -9,16 +9,16 @@
   - mode: `replace_with_fallback`
   - patch span: `7`
   - bootstrap order: `5`（最早安装，但失败不阻断其他 hook）
-  - reason: 用原始完整 `gamedata\...` 路径检查 `<游戏目录>\gamepatch`；命中时把只读文件映射装入原 CPK manager 的空闲句柄槽，未命中时调用原函数回退 CPK；`.csb` 覆盖必须通过 4 字节 payload 长度头校验，否则按无有效补丁处理并回退原 CPK
-  - diagnostics: 每次请求结果写入 `gamepatch\loose_file_load.log`，不依赖通用 hook 详细日志开关
+  - reason: 按完整的 `gamedata` 相对路径查询已启用 MOD 的资源索引。命中时把只读文件映射装入原 CPK manager 的空闲句柄槽。未命中或 `.csb` 长度头校验失败时由原函数读取 CPK。
+  - diagnostics: 资源请求结果写入 `mods/loose_file_load.log`
   - lifecycle: 继续使用原版 `Package_ReadData / Package_Seek / sub_793C10(close)`，不另建平行流接口
 - `cs_TextScriptInterpreter_Initialize @ 0x7E0DA0`
   - mode: 跟随 `loose_file_overlay` 的统一 UI / HookMode
   - calling convention: `bool __thiscall(void *self, const char *file_name, int unused_arg)`
   - patch span: `5`
   - bootstrap order: `6`（紧随 CPK seam 安装，失败不阻断其他 hook）
-  - reason: CS 模式的文本解释器用 `CRT_Fopen(file_name, "rb")` 直接读 `gamedata\editData\script\*.cs`，不会进入 CPK seam；原游戏误传到该入口的 `Music.csb` / `worldMap.csb` 会在候选层改查同名 `.cs`；发行版不携带 `editData` 源码，因此启用补丁时只把对应 `gamepatch` 文件交给原文本读取器，缺失或读取失败直接返回失败
-  - diagnostics: 与 CPK seam 写入同一个独立 JSON Lines 日志，记录 `loader=text_script`；缺失时写 `gamepatch_required_missing`，不写任何 fallback 字段
+  - reason: 文本解释器直接读取脚本。宿主查询已启用 MOD，把传到该入口的 `Music.csb` 和 `worldMap.csb` 改查同名 `.cs`。未找到覆盖资源时保留原版读取行为。
+  - diagnostics: 与 CPK 资源共用 JSON Lines 日志，脚本覆盖结果标记为 `loader=text_script`
 - `ProcessUIEvent @ 0x411900`
   - mode: `replace_with_fallback`
   - patch span: `8`

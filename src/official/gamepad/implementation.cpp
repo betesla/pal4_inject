@@ -1,4 +1,7 @@
+#include "camera_pitch.h"
+
 #include <cstdint>
+#include "pal4inject/camera_pitch_guard.h"
 
 #include "pal4inject/sdl_gamepad.h"
 #include "pal4mods/official_features.h"
@@ -32,7 +35,9 @@ std::int32_t PAL4_MOD_CALL ReadGamepad(Pal4GamepadSampleV1* sample) {
 }  // namespace
 
 const Pal4GamepadV1& LegacyGamepadImplementation() noexcept {
-    static const Pal4GamepadV1 implementation{sizeof(Pal4GamepadV1), &ReadGamepad};
+    static const Pal4GamepadV1 implementation{
+        sizeof(Pal4GamepadV1), &ReadGamepad, &InstallGamepadCameraPitch, &ClampCameraPitchAngle,
+    };
     return implementation;
 }
 

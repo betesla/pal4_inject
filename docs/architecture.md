@@ -1,5 +1,7 @@
 # PAL4Plus（P4P）Architecture
 
+本文描述 v0.2.x 的整合包架构。当前 `PAL4Mods.exe`、D3D9 代理和独立 MOD 的布局见 [MOD 宿主](mod_host.md)。
+
 ## Goals
 - 用独立的 `inject/` 轨承载原始 `launch.exe` 的 x86 运行时替换。
 - 把“启动原 EXE、注入 DLL、安装 Hook、暴露测试控制面”从 `rebuild/` 和 `rewrite/` 中分离出来。

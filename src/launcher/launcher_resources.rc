@@ -1,5 +1,7 @@
 #include <windows.h>
 
-#define IDI_PAL4_INJECT_ICON 101
+#include "launcher_resources.h"
 
 IDI_PAL4_INJECT_ICON ICON "..\\..\\assets\\icons\\xianjian_syringe_energy.ico"
+IDR_SUPPORT_QQ_JPEG RCDATA "..\\..\\assets\\support_qq.jpg"
+IDR_DEVELOPER_AVATAR_PNG RCDATA "..\\..\\assets\\developer_avatar.png"

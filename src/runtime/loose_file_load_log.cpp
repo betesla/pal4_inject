@@ -214,9 +214,7 @@ bool EnsureLogOpen(
     std::ostringstream session;
     session << CommonRecordPrefix("session_start")
             << ",\"mode\":\"" << ToString(mode)
-            << "\",\"gamepatch_root\":\""
-            << JsonEscape(WideToUtf8(GamePatchRoot(game_root).wstring()))
-            << "\",\"format_version\":3}";
+            << "\",\"format_version\":4}";
     WriteLine(state->file, session.str());
     return true;
 }

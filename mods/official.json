@@ -1,26 +1,18 @@
 {
   "schema": 1,
+  "update_base_url": "https://gitee.com/betesla/pal4plus-mods/raw/host-v2/feeds/",
   "mods": [
     {
-      "id": "pal4plus.widescreen", "feature": "widescreen", "name": "宽屏与 HUD", "version": "1.1.0",
+      "id": "pal4plus.widescreen", "feature": "widescreen", "name": "宽屏与 HUD", "version": "1.2.0",
       "native_output": "pal4mod_widescreen.dll",
       "description": "在宽屏下保持游戏界面比例，调整 HUD、小地图、战斗提示和字体布局。",
       "default_enabled": true
     },
     {
-      "id": "pal4plus.borderless", "feature": "borderless", "name": "无边框窗口", "version": "1.1.0",
-      "native_output": "pal4mod_borderless.dll",
-      "description": "让游戏窗口覆盖所选屏幕。开启后在下次启动应用。",
-      "default_enabled": false,
-      "panel": [{"title": "窗口", "fields": [
-        {"id": "monitor", "label": "显示设备", "help": "留空时使用主显示器。", "type": "text", "max_length": 128, "default": ""}
-      ]}]
-    },
-    {
-      "id": "pal4plus.graphics", "feature": "graphics", "name": "画面设置", "version": "1.1.0",
+      "id": "pal4plus.graphics", "feature": "graphics", "name": "画面设置", "version": "1.2.0",
       "native_output": "pal4mod_graphics.dll",
       "description": "调整抗锯齿与 Bink 过场显示方式。",
-      "default_enabled": true,
+      "default_enabled": false,
       "panel": [{"title": "显示", "fields": [
         {"id": "msaa_level", "label": "抗锯齿 MSAA", "type": "enum", "default": "off", "options": [
           {"value": "off", "label": "关闭"}, {"value": "2x", "label": "2×"},
@@ -32,10 +24,17 @@
       ]}]
     },
     {
-      "id": "pal4plus.gamepad", "feature": "gamepad", "name": "SDL 手柄", "version": "1.1.0",
+      "id": "pal4plus.gamepad", "feature": "gamepad", "name": "SDL 手柄", "version": "1.2.0",
       "native_output": "pal4mod_gamepad.dll",
-      "description": "游戏内支持 SDL 手柄、摇杆移动、镜头控制、战斗导航与鼠标切换。",
+      "description": "支持 SDL 手柄、摇杆移动、战斗导航与鼠标切换。右摇杆镜头俯仰范围更宽，接近垂直时防止翻转。",
       "default_enabled": true,
+      "patch_ranges": [
+        {"build": "pal4_rw_11", "rva": 150527, "size": 3},
+        {"build": "pal4_rw_11", "rva": 150554, "size": 6},
+        {"build": "pal4_rw_11", "rva": 150673, "size": 6},
+        {"build": "pal4_rw_11", "rva": 150709, "size": 6},
+        {"build": "pal4_rw_11", "rva": 150727, "size": 6}
+      ],
       "panel": [{"title": "输入与视角", "fields": [
         {"id": "modern_controls", "label": "连续摇杆方向", "type": "bool", "default": true},
         {"id": "invert_camera_x", "label": "反转视角 X 轴", "type": "bool", "default": false},
@@ -47,41 +46,27 @@
       ]}]
     },
     {
-      "id": "pal4plus.dialogue_volume", "feature": "dialogue_volume", "name": "对白音量", "version": "1.1.0",
+      "id": "pal4plus.dialogue_volume", "feature": "dialogue_volume", "name": "对白音量", "version": "1.2.0",
       "native_output": "pal4mod_dialogue_volume.dll",
       "description": "为对白配音设置独立音量倍率。",
-      "default_enabled": true,
+      "default_enabled": false,
       "panel": [{"title": "配音", "fields": [
         {"id": "volume", "label": "对白音量（%）", "type": "slider", "min": 0, "max": 300, "step": 5, "default": 100, "live": true}
       ]}]
     },
     {
-      "id": "pal4plus.camera_pitch", "feature": "camera_pitch", "name": "相机俯仰保护", "version": "1.1.0",
-      "native_output": "pal4mod_camera_pitch.dll",
-      "description": "限制自由镜头的上下视角，避免接近垂直方向时翻转。",
-      "default_enabled": true,
-      "patch_ranges": [
-        {"build": "pal4_rw_11", "rva": 150527, "size": 3},
-        {"build": "pal4_rw_11", "rva": 150554, "size": 6},
-        {"build": "pal4_rw_11", "rva": 150673, "size": 6},
-        {"build": "pal4_rw_11", "rva": 150709, "size": 6},
-        {"build": "pal4_rw_11", "rva": 150727, "size": 6}
-      ]
-    },
-    {
-      "id": "pal4plus.gamepatch", "feature": "gamepatch", "name": "gamepatch 兼容", "version": "1.1.0",
-      "native_output": "pal4mod_gamepatch.dll",
-      "description": "读取旧版 gamepatch 目录中的松散资源。",
-      "default_enabled": true
-    },
-    {
-      "id": "pal4plus.cs_scripts", "feature": "cs_scripts", "name": "CS 文本脚本", "version": "1.1.0",
+      "id": "pal4plus.cs_scripts", "feature": "cs_scripts", "name": "CS 文本脚本", "version": "1.2.0",
       "native_output": "pal4mod_cs_scripts.dll",
-      "description": "请求在脚本系统初始化前启用 CS 文本脚本。可用性取决于宿主对该原版版本的启动时序验证。",
+      "description": "随包提供仙剑四剧情和系统文本脚本。启用后，下次启动游戏时切换为 CS 模式。",
+      "script_source": {
+        "repository": "https://github.com/betesla/pal4_descripts",
+        "revision": "cbfd97d37eb768715091ccf0abd761cc4422f4bc",
+        "archive_sha256": "d4ff37c05d3f4515e73f838730f95d96bf22366e49e46e8cb542742f97b7ddc7"
+      },
       "default_enabled": false
     },
     {
-      "id": "pal4plus.steamvr", "feature": "steamvr", "name": "SteamVR 第三人称", "version": "1.1.0",
+      "id": "pal4plus.steamvr", "feature": "steamvr", "name": "SteamVR 第三人称", "version": "1.2.0",
       "native_output": "pal4mod_steamvr.dll",
       "description": "探索时双眼立体与头部跟踪，菜单、战斗和过场使用虚拟大屏。",
       "default_enabled": false,
@@ -108,7 +93,7 @@
       ]
     },
     {
-      "id": "pal4plus.four_party", "feature": "four_party", "name": "四人出战", "version": "1.1.0",
+      "id": "pal4plus.four_party", "feature": "four_party", "name": "四人出战", "version": "1.2.0",
       "native_output": "pal4mod_four_party.dll",
       "author": "一行琉璃", "homepage": "https://space.bilibili.com/524991397",
       "description": "四名可参战角色全员上场，含第四人状态卡与行动条头像，原有队列切换仅在对应场景处理。",

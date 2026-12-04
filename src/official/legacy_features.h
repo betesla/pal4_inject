@@ -5,12 +5,9 @@
 
 namespace pal4::inject {
 
-const Pal4BorderlessV1& LegacyBorderlessImplementation() noexcept;
 const Pal4DialogueVolumeV1& LegacyDialogueImplementation();
-const Pal4CameraPitchV1& LegacyCameraPitchImplementation() noexcept;
 const Pal4GraphicsV1& LegacyGraphicsImplementation() noexcept;
 const Pal4FourPartyV1& LegacyFourPartyImplementation() noexcept;
-const Pal4GamepatchV1& LegacyGamepatchImplementation() noexcept;
 const Pal4CsV1& LegacyCsImplementation() noexcept;
 const Pal4GamepadV1& LegacyGamepadImplementation() noexcept;
 const Pal4WidescreenV1& LegacyWidescreenImplementation() noexcept;

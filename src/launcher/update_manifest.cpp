@@ -1,4 +1,5 @@
 #include "update_manifest.h"
+#include "pal4inject/product_identity.h"
 
 #include <algorithm>
 #include <array>
@@ -63,12 +64,29 @@ bool IsManagedPath(const std::string_view path) noexcept {
     // PAL4.exe is part of the unified release; saves, user INIs and arbitrary
     // executables or DLLs remain outside the explicit ownership list.
     return path == "d3d9.dll" || path == "pal4_inject/modhost.dll" ||
-        path == "pal4_inject/proxy-owner" || path == "PAL4.exe" || path == "PAL4Plus.exe" ||
+        path == kPreviousHostProxyOwnerPath || path == "PAL4.exe" ||
+        path == kLauncherExecutableName || path == kPreviousLauncherExecutableName ||
         path == "pal4_inject/runtime.dll" || path == "pal4_inject/cli.exe" ||
         path == "pal4_inject/openvr_api.dll" || path == "pal4_inject/OPENVR_LICENSE.txt" ||
         path == "pal4_inject/vr_probe.exe" ||
         path == "pal4_inject/THIRD_PARTY_NOTICES.txt" ||
-        path == "pal4_inject/rtx_remix_compatibility.conf" || path == "PAL4_inject.exe";
+        path == "pal4_inject/rtx_remix_compatibility.conf" || path == "PAL4_inject.exe" ||
+        path == "mods/modhost.dll" || path == "mods/cli.exe" || path == kHostProxyOwnerPath ||
+        path == "mods/THIRD_PARTY_NOTICES.txt";
+}
+
+std::string_view LauncherFileName(const Manifest& manifest) noexcept {
+    const bool renamed = std::any_of(manifest.files.begin(), manifest.files.end(), [](const File& file) {
+        return file.path == kLauncherExecutableName;
+    });
+    return renamed ? kLauncherExecutableName : kPreviousLauncherExecutableName;
+}
+
+std::string_view HostProxyOwnerPath(const Manifest& manifest) noexcept {
+    const bool current_layout = std::any_of(manifest.files.begin(), manifest.files.end(), [](const File& file) {
+        return file.path == "mods/modhost.dll";
+    });
+    return current_layout ? kHostProxyOwnerPath : kPreviousHostProxyOwnerPath;
 }
 
 bool IsHttpsUrl(const std::string_view url) noexcept {
@@ -102,29 +120,45 @@ Manifest ParseManifest(const std::string_view text) {
         "更新包大小或校验值无效。");
     std::set<std::string> seen;
     std::uint64_t total = 0;
+    bool current_payload = false;
+    bool previous_payload = false;
     for (const auto& entry : json.at("files")) {
         File file{entry.at("path").get<std::string>(), Size(entry, "size"), entry.at("sha256").get<std::string>()};
-        const bool host_path = file.path == "d3d9.dll" || file.path == "pal4_inject/modhost.dll" ||
-            file.path == "PAL4Plus.exe" || file.path == "pal4_inject/cli.exe" ||
-            file.path == "pal4_inject/THIRD_PARTY_NOTICES.txt" || file.path == "pal4_inject/proxy-owner";
+        const bool current_host_path = file.path.starts_with("mods/") && IsManagedPath(file.path);
+        const bool previous_host_path = file.path == "pal4_inject/modhost.dll" ||
+            file.path == "pal4_inject/cli.exe" || file.path == "pal4_inject/THIRD_PARTY_NOTICES.txt" ||
+            file.path == kPreviousHostProxyOwnerPath;
+        const bool host_path = current_host_path || previous_host_path || file.path == "d3d9.dll" ||
+            file.path == kLauncherExecutableName || file.path == kPreviousLauncherExecutableName;
         const bool legacy_path = IsManagedPath(file.path) && file.path != "PAL4_inject.exe" &&
+            file.path != kLauncherExecutableName && !current_host_path &&
             file.path != "d3d9.dll" && file.path != "pal4_inject/modhost.dll" &&
-            file.path != "pal4_inject/proxy-owner";
+            file.path != kPreviousHostProxyOwnerPath;
         Require(schema == 2 ? host_path : legacy_path, "更新清单包含非托管文件。");
+        current_payload |= current_host_path;
+        previous_payload |= previous_host_path;
         Require(seen.insert(file.path).second, "更新清单包含重复文件。");
         Require(file.size > 0 && file.size <= kMaxInstalledBytes && IsHash(file.sha256), "文件校验信息无效。");
         total += file.size;
         Require(total <= kMaxInstalledBytes, "更新包解压大小超限。");
         result.files.push_back(std::move(file));
     }
-    Require(seen.contains("PAL4Plus.exe") && seen.contains("pal4_inject/cli.exe") &&
-        (schema == 2 ? (seen.contains("d3d9.dll") && seen.contains("pal4_inject/modhost.dll")) :
-                       (seen.contains("PAL4.exe") && seen.contains("pal4_inject/runtime.dll"))),
-        "更新包缺少必需的运行文件。");
+    Require(seen.contains(kLauncherExecutableName) != seen.contains(kPreviousLauncherExecutableName),
+        "更新包必须包含一个启动器。");
+    if (schema == 2) {
+        Require(!(current_payload && previous_payload), "宿主更新包不能混用 mods 和 pal4_inject 目录。");
+        Require(seen.contains("d3d9.dll") &&
+            seen.contains(current_payload ? "mods/modhost.dll" : "pal4_inject/modhost.dll") &&
+            seen.contains(current_payload ? "mods/cli.exe" : "pal4_inject/cli.exe"), "更新包缺少必需的运行文件。");
+    } else {
+        Require(seen.contains("PAL4.exe") && seen.contains("pal4_inject/runtime.dll") &&
+            seen.contains("pal4_inject/cli.exe"), "更新包缺少必需的运行文件。");
+    }
     for (const auto& entry : json.value("remove", Json::array())) {
         const auto path = entry.get<std::string>();
         Require(schema == 1 && IsManagedPath(path) && path != "d3d9.dll" &&
-            path != "pal4_inject/modhost.dll" && path != "pal4_inject/proxy-owner" &&
+            path != "pal4_inject/modhost.dll" && path != kPreviousHostProxyOwnerPath &&
+            path != kLauncherExecutableName && !path.starts_with("mods/") &&
             seen.insert(path).second, "更新清单包含无效删除项。");
         result.remove.push_back(path);
     }

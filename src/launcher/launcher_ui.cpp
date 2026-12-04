@@ -3,8 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cstdio>
+#include <cmath>
 #include <future>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -12,19 +13,34 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "imgui_host.h"
+#include "game_directory.h"
 #include "launcher_mods_page.h"
+#include "launcher_development_page.h"
+#include "launcher_resources.h"
+#include "update_arrow_button.h"
+#include "../mods/game_profile.h"
 #include "update_client.h"
 #include "update_installer.h"
+#include "pal4inject/runtime_paths.h"
 #include "pal4inject/product_identity.h"
 #include "pal4inject_build_info.h"
 
 namespace pal4::inject::launcher {
+
+bool SaveLauncherDisplaySettings(const LauncherUiState& state, std::wstring* error) {
+    auto native = state.display;
+    if (state.host_display.borderless) native.fullscreen = 0;
+    return SaveGameConfig(state.config_path, native, error) &&
+        SaveHostDisplaySettings(state.game_exe.parent_path(), state.host_display, error);
+}
+
 namespace {
 
 enum class LauncherPage {
     game = 0,
     mods,
-    bug_report,
+    development,
+    usage,
 };
 
 enum class LauncherNavigationRegion {
@@ -32,11 +48,95 @@ enum class LauncherNavigationRegion {
     content,
 };
 
+constexpr ImVec4 kChampagne{0.914F, 0.808F, 0.612F, 1.0F};
+constexpr ImVec4 kFlowViolet{0.690F, 0.635F, 0.910F, 1.0F};
+constexpr ImVec4 kFlowSilver{0.930F, 0.917F, 0.956F, 1.0F};
+
+float AccentScale() {
+    return std::clamp(ImGui::GetFontSize() / 18.0F, 0.75F, 1.75F);
+}
+
+void DrawFlowingBorder(ImVec2 min, ImVec2 max, bool primary, bool emphasized) {
+    const float scale = AccentScale();
+    const float inset = 2.0F * scale;
+    min.x += inset;
+    min.y += inset;
+    max.x -= inset;
+    max.y -= inset;
+    const float width = max.x - min.x;
+    const float height = max.y - min.y;
+    if (width <= 0.0F || height <= 0.0F) return;
+
+    const float radius = (std::min)({8.0F * scale, width * 0.5F, height * 0.5F});
+    auto* const draw = ImGui::GetWindowDrawList();
+    const auto edge = primary ? kChampagne : kFlowViolet;
+    draw->AddRect(min, max, ImGui::GetColorU32(
+        ImVec4(edge.x, edge.y, edge.z, primary ? 0.48F : 0.34F)), radius, 0, scale);
+
+    // Sample the rounded perimeter by distance so the trace moves evenly
+    // through corners and along the much longer horizontal edges.
+    constexpr std::size_t kPointsPerCorner = 5;
+    constexpr std::size_t kPointCount = 4 * kPointsPerCorner;
+    std::array<ImVec2, kPointCount> points{};
+    const std::array<ImVec2, 4> centers{{
+        {max.x - radius, min.y + radius}, {max.x - radius, max.y - radius},
+        {min.x + radius, max.y - radius}, {min.x + radius, min.y + radius},
+    }};
+    constexpr float kQuarterTurn = 1.5707963F;
+    for (std::size_t corner = 0; corner < centers.size(); ++corner) {
+        for (std::size_t step = 0; step < kPointsPerCorner; ++step) {
+            const float angle = kQuarterTurn * (static_cast<float>(corner) - 1.0F +
+                static_cast<float>(step) / static_cast<float>(kPointsPerCorner - 1));
+            points[corner * kPointsPerCorner + step] = {
+                centers[corner].x + radius * std::cos(angle),
+                centers[corner].y + radius * std::sin(angle),
+            };
+        }
+    }
+    std::array<float, kPointCount + 1> distances{};
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const auto& next = points[(i + 1) % points.size()];
+        distances[i + 1] = distances[i] + std::hypot(next.x - points[i].x, next.y - points[i].y);
+    }
+    const float perimeter = distances.back();
+    const auto point_at = [&](float distance) {
+        distance = std::fmod(distance, perimeter);
+        const auto segment = static_cast<std::size_t>(
+            std::upper_bound(distances.begin(), distances.end(), distance) - distances.begin() - 1);
+        const float t = (distance - distances[segment]) / (distances[segment + 1] - distances[segment]);
+        return ImLerp(points[segment], points[(segment + 1) % points.size()], t);
+    };
+
+    constexpr int kTraceSegments = 32;
+    const double period = primary ? 3.2 : 4.8;
+    const float start = perimeter * static_cast<float>(std::fmod(ImGui::GetTime(), period) / period);
+    const float length = perimeter * (primary ? 0.27F : 0.21F);
+    const float strength = emphasized ? (primary ? 0.94F : 0.72F) : (primary ? 0.62F : 0.54F);
+    const float glow_width = (emphasized ? 4.5F : 3.0F) * scale;
+    auto previous = point_at(start);
+    for (int i = 1; i <= kTraceSegments; ++i) {
+        const float t = static_cast<float>(i) / kTraceSegments;
+        const auto next = point_at(start + t * length);
+        const float falloff = std::sin((t - 0.5F / kTraceSegments) * 2.0F * kQuarterTurn);
+        const auto highlight = ImLerp(kFlowViolet, kFlowSilver, falloff * falloff);
+        draw->AddLine(previous, next, ImGui::GetColorU32(
+            ImVec4(kFlowViolet.x, kFlowViolet.y, kFlowViolet.z, falloff * strength * 0.20F)), glow_width);
+        draw->AddLine(previous, next, ImGui::GetColorU32(
+            ImVec4(highlight.x, highlight.y, highlight.z, falloff * strength)), (primary ? 1.45F : 1.15F) * scale);
+        previous = next;
+    }
+}
+
 struct LauncherViewState {
     LauncherUiState* launcher = nullptr;
     update::Client* updater = nullptr;
     std::future<void> cancel_update;
-    OpenBugReportCallback open_bug_report = nullptr;
+    std::future<std::size_t> directory_task;
+    std::filesystem::path directory_state_game;
+    std::filesystem::path directory_task_game;
+    std::string directory_feedback;
+    bool directory_has_backup = false;
+    bool directory_restoring = false;
     SelectGameCallback select_game = nullptr;
     LauncherPage page = LauncherPage::game;
     LauncherNavigationRegion navigation_region =
@@ -45,19 +145,13 @@ struct LauncherViewState {
     bool focus_sidebar = false;
     bool focus_content = false;
     bool keep_open = true;
-    std::array<char, 256> bug_title{};
-    std::array<char, 2048> bug_description{};
-    bool include_crash_report = false;
-    bool include_runtime_log = false;
-    bool diagnostics_consent = false;
-    std::string bug_report_status;
 };
 
 LauncherPage StepLauncherPage(
     const LauncherPage page,
     const int delta) noexcept {
     constexpr int kPageCount =
-        static_cast<int>(LauncherPage::bug_report) + 1;
+        static_cast<int>(LauncherPage::usage) + 1;
     int next = (static_cast<int>(page) + delta) % kPageCount;
     if (next < 0) {
         next += kPageCount;
@@ -201,36 +295,32 @@ void DrawPathRow(const char* const label, const std::filesystem::path& path) {
     ImGui::TextUnformatted(text.c_str());
 }
 
-void ApplyResolution(GameDisplayConfig* const config, const Resolution& resolution) {
-    if (!config) {
-        return;
-    }
-    config->width = resolution.width;
-    config->height = resolution.height;
-}
-
 void DrawResolutionCombo(
-    const char* const label,
-    const char* const id,
-    GameDisplayConfig* const config,
-    const std::vector<Resolution>& resolutions) {
+    LauncherUiState& state,
+    std::span<const Resolution> available) {
+    auto& config = state.display;
     const std::string preview =
-        std::to_string(config->width) + " × " + std::to_string(config->height);
-    ImGui::TextUnformatted(label);
+        std::to_string(config.width) + " × " + std::to_string(config.height);
+    ImGui::TextUnformatted("分辨率");
     ImGui::SameLine(135.0F);
-    ImGui::SetNextItemWidth(520.0F);
-    if (ImGui::BeginCombo(id, preview.c_str())) {
-        for (const auto& resolution : resolutions) {
+    if (ImGui::BeginCombo("##resolution", preview.c_str())) {
+        for (const auto& resolution : available) {
             const std::string item =
                 std::to_string(resolution.width) + " × " + std::to_string(resolution.height);
-            const bool selected =
-                resolution.width == config->width && resolution.height == config->height;
+            const bool selected = !state.show_custom_resolution &&
+                resolution.width == config.width && resolution.height == config.height;
             if (ImGui::Selectable(item.c_str(), selected)) {
-                ApplyResolution(config, resolution);
+                config.width = resolution.width;
+                config.height = resolution.height;
+                state.show_custom_resolution = false;
+                state.display_feedback.clear();
             }
             if (selected) {
                 ImGui::SetItemDefaultFocus();
             }
+        }
+        if (ImGui::Selectable("自定义…", state.show_custom_resolution)) {
+            state.show_custom_resolution = true;
         }
         ImGui::EndCombo();
     }
@@ -239,8 +329,58 @@ void DrawResolutionCombo(
 void DrawDisplayModeSetting(LauncherUiState* state) {
     ImGui::TextUnformatted("显示模式");
     ImGui::SameLine(135.0F);
-    constexpr const char* modes[]{"普通窗口", "独占全屏"};
-    ImGui::Combo("##display_mode", &state->display.fullscreen, modes, 2);
+    constexpr const char* modes[]{"普通窗口", "无边框窗口", "独占全屏"};
+    int mode = state->host_display.borderless ? 1 : (state->display.fullscreen ? 2 : 0);
+    if (ImGui::Combo("##display_mode", &mode, modes, IM_ARRAYSIZE(modes))) {
+        state->host_display.borderless = mode == 1;
+        state->display.fullscreen = mode == 2 ? 1 : 0;
+        state->display_feedback.clear();
+    }
+}
+
+std::string MonitorLabel(const MonitorDisplayInfo& info, std::size_t number) {
+    auto label = std::to_string(number) + " · " + info.display_name;
+    if (info.desktop_width > 0 && info.desktop_height > 0) {
+        label += " · 桌面 " + std::to_string(info.desktop_width) + " × " +
+            std::to_string(info.desktop_height);
+    }
+    return label +
+        (info.primary ? " · 主显示器" : "");
+}
+
+std::span<const Resolution> DrawDisplayMonitorSetting(LauncherUiState* state) {
+    const auto primary = state->monitors.empty()
+        ? std::span<const Resolution>{} : std::span<const Resolution>{state->monitors.front().resolutions};
+    if (!state->host_display.borderless) return primary;
+    auto& requested = state->host_display.monitor;
+    const auto selected = std::find_if(state->monitors.begin(), state->monitors.end(),
+        [&](const auto& monitor) { return monitor.device_name == requested; });
+    const auto automatic = "自动选择主显示器";
+    const auto preview = requested.empty() ? std::string(automatic) :
+        selected == state->monitors.end() ? "所选显示器未连接，将使用主显示器" :
+        MonitorLabel(*selected, static_cast<std::size_t>(selected - state->monitors.begin()) + 1);
+
+    ImGui::TextUnformatted("显示器");
+    ImGui::SameLine(135.0F);
+    if (ImGui::BeginCombo("##display_monitor", preview.c_str())) {
+        if (ImGui::Selectable(automatic, requested.empty())) {
+            requested.clear();
+            state->display_feedback.clear();
+        }
+        for (std::size_t index = 0; index < state->monitors.size(); ++index) {
+            const auto& monitor = state->monitors[index];
+            const bool is_selected = requested == monitor.device_name;
+            if (ImGui::Selectable(MonitorLabel(monitor, index + 1).c_str(), is_selected)) {
+                requested = monitor.device_name;
+                state->display_feedback.clear();
+            }
+            if (is_selected) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    const auto current = std::find_if(state->monitors.begin(), state->monitors.end(),
+        [&](const auto& monitor) { return monitor.device_name == requested; });
+    return current == state->monitors.end() ? primary : std::span<const Resolution>{current->resolutions};
 }
 
 void DrawCustomResolution(LauncherUiState* const state) {
@@ -272,120 +412,156 @@ void DrawDisplaySettings(LauncherUiState* const state) {
         ImVec2(0.0F, 300.0F),
         ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
     DrawDisplayModeSetting(state);
-    DrawResolutionCombo(
-        "常用分辨率", "##common_resolution",
-        &state->display, state->common_resolutions);
-    DrawResolutionCombo(
-        "显示器支持", "##monitor_resolution",
-        &state->display, state->display_resolutions);
-    DrawCustomResolution(state);
+    const auto available = DrawDisplayMonitorSetting(state);
+    DrawResolutionCombo(*state, available);
+    if (state->show_custom_resolution) DrawCustomResolution(state);
     DrawVisualOptions(state);
+    if (ImGui::Button("保存显示设置")) {
+        std::wstring error;
+        if (!pal4::mods::IdentifyGame(state->game_exe)) {
+            error = L"请选择已验证的 RW 1.1 游戏程序。";
+        } else if (SaveLauncherDisplaySettings(*state, &error)) {
+            state->display_feedback = "显示设置已保存，下次启动生效。";
+        }
+        if (!error.empty()) state->display_feedback = Utf8FromWide(error);
+    }
+    if (!state->display_feedback.empty()) ImGui::TextWrapped("%s", state->display_feedback.c_str());
     ImGui::EndChild();
 }
 
-void DrawGamePage(LauncherUiState* const state) {
+void UpdateDirectoryTask(LauncherViewState* view) {
+    if (!view->directory_task.valid() ||
+        view->directory_task.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    const auto current_game = view->launcher->game_exe;
+    std::string feedback;
+    try {
+        const auto count = view->directory_task.get();
+        feedback = view->directory_restoring
+            ? "已恢复 " + std::to_string(count) + " 项。"
+            : count ? "已收纳 " + std::to_string(count) + " 项到 mods/rootelse。"
+                    : "游戏目录中没有需要收纳的项目。";
+    } catch (const std::exception& problem) {
+        feedback = problem.what();
+    }
+    if (view->directory_task_game == current_game) {
+        view->directory_feedback = std::move(feedback);
+    }
+    view->directory_state_game.clear();
+}
+
+void DrawDirectoryButton(LauncherViewState* view) {
+    const auto& game = view->launcher->game_exe;
+    if (!view->directory_task.valid() && view->directory_state_game != game) {
+        view->directory_state_game = game;
+        view->directory_has_backup = false;
+        try {
+            view->directory_has_backup = HasGameDirectoryBackup(game);
+        } catch (const std::exception& problem) {
+            view->directory_feedback = problem.what();
+        }
+    }
+    ImGui::BeginDisabled(view->directory_task.valid() || game.empty());
+    if (ImGui::Button(view->directory_has_backup ? "恢复目录" : "清理目录")) {
+        view->directory_task_game = game;
+        view->directory_restoring = view->directory_has_backup;
+        view->directory_feedback = view->directory_restoring ? "正在恢复目录…" : "正在清理目录…";
+        try {
+            view->directory_task = std::async(std::launch::async,
+                [game, restore = view->directory_restoring] {
+                    return restore ? RestoreGameDirectory(game) : TidyGameDirectory(game);
+                });
+        } catch (const std::exception& problem) {
+            view->directory_feedback = problem.what();
+        }
+    }
+    ImGui::EndDisabled();
+}
+
+void DrawGamePage(LauncherViewState* const view) {
+    auto* const state = view->launcher;
     ImGui::TextUnformatted("游戏");
-    ImGui::TextDisabled("本地游戏文件位置。");
     ImGui::Separator();
 
+    ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("运行文件");
+    ImGui::SameLine();
+    DrawDirectoryButton(view);
+    if (!view->directory_feedback.empty()) ImGui::TextWrapped("%s", view->directory_feedback.c_str());
     ImGui::BeginChild("game_paths", ImVec2(0.0F, 105.0F), ImGuiChildFlags_Borders);
     DrawPathRow("游戏程序", state->game_exe);
     DrawPathRow("游戏配置", state->config_path);
     DrawPathRow("运行库", state->runtime_dll);
     ImGui::EndChild();
-    ImGui::SeparatorText("游戏原生显示设置");
+    ImGui::SeparatorText("显示设置");
+    ImGui::BeginDisabled(view->directory_task.valid());
     DrawDisplaySettings(state);
+    ImGui::EndDisabled();
 }
 
-std::string BuildVisibleBugReportBody(const LauncherViewState& view) {
-    BugReportBodyOptions options{};
-    options.description = view.bug_description.data();
-    options.version = kPal4InjectVersion;
-    options.build_id = kPal4InjectBuildId;
-    options.include_crash_report = view.include_crash_report;
-    options.include_runtime_log = view.include_runtime_log;
-    return BuildBugReportBody(view.launcher->bug_report, options);
-}
+void DrawUsagePage() {
+    const auto item = [](const char* text) {
+        ImGui::Bullet();
+        ImGui::TextWrapped("%s", text);
+    };
 
-void DrawBugReportPage(LauncherViewState* const view, const HWND owner) {
-    auto& report = view->launcher->bug_report;
-    ImGui::TextUnformatted("反馈 Bug");
-    ImGui::TextDisabled("整理诊断信息并打开预填的 Gitee Issue；最终提交仍由你在网页中确认。");
-    ImGui::Separator();
-
-    ImGui::TextUnformatted("Issue 标题");
-    ImGui::SetNextItemWidth(-1.0F);
-    ImGui::InputText("##bug_title", view->bug_title.data(), view->bug_title.size());
-    ImGui::TextUnformatted("问题现象与复现步骤");
-    ImGui::InputTextMultiline(
-        "##bug_description",
-        view->bug_description.data(),
-        view->bug_description.size(),
-        ImVec2(-1.0F, 65.0F));
+    ImGui::SeparatorText("首次使用");
+    item("在「MOD 管理」点击「选择游戏程序」，选中原版 RW 1.1 的游戏程序（通常为 PAL4.exe）。");
+    item("发布包首次识别游戏时会预装官方 MOD，默认启用宽屏与 HUD、SDL 手柄。可在「已安装」调整启用项。");
+    item("添加其他 MOD 时，可在「其他来源」导入本地 ZIP 或从网络安装，也可浏览「官方目录」。");
+    item("启用 MOD 时会自动安装 D3D9 宿主。若已有第三方 d3d9.dll，管理器会保留该文件并提示冲突。");
+    item("安装后可点底部的「启动游戏」，也可直接运行原版游戏程序。");
 
     ImGui::Spacing();
-    ImGui::TextUnformatted("诊断信息（提交前可预览）");
-    if (report.HasCrashReport()) {
-        ImGui::Checkbox("附带最新崩溃文本（已脱敏）", &view->include_crash_report);
-        ImGui::TextDisabled("文件：%s", PathText(report.crash_report_path.filename()).c_str());
-    } else {
-        ImGui::TextDisabled("未检测到崩溃文本报告。");
-    }
-    if (report.HasRuntimeLog()) {
-        ImGui::Checkbox("附带运行日志末尾（已脱敏）", &view->include_runtime_log);
-    }
-    if (!report.crash_dump_path.empty()) {
-        ImGui::TextDisabled("检测到 minidump，但第一版不会读取或上传该文件。");
-    }
+    ImGui::SeparatorText("MOD 设置");
+    item("在「已安装」点击相应 MOD 的「设置」。在管理器中保存的设置下次启动生效。");
+    item("游戏内按 F8 打开或关闭 MOD 设置。点击「应用设置」后，实时选项立即生效，其余选项需要重启游戏。");
 
-    const bool includes_diagnostics = view->include_crash_report || view->include_runtime_log;
-    if (includes_diagnostics) {
-        ImGui::Checkbox(
-            "我已检查下方预览，并同意将勾选的诊断信息发送给 Gitee",
-            &view->diagnostics_consent);
-    } else {
-        view->diagnostics_consent = false;
-    }
+    ImGui::Spacing();
+    ImGui::SeparatorText("优先级与资源覆盖");
+    item("用「优先级」列的上下箭头调整顺序。多个 MOD 覆盖同一资源时，列表靠上的 MOD 优先。");
+    item("在「资源覆盖」可查询资源由哪项 MOD 提供。启停和排序在下次启动生效。");
 
-    const std::string body = BuildVisibleBugReportBody(*view);
-    ImGui::TextUnformatted("提交内容预览");
-    ImGui::BeginChild("bug_report_preview", ImVec2(0.0F, 60.0F), ImGuiChildFlags_Borders);
-    ImGui::TextWrapped("%s", body.c_str());
-    ImGui::EndChild();
+    ImGui::Spacing();
+    ImGui::SeparatorText("显示与 MOD 总开关");
+    item("在「游戏 → 显示设置」选择普通窗口、无边框窗口或独占全屏。保存后重启游戏生效。");
+    item("关闭「MOD 管理」顶部的「启用 MOD」，各项勾选会变灰并保留原状。下次启动不加载 MOD。重新打开总开关并重启即可恢复。");
 
-    const bool can_open = view->bug_title[0] != '\0' &&
-        (!includes_diagnostics || view->diagnostics_consent);
-    ImGui::BeginDisabled(!can_open);
-    if (ImGui::Button("复制内容并打开 Gitee", ImVec2(220.0F, 38.0F)) &&
-        view->open_bug_report) {
-        std::wstring error;
-        if (view->open_bug_report(owner, view->bug_title.data(), body, &error)) {
-            view->bug_report_status =
-                "已打开 Gitee，并把完整内容复制到剪贴板。请检查网页内容后手动提交。";
-        } else {
-            view->bug_report_status = "打开失败：" + Utf8FromWide(error);
-        }
-    }
-    ImGui::EndDisabled();
-    if (!can_open && includes_diagnostics) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("请先确认诊断信息授权");
-    }
-    if (!view->bug_report_status.empty()) {
-        ImGui::TextWrapped("%s", view->bug_report_status.c_str());
-    }
+    ImGui::Spacing();
+    ImGui::SeparatorText("游戏目录");
+    item("退出游戏后，可在「游戏」页清理目录。其他文件收纳到 mods/rootelse，点「恢复目录」可移回原位。");
 }
 
 void DrawSidebarPageItem(
     LauncherViewState* const view,
     const char* const label,
     const LauncherPage page) {
-    if (ImGui::Selectable(
-            label,
-            view->page == page,
-            0,
-            ImVec2(0.0F, 38.0F))) {
+    constexpr float kRowHeight = 38.0F;
+    const bool selected = view->page == page;
+    const auto min = ImGui::GetCursorScreenPos();
+    const ImVec2 max(min.x + ImGui::GetContentRegionAvail().x, min.y + kRowHeight);
+    if (selected) {
+        const float inset = AccentScale();
+        if (ImGui::IsRectVisible(min, max)) {
+            ImGui::GetWindowDrawList()->AddRectFilled(
+                ImVec2(min.x, min.y + inset), ImVec2(max.x, max.y - inset),
+                ImGui::GetColorU32(ImVec4(0.205F, 0.198F, 0.211F, 1.0F)), 9.0F * inset);
+        }
+        const ImVec4 transparent(0.0F, 0.0F, 0.0F, 0.0F);
+        ImGui::PushStyleColor(ImGuiCol_Text, kChampagne);
+        ImGui::PushStyleColor(ImGuiCol_Header, transparent);
+        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, transparent);
+        ImGui::PushStyleColor(ImGuiCol_HeaderActive, transparent);
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(0.075F, 0.5F));
+    const bool pressed = ImGui::Selectable(label, selected, 0, ImVec2(0.0F, kRowHeight));
+    ImGui::PopStyleVar();
+    if (selected) {
+        ImGui::PopStyleColor(4);
+        if (ImGui::IsItemVisible()) {
+            DrawFlowingBorder(min, max, false, ImGui::IsItemHovered() || ImGui::IsItemFocused());
+        }
+    }
+    if (pressed) {
         view->page = page;
         EnterLauncherContent(view);
     }
@@ -433,26 +609,18 @@ void DrawUpdateDialog(LauncherViewState* const view) {
 }
 
 void DrawSidebar(LauncherViewState* const view) {
-    ImGui::TextUnformatted("PAL4Plus");
-    ImGui::SameLine();
-    ImGui::TextDisabled("P4P");
+    ImGui::PushFont(nullptr, 22.0F);
+    ImGui::TextColored(kChampagne, "PAL4Mods");
+    ImGui::PopFont();
     ImGui::TextDisabled("%s", kPal4InjectVersion);
     const auto update_status = view->updater->Snapshot();
     if (!update_status.version.empty() && update_status.phase != update::Phase::checking &&
         update_status.phase != update::Phase::idle) {
         ImGui::SameLine();
         const float size = ImGui::GetFontSize() + 6.0F;
-        if (ImGui::Button("##update_available", ImVec2(size, size))) {
+        if (DrawUpdateArrowButton("##update_available", size)) {
             ImGui::OpenPopup("更新 PAL4Plus");
         }
-        const auto min = ImGui::GetItemRectMin();
-        const auto max = ImGui::GetItemRectMax();
-        const float cx = (min.x + max.x) * 0.5F;
-        auto* draw = ImGui::GetWindowDrawList();
-        const auto color = ImGui::GetColorU32(ImGuiCol_Text);
-        draw->AddTriangleFilled(ImVec2(cx, min.y + 4), ImVec2(cx - 5, min.y + 10), ImVec2(cx + 5, min.y + 10), color);
-        draw->AddLine(ImVec2(cx, min.y + 9), ImVec2(cx, max.y - 6), color, 2.0F);
-        draw->AddLine(ImVec2(min.x + 5, max.y - 4), ImVec2(max.x - 5, max.y - 4), color, 2.0F);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("发现新版 %s，点击更新", update_status.version.c_str());
     }
     DrawUpdateDialog(view);
@@ -461,28 +629,53 @@ void DrawSidebar(LauncherViewState* const view) {
     ImGui::Spacing();
 
     DrawSidebarPageItem(view, "游戏", LauncherPage::game);
-    DrawSidebarPageItem(view, "MODs", LauncherPage::mods);
-    const char* const bug_report_label = view->launcher->bug_report.HasCrashReport()
-        ? "反馈 Bug（发现崩溃）"
-        : "反馈 Bug";
-    DrawSidebarPageItem(view, bug_report_label, LauncherPage::bug_report);
+    DrawSidebarPageItem(view, "MOD 管理", LauncherPage::mods);
+    DrawSidebarPageItem(view, "MOD 开发", LauncherPage::development);
+    DrawSidebarPageItem(view, "使用说明", LauncherPage::usage);
 
     ImGui::SetCursorPosY(ImGui::GetWindowHeight() - 86.0F);
     ImGui::TextDisabled("build %s", kPal4InjectBuildId);
 }
 
-bool DrawLauncherFrame(const HWND hwnd, void* const context) {
+bool DrawLaunchButton(bool disabled) {
+    ImGui::BeginDisabled(disabled);
+    ImGui::PushStyleColor(ImGuiCol_Text, kChampagne);
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.225F, 0.216F, 0.226F, 1.0F));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.283F, 0.271F, 0.291F, 1.0F));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.185F, 0.176F, 0.191F, 1.0F));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 9.0F * AccentScale());
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0F);
+    const bool pressed = ImGui::Button("启动游戏 [Start]", ImVec2(164.0F, 38.0F));
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(4);
+    if (!disabled && ImGui::IsItemVisible()) {
+        DrawFlowingBorder(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), true,
+            ImGui::IsItemHovered() || ImGui::IsItemFocused());
+    }
+    ImGui::EndDisabled();
+    return pressed;
+}
+
+enum LauncherImageIndex { kDeveloperAvatar, kSupportQr };
+
+constexpr std::array kLauncherImages{
+    ImGuiImageResource{IDR_DEVELOPER_AVATAR_PNG, {164, 0, 924, 760}},
+    ImGuiImageResource{IDR_SUPPORT_QQ_JPEG, {184, 727, 1100, 1643}},
+};
+
+bool DrawLauncherFrame(const std::span<void* const> images, void* const context) {
     auto* const view = static_cast<LauncherViewState*>(context);
     if (!view || !view->launcher) {
         return false;
     }
+    UpdateDirectoryTask(view);
     if (view->cancel_update.valid() &&
         view->cancel_update.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         view->cancel_update.get();
     }
     const auto update_phase = view->updater->Snapshot().phase;
     const bool updating = view->cancel_update.valid() || IsUpdateBusy(update_phase);
-    if (!updating) UpdateLauncherGlobalGamepadActions(view);
+    if (!updating && !view->directory_task.valid()) UpdateLauncherGlobalGamepadActions(view);
     UpdateLauncherGamepadHierarchy(view);
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -507,7 +700,7 @@ bool DrawLauncherFrame(const HWND hwnd, void* const context) {
     }
     switch (view->page) {
     case LauncherPage::game:
-        DrawGamePage(view->launcher);
+        DrawGamePage(view);
         break;
     case LauncherPage::mods: {
         auto selected = view->launcher->game_exe;
@@ -517,26 +710,27 @@ bool DrawLauncherFrame(const HWND hwnd, void* const context) {
         }
         break;
     }
-    case LauncherPage::bug_report:
-        DrawBugReportPage(view, hwnd);
+    case LauncherPage::development:
+        DrawDevelopmentPage(images[kDeveloperAvatar], images[kSupportQr]);
+        break;
+    case LauncherPage::usage:
+        DrawUsagePage();
         break;
     }
     ImGui::EndChild();
 
     ImGui::Separator();
-    const auto settings_path = PathText(view->launcher->game_exe.parent_path() / "pal4_inject/mods");
+    const auto settings_path = PathText(pal4::inject::InstalledModsDirectory(view->launcher->game_exe.parent_path()));
     ImGui::TextDisabled("配置：%s", settings_path.c_str());
     ImGui::SameLine(ImGui::GetWindowWidth() - 310.0F);
     if (ImGui::Button("退出 [Back]", ImVec2(128.0F, 38.0F))) {
         view->keep_open = false;
     }
     ImGui::SameLine();
-    ImGui::BeginDisabled(updating);
-    if (ImGui::Button("启动游戏 [Start]", ImVec2(164.0F, 38.0F))) {
+    if (DrawLaunchButton(updating || view->directory_task.valid())) {
         view->launcher->accepted = true;
         view->keep_open = false;
     }
-    ImGui::EndDisabled();
     ImGui::End();
     update::SignalReady();
     return view->keep_open;
@@ -546,7 +740,6 @@ bool DrawLauncherFrame(const HWND hwnd, void* const context) {
 
 bool RunLauncherUi(
     LauncherUiState* const state,
-    const OpenBugReportCallback open_bug_report,
     const SelectGameCallback select_game,
     std::wstring* const error) {
     if (!state) {
@@ -559,20 +752,28 @@ bool RunLauncherUi(
     LauncherViewState view{};
     view.launcher = state;
     view.updater = &updater;
-    view.open_bug_report = open_bug_report;
     view.select_game = select_game;
-    view.page = state->start_page == LauncherStartPage::game ? LauncherPage::game : LauncherPage::mods;
-    view.open_mod_catalog = state->start_page == LauncherStartPage::official_catalog;
-    view.include_crash_report = state->bug_report.HasCrashReport();
-    std::snprintf(
-        view.bug_title.data(),
-        view.bug_title.size(),
-        "[Bug] PAL4Plus (P4P) %s 崩溃反馈",
-        kPal4InjectVersion);
+    switch (state->start_page) {
+    case LauncherStartPage::game:
+        view.page = LauncherPage::game;
+        break;
+    case LauncherStartPage::installed_mods:
+    case LauncherStartPage::official_catalog:
+        view.page = LauncherPage::mods;
+        view.open_mod_catalog = state->start_page == LauncherStartPage::official_catalog;
+        break;
+    case LauncherStartPage::development:
+        view.page = LauncherPage::development;
+        break;
+    case LauncherStartPage::usage:
+        view.page = LauncherPage::usage;
+        break;
+    }
     return RunImGuiHost(
         kLauncherWindowTitle,
         1060,
         720,
+        kLauncherImages,
         &DrawLauncherFrame,
         &view,
         error);

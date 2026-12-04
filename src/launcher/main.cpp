@@ -1,11 +1,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <iterator>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -22,9 +20,10 @@
 #include "update_installer.h"
 
 #include "launcher_ui.h"
+#include "bundled_mods.h"
+#include "mod_cli.h"
 #include "../mods/game_profile.h"
 #include "../mods/store.h"
-#include "pal4inject/bug_report.h"
 #include "pal4inject/hook_inventory.h"
 #include "pal4inject/inject_feature_catalog.h"
 #include "pal4inject/inject_settings.h"
@@ -36,13 +35,12 @@
 namespace {
 
 using Resolution = pal4::inject::launcher::Resolution;
-using GameConfig = pal4::inject::launcher::GameDisplayConfig;
+using pal4::inject::launcher::GameDisplayConfig;
+using pal4::inject::launcher::LoadGameConfig;
+using pal4::inject::launcher::SaveGameConfig;
 using LauncherUiState = pal4::inject::launcher::LauncherUiState;
 using LauncherStartPage = pal4::inject::launcher::LauncherStartPage;
 using MonitorDisplayInfo = pal4::inject::launcher::MonitorDisplayInfo;
-
-constexpr const char kGiteeNewIssueUrl[] =
-    "https://gitee.com/betesla/pal4_inject/issues/new";
 
 std::filesystem::path CurrentExecutableDirectory() {
     wchar_t buffer[32768]{};
@@ -54,9 +52,13 @@ std::filesystem::path CurrentExecutableDirectory() {
 
 std::filesystem::path DefaultRuntimeDllPath() {
     const auto executable_directory = CurrentExecutableDirectory();
-    const auto packaged_dll = executable_directory / "pal4_inject" / "runtime.dll";
-    return std::filesystem::exists(packaged_dll)
-        ? packaged_dll
+    const auto packaged_dll = pal4::inject::PackagedRuntimeDllPath(executable_directory);
+    if (std::filesystem::exists(packaged_dll)) {
+        return packaged_dll;
+    }
+    const auto legacy_dll = executable_directory / pal4::inject::kLegacyDataDirectoryName / "runtime.dll";
+    return std::filesystem::exists(legacy_dll)
+        ? legacy_dll
         : executable_directory / "runtime.dll";
 }
 
@@ -130,119 +132,6 @@ std::string Utf8FromWide(const std::wstring_view text) {
     return result;
 }
 
-bool CopyUtf8TextToClipboard(
-    const HWND owner,
-    const std::string_view text,
-    std::wstring* const error) {
-    const std::wstring wide_text = WideFromUtf8(text);
-    if (!OpenClipboard(owner)) {
-        if (error) {
-            *error = L"无法打开剪贴板。";
-        }
-        return false;
-    }
-    EmptyClipboard();
-    const std::size_t bytes = (wide_text.size() + 1) * sizeof(wchar_t);
-    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!memory) {
-        CloseClipboard();
-        if (error) {
-            *error = L"无法分配剪贴板内存。";
-        }
-        return false;
-    }
-    void* const destination = GlobalLock(memory);
-    if (!destination) {
-        GlobalFree(memory);
-        CloseClipboard();
-        if (error) {
-            *error = L"无法写入剪贴板。";
-        }
-        return false;
-    }
-    std::memcpy(destination, wide_text.c_str(), bytes);
-    GlobalUnlock(memory);
-    if (!SetClipboardData(CF_UNICODETEXT, memory)) {
-        GlobalFree(memory);
-        CloseClipboard();
-        if (error) {
-            *error = L"无法保存剪贴板内容。";
-        }
-        return false;
-    }
-    CloseClipboard();
-    return true;
-}
-
-bool OpenBugReport(
-    const HWND owner,
-    const std::string& title,
-    const std::string& body,
-    std::wstring* const error) {
-    if (!CopyUtf8TextToClipboard(owner, body, error)) {
-        return false;
-    }
-    const std::string issue_url = pal4::inject::BuildGiteeNewIssueUrl(
-        kGiteeNewIssueUrl,
-        title,
-        body);
-    const auto shell_result = reinterpret_cast<std::intptr_t>(ShellExecuteW(
-        owner,
-        L"open",
-        WideFromUtf8(issue_url).c_str(),
-        nullptr,
-        nullptr,
-        SW_SHOWNORMAL));
-    if (shell_result <= 32) {
-        if (error) {
-            *error = L"无法打开 Gitee Issue 页面。完整报告仍保留在剪贴板中。";
-        }
-        return false;
-    }
-    return true;
-}
-
-std::vector<pal4::inject::BugReportRedaction> BuildBugReportRedactions(
-    const std::filesystem::path& install_directory) {
-    std::vector<pal4::inject::BugReportRedaction> redactions;
-    if (!install_directory.empty()) {
-        redactions.emplace_back(install_directory.string(), "<游戏目录>");
-    }
-    std::wstring user_profile(32768, L'\0');
-    const DWORD length = GetEnvironmentVariableW(
-        L"USERPROFILE",
-        user_profile.data(),
-        static_cast<DWORD>(user_profile.size()));
-    if (length != 0 && length < user_profile.size()) {
-        user_profile.resize(length);
-        const auto utf8_profile = Utf8FromWide(user_profile);
-        if (!utf8_profile.empty()) {
-            redactions.emplace_back(utf8_profile, "<用户目录>");
-        }
-        const auto native_profile = std::filesystem::path(user_profile).string();
-        if (!native_profile.empty() && native_profile != utf8_profile) {
-            redactions.emplace_back(native_profile, "<用户目录>");
-        }
-    }
-    return redactions;
-}
-
-std::vector<Resolution> BuildCommonResolutions() {
-    return {
-        {800, 600},
-        {1024, 768},
-        {1280, 720},
-        {1280, 800},
-        {1366, 768},
-        {1600, 900},
-        {1920, 1080},
-        {2560, 1440},
-        {3440, 1440},
-        {3840, 2160},
-        {5120, 2160},
-    };
-}
-
 std::vector<Resolution> EnumerateDisplayResolutions(const wchar_t* const device_name) {
     std::set<Resolution> unique;
     DEVMODEW mode{};
@@ -250,7 +139,7 @@ std::vector<Resolution> EnumerateDisplayResolutions(const wchar_t* const device_
     for (DWORD index = 0; EnumDisplaySettingsW(device_name, index, &mode); ++index) {
         const auto width = static_cast<int>(mode.dmPelsWidth);
         const auto height = static_cast<int>(mode.dmPelsHeight);
-        if (width >= 800 && height >= 600) {
+        if (width > 0 && height > 0) {
             unique.insert({width, height});
         }
     }
@@ -284,8 +173,14 @@ BOOL CALLBACK AppendMonitorDisplayInfo(
         : entry.device_name;
     entry.x = info.rcMonitor.left;
     entry.y = info.rcMonitor.top;
-    entry.width = info.rcMonitor.right - info.rcMonitor.left;
-    entry.height = info.rcMonitor.bottom - info.rcMonitor.top;
+    // Monitor rectangles can use DPI-virtualized coordinates. The active mode
+    // supplies the physical desktop dimensions regardless of DPI awareness.
+    DEVMODEW desktop{};
+    desktop.dmSize = sizeof(desktop);
+    if (EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &desktop)) {
+        entry.desktop_width = static_cast<int>(desktop.dmPelsWidth);
+        entry.desktop_height = static_cast<int>(desktop.dmPelsHeight);
+    }
     entry.primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
     entry.resolutions = EnumerateDisplayResolutions(info.szDevice);
     monitors->push_back(std::move(entry));
@@ -311,151 +206,15 @@ std::vector<MonitorDisplayInfo> EnumerateMonitorDisplays() {
     return monitors;
 }
 
-std::optional<std::size_t> FindConfigValueOffset(
-    const std::vector<std::uint8_t>& data,
-    const char* const key) {
-    const auto key_length = std::strlen(key);
-    if (key_length == 0 || data.size() < key_length + 4) {
-        return std::nullopt;
-    }
-    for (std::size_t index = 0; index + key_length + 4 <= data.size(); ++index) {
-        if (std::memcmp(data.data() + index, key, key_length) == 0) {
-            return index + key_length;
-        }
-    }
-    return std::nullopt;
-}
-
-int ReadConfigInt(
-    const std::vector<std::uint8_t>& data,
-    const char* const key,
-    const int fallback) {
-    const auto offset = FindConfigValueOffset(data, key);
-    if (!offset || *offset + 4 > data.size()) {
-        return fallback;
-    }
-    const auto base = *offset;
-    return static_cast<int>(
-        static_cast<std::uint32_t>(data[base]) |
-        (static_cast<std::uint32_t>(data[base + 1]) << 8U) |
-        (static_cast<std::uint32_t>(data[base + 2]) << 16U) |
-        (static_cast<std::uint32_t>(data[base + 3]) << 24U));
-}
-
-void WriteConfigInt(
-    std::vector<std::uint8_t>* const data,
-    const char* const key,
-    const int value) {
-    if (!data) {
-        return;
-    }
-    const auto offset = FindConfigValueOffset(*data, key);
-    if (!offset || *offset + 4 > data->size()) {
-        return;
-    }
-    const auto encoded = static_cast<std::uint32_t>(value);
-    const auto base = *offset;
-    (*data)[base] = static_cast<std::uint8_t>(encoded & 0xFFU);
-    (*data)[base + 1] = static_cast<std::uint8_t>((encoded >> 8U) & 0xFFU);
-    (*data)[base + 2] = static_cast<std::uint8_t>((encoded >> 16U) & 0xFFU);
-    (*data)[base + 3] = static_cast<std::uint8_t>((encoded >> 24U) & 0xFFU);
-}
-
-std::vector<std::uint8_t> BuildDefaultConfigData() {
-    const std::uint8_t bytes[] = {
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0,
-        'f', 'u', 'l', 'l', 's', 'c', 'r', 'e', 'e', 'n', 0, 0, 0, 0,
-        'h', 'e', 'i', 'g', 'h', 't', 0x58, 0x02, 0, 0,
-        's', 'y', 'n', 'c', 1, 0, 0, 0,
-        'w', 'i', 'd', 'e', 's', 'c', 'r', 'e', 'e', 'n', 0, 0, 0, 0,
-        'w', 'i', 'd', 't', 'h', 0x20, 0x03, 0, 0,
-    };
-    return {std::begin(bytes), std::end(bytes)};
-}
-
-GameConfig LoadGameConfig(const std::filesystem::path& path) {
-    GameConfig config{};
-    std::ifstream input(path, std::ios::binary);
-    if (input) {
-        config.original_data.assign(
-            std::istreambuf_iterator<char>(input),
-            std::istreambuf_iterator<char>());
-    }
-    if (config.original_data.empty()) {
-        config.original_data = BuildDefaultConfigData();
-    }
-    config.fullscreen = ReadConfigInt(config.original_data, "fullscreen", config.fullscreen);
-    config.height = ReadConfigInt(config.original_data, "height", config.height);
-    config.sync = ReadConfigInt(config.original_data, "sync", config.sync);
-    config.widescreen = ReadConfigInt(config.original_data, "widescreen", config.widescreen);
-    config.width = ReadConfigInt(config.original_data, "width", config.width);
-    return config;
-}
-
-bool SaveGameConfig(
-    const std::filesystem::path& path,
-    const GameConfig& config,
-    std::wstring* const error) {
-    auto data = config.original_data.empty() ? BuildDefaultConfigData() : config.original_data;
-    WriteConfigInt(&data, "fullscreen", config.fullscreen ? 1 : 0);
-    WriteConfigInt(&data, "height", config.height);
-    WriteConfigInt(&data, "sync", config.sync ? 1 : 0);
-    WriteConfigInt(&data, "widescreen", config.widescreen ? 1 : 0);
-    WriteConfigInt(&data, "width", config.width);
-
-    if (std::filesystem::exists(path)) {
-        std::error_code copy_error;
-        std::filesystem::copy_file(
-            path,
-            path.wstring() + L".bak",
-            std::filesystem::copy_options::overwrite_existing,
-            copy_error);
-    }
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
-    if (!output) {
-        if (error) {
-            *error = L"无法写入 config.cfg。";
-        }
-        return false;
-    }
-    output.write(
-        reinterpret_cast<const char*>(data.data()),
-        static_cast<std::streamsize>(data.size()));
-    if (!output) {
-        if (error) {
-            *error = L"保存 config.cfg 时发生错误。";
-        }
-        return false;
-    }
-    return true;
-}
-
-void AddCurrentResolution(std::vector<Resolution>* const resolutions, const Resolution current) {
-    if (!resolutions) {
-        return;
-    }
-    if (std::find(resolutions->begin(), resolutions->end(), current) == resolutions->end()) {
-        resolutions->push_back(current);
-        std::sort(resolutions->begin(), resolutions->end());
-    }
-}
-
 void SelectLauncherGame(LauncherUiState* state, const std::filesystem::path& executable) {
     state->game_exe = executable;
     const auto root = executable.parent_path();
     state->config_path = root / "config.cfg";
-    state->runtime_dll = root / "pal4_inject" / "modhost.dll";
-    state->bug_report = pal4::inject::LoadLatestBugReportData(
-        pal4::inject::PackagedPayloadDirectory(root), BuildBugReportRedactions(root));
-    state->display = LoadGameConfig(state->config_path);
-    state->common_resolutions = BuildCommonResolutions();
-    state->display_resolutions = state->monitors.empty()
-        ? std::vector<Resolution>{}
-        : state->monitors.front().resolutions;
-    const Resolution current{state->display.width, state->display.height};
-    AddCurrentResolution(&state->common_resolutions, current);
-    AddCurrentResolution(&state->display_resolutions, current);
+    state->runtime_dll = pal4::inject::PackagedPayloadDirectory(root) / "modhost.dll";
+    state->display = LoadGameConfig(state->config_path).value_or(GameDisplayConfig{});
+    state->host_display = pal4::inject::LoadHostDisplaySettings(root);
+    state->display_feedback.clear();
+    state->show_custom_resolution = false;
 }
 
 std::filesystem::path DefaultGameExecutable(const std::filesystem::path& directory) {
@@ -471,9 +230,15 @@ bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options, LauncherStar
     state.manager_directory = CurrentExecutableDirectory();
     state.monitors = EnumerateMonitorDisplays();
     SelectLauncherGame(&state, DefaultGameExecutable(state.manager_directory));
+    std::error_code state_error;
+    const auto mod_state = pal4::inject::InstalledModsDirectory(state.game_exe.parent_path()) / "state.json";
+    if (start_page == LauncherStartPage::game && !std::filesystem::exists(mod_state, state_error) &&
+        pal4::inject::launcher::HasBundledMods(state.manager_directory)) {
+        state.start_page = LauncherStartPage::installed_mods;
+    }
 
     std::wstring error;
-    if (!pal4::inject::launcher::RunLauncherUi(&state, &OpenBugReport, &SelectLauncherGame, &error)) {
+    if (!pal4::inject::launcher::RunLauncherUi(&state, &SelectLauncherGame, &error)) {
         ShowGuiError(error);
         return false;
     }
@@ -489,11 +254,17 @@ bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options, LauncherStar
         return false;
     }
     if (!std::filesystem::is_regular_file(state.game_exe)) {
-        ShowGuiError(L"请在「MODs」选择实际的游戏程序。");
+        ShowGuiError(L"请在「MOD 管理」选择实际的游戏程序。");
         return false;
     }
     if (!pal4::mods::IdentifyGame(state.game_exe)) {
-        ShowGuiError(L"无法核对原版 RW 1.1 的文件指纹。请在「MODs」选择该版本的游戏程序。");
+        ShowGuiError(L"无法核对原版 RW 1.1 的文件指纹。请在「MOD 管理」选择该版本的游戏程序。");
+        return false;
+    }
+    try {
+        pal4::inject::launcher::ProvisionBundledMods(state.game_exe, state.manager_directory);
+    } catch (const std::exception& problem) {
+        ShowGuiError(WideFromUtf8(problem.what()));
         return false;
     }
     std::string install_error;
@@ -501,11 +272,7 @@ bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options, LauncherStar
         ShowGuiError(WideFromUtf8(install_error));
         return false;
     }
-    const auto original = LoadGameConfig(state.config_path);
-    const auto& edited = state.display;
-    if ((edited.fullscreen != original.fullscreen || edited.width != original.width ||
-         edited.height != original.height || edited.sync != original.sync) &&
-        !SaveGameConfig(state.config_path, edited, &error)) {
+    if (!pal4::inject::launcher::SaveLauncherDisplaySettings(state, &error)) {
         ShowGuiError(error);
         return false;
     }
@@ -521,50 +288,11 @@ int main(int argc, char** argv) {
     int wide_count = 0;
     auto* wide_args = CommandLineToArgvW(GetCommandLineW(), &wide_count);
     const bool update_start = wide_count == 3 && std::wstring_view(wide_args[1]) == L"--update-ready";
-    if (wide_count >= 4 && std::wstring_view(wide_args[1]) == L"--mod-tool") {
-        const std::filesystem::path executable = wide_args[2];
-        const std::wstring command = wide_args[3];
-        const std::filesystem::path argument = wide_count > 4 ? wide_args[4] : L"";
-        const bool trust = wide_count == 6 && std::wstring_view(wide_args[5]) == L"--trust";
+    if (wide_count >= 2 && std::wstring_view(wide_args[1]) == L"--mod-tool") {
+        const auto result = pal4::inject::launcher::RunModCli(
+            wide_count - 2, wide_args + 2, CurrentExecutableDirectory());
         LocalFree(wide_args);
-        try {
-            if (!pal4::mods::IdentifyGame(executable)) {
-                throw std::runtime_error("Unsupported PAL4 executable. Select the verified RW 1.1 executable.");
-            }
-            pal4::mods::Store store(std::filesystem::absolute(executable).parent_path());
-            if (command == L"list" && wide_count == 4) {
-                for (const auto& mod : store.List()) {
-                    std::cout << mod.manifest.id << ' ' << mod.manifest.version
-                        << " enabled=" << mod.enabled << " " << mod.error << '\n';
-                }
-            } else if (command == L"import-bundle" && (wide_count == 5 || trust)) {
-                std::vector<pal4::mods::AuthorApproval> approvals;
-                if (trust) {
-                    for (const auto& mod : store.InspectBundle(argument)) {
-                        if (!mod.public_key.empty()) approvals.push_back({mod.id, mod.public_key});
-                    }
-                }
-                store.InstallBundle(argument, approvals);
-            } else if (command == L"install" && (wide_count == 5 || trust)) {
-                if (trust) {
-                    const auto mod = store.InspectPackage(argument);
-                    store.InstallPackage(argument, pal4::mods::AuthorApproval{mod.id, mod.public_key});
-                } else {
-                    store.InstallPackage(argument);
-                }
-            } else if ((command == L"enable" || command == L"disable") && wide_count == 5) {
-                store.SetEnabled(argument.string(), command == L"enable");
-            } else if (command == L"rollback" && wide_count == 5) {
-                store.Rollback(argument.string());
-            } else {
-                throw std::runtime_error("Usage: --mod-tool <game.exe> list | import-bundle <zip> [--trust] | "
-                    "install <zip> [--trust] | enable <id> | disable <id> | rollback <id>");
-            }
-            return 0;
-        } catch (const std::exception& error) {
-            std::cerr << error.what() << '\n';
-            return 1;
-        }
+        return result;
     }
     if (wide_count == 3 && std::wstring_view(wide_args[1]) == L"--install-proxy") {
         const std::filesystem::path executable = wide_args[2];
@@ -583,7 +311,9 @@ int main(int argc, char** argv) {
     }
     const std::wstring_view gui_arg = wide_count == 2 ? std::wstring_view(wide_args[1]) : std::wstring_view{};
     const auto start_page = gui_arg == L"--mods-catalog" ? LauncherStartPage::official_catalog :
-        gui_arg == L"--mods" ? LauncherStartPage::installed_mods : LauncherStartPage::game;
+        gui_arg == L"--mods" ? LauncherStartPage::installed_mods :
+        gui_arg == L"--mod-development" ? LauncherStartPage::development :
+        gui_arg == L"--usage" ? LauncherStartPage::usage : LauncherStartPage::game;
     if (update_start) pal4::inject::update::SetReadyEvent(wide_args[2]);
     if (wide_args) LocalFree(wide_args);
     const bool gui_mode = argc == 1 || update_start || start_page != LauncherStartPage::game;
@@ -646,6 +376,17 @@ int main(int argc, char** argv) {
     }
     if (!pal4::mods::IdentifyGame(options.executable_path)) {
         std::cerr << "Unsupported PAL4 executable. Select the verified RW 1.1 executable.\n";
+        return 1;
+    }
+    const auto config_path = options.executable_path.parent_path() / "config.cfg";
+    const auto display = LoadGameConfig(config_path);
+    if (!display) {
+        std::cerr << "Unrecognized or unreadable config.cfg. The existing file was preserved.\n";
+        return 1;
+    }
+    std::wstring config_error;
+    if (!SaveGameConfig(config_path, *display, &config_error)) {
+        std::cerr << Utf8FromWide(config_error) << '\n';
         return 1;
     }
     pal4::inject::InjectedProcess process{};

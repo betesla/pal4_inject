@@ -41,7 +41,7 @@ def official_packages(directory, public_key):
         features.add(feature)
         packages.append((package, manifest))
     require(features == OFFICIAL_FEATURES,
-            "The package directory must contain all ten official MODs. Missing: " +
+            f"The package directory must contain all {len(OFFICIAL_FEATURES)} official MODs. Missing: " +
             ", ".join(sorted(OFFICIAL_FEATURES - features)))
     return packages
 

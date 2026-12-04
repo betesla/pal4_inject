@@ -1,4 +1,4 @@
-#include "../legacy_features.h"
+#include "camera_pitch.h"
 
 #include <algorithm>
 #include <array>
@@ -136,7 +136,9 @@ bool ApplyCameraPitchUnlockPatch(std::uintptr_t module_base, std::string* error)
     return true;
 }
 
-int32_t PAL4_MOD_CALL InstallCameraPitch(uintptr_t image_base, char* buffer, uint32_t capacity) {
+}  // namespace
+
+std::int32_t PAL4_MOD_CALL InstallGamepadCameraPitch(uintptr_t image_base, char* buffer, uint32_t capacity) {
     std::string error;
     bool ok = false;
     try {
@@ -150,15 +152,6 @@ int32_t PAL4_MOD_CALL InstallCameraPitch(uintptr_t image_base, char* buffer, uin
         buffer[count] = '\0';
     }
     return ok;
-}
-
-}  // namespace
-
-const Pal4CameraPitchV1& LegacyCameraPitchImplementation() noexcept {
-    static const Pal4CameraPitchV1 implementation{
-        sizeof(Pal4CameraPitchV1), &InstallCameraPitch, &ClampCameraPitchAngle,
-    };
-    return implementation;
 }
 
 }  // namespace pal4::inject

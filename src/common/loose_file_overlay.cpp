@@ -1,4 +1,5 @@
 #include "pal4inject/loose_file_overlay.h"
+#include "pal4inject/runtime_paths.h"
 
 #include <algorithm>
 #include <array>
@@ -7,6 +8,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace pal4::inject {
 namespace {
@@ -31,17 +33,6 @@ bool HasExtensionAsciiCaseInsensitive(
     const std::filesystem::path& path,
     const std::string_view extension) {
     return EqualsAsciiCaseInsensitive(path.extension().string(), extension);
-}
-
-std::optional<LooseFileCandidate> FindExistingCandidate(
-    const std::vector<LooseFileCandidate>& candidates) {
-    for (const auto& candidate : candidates) {
-        std::error_code error;
-        if (std::filesystem::is_regular_file(candidate.path, error) && !error) {
-            return candidate;
-        }
-    }
-    return std::nullopt;
 }
 
 }  // namespace
@@ -95,52 +86,8 @@ std::optional<std::filesystem::path> NormalizeLooseResourcePath(
     return result;
 }
 
-std::filesystem::path GamePatchRoot(const std::filesystem::path& game_root) {
-    return game_root / "gamepatch";
-}
-
 std::filesystem::path LooseFileLoadLogPath(const std::filesystem::path& game_root) {
-    return GamePatchRoot(game_root) / "loose_file_load.log";
-}
-
-std::vector<LooseFileCandidate> BuildLooseFileCandidates(
-    const std::filesystem::path& game_root,
-    const std::string_view resource_path) {
-    const auto normalized = NormalizeLooseResourcePath(resource_path);
-    if (!normalized) {
-        return {};
-    }
-    return {{GamePatchRoot(game_root) / *normalized}};
-}
-
-std::vector<LooseFileCandidate> BuildLooseTextScriptCandidates(
-    const std::filesystem::path& game_root,
-    const std::string_view resource_path) {
-    auto normalized = NormalizeLooseResourcePath(resource_path);
-    if (!normalized) {
-        return {};
-    }
-
-    // The original game accidentally requests Music.csb and worldMap.csb from
-    // the text interpreter in CS mode. Loose text sources still use .cs; .csb
-    // is reserved for compiled package payloads.
-    if (HasExtensionAsciiCaseInsensitive(*normalized, ".csb")) {
-        normalized->replace_extension(".cs");
-    }
-    return {{GamePatchRoot(game_root) / *normalized}};
-}
-
-std::optional<LooseFileCandidate> FindExistingLooseFile(
-    const std::filesystem::path& game_root,
-    const std::string_view resource_path) {
-    return FindExistingCandidate(BuildLooseFileCandidates(game_root, resource_path));
-}
-
-std::optional<LooseFileCandidate> FindExistingLooseTextScriptFile(
-    const std::filesystem::path& game_root,
-    const std::string_view resource_path) {
-    return FindExistingCandidate(
-        BuildLooseTextScriptCandidates(game_root, resource_path));
+    return PackagedPayloadDirectory(game_root) / "loose_file_load.log";
 }
 
 bool ValidateLoosePackageFile(
@@ -188,15 +135,6 @@ bool ValidateLoosePackageFile(
         return false;
     }
     return true;
-}
-
-bool HasValidLoosePackageFile(
-    const std::filesystem::path& game_root,
-    const std::string_view resource_path,
-    const HookMode mode) {
-    if (!IsLooseFileOverlayActiveMode(mode)) return false;
-    const auto candidate = FindExistingLooseFile(game_root, resource_path);
-    return candidate && ValidateLoosePackageFile(resource_path, candidate->path, nullptr);
 }
 
 }  // namespace pal4::inject

@@ -8,6 +8,7 @@
 #endif
 #include <windows.h>
 
+#include "borderless_window_runtime.h"
 #include "feature_providers.h"
 #include "hook_logging.h"
 #include "pal4inject/ida_addresses.h"
@@ -190,9 +191,7 @@ int __cdecl Hook_D3d9SetPresentParameters(
         }
     }
 
-    const auto* borderless = BorderlessProvider();
-    const int effective_fullscreen = replacement_enabled && borderless_requested && borderless
-        ? borderless->force_windowed(fullscreen) : fullscreen;
+    const int effective_fullscreen = replacement_enabled && borderless_requested ? 0 : fullscreen;
     const int result =
         g_original_d3d9_set_present_parameters(display_mode, effective_fullscreen, format);
     if (replacement_enabled) {
@@ -204,11 +203,14 @@ int __cdecl Hook_D3d9SetPresentParameters(
             state.ClearHookError(HookId::d3d9_set_present_parameters);
         }
     }
-    if (replacement_enabled && borderless_requested && borderless) {
-        char text[1024]{};
-        const auto requested_monitor = state.BorderlessMonitor();
-        const bool applied = borderless->apply(requested_monitor.c_str(), text, sizeof(text)) != 0;
-        const std::string summary(text);
+    if (replacement_enabled && borderless_requested) {
+        bool applied = false;
+        std::string summary;
+        try {
+            applied = ApplyBorderlessWindowToCurrentProcess(state.BorderlessMonitor(), &summary);
+        } catch (...) {
+            summary = "borderless window operation failed";
+        }
         state.SetBorderlessWindowApplied(applied, summary);
         AppendCriticalHookEventLog(
             std::string("borderless_window desired=1 applied=") +
@@ -222,9 +224,7 @@ int __cdecl Hook_D3d9SetPresentParameters(
         }
     } else {
         state.SetBorderlessWindowApplied(false, borderless_requested
-            ? (borderless ? "D3D9 present-parameter replacement is disabled"
-                          : "borderless MOD provider is unavailable")
-            : "disabled");
+            ? "D3D9 present-parameter replacement is disabled" : "disabled");
     }
     LogMsaaEvent(level, mode, result);
     return result;

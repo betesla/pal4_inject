@@ -1,0 +1,52 @@
+# PAL4Mods 命令行
+
+在 PowerShell 中运行游戏目录的 `mods/cli.exe`。第一个参数是 `mod`，第二个参数是游戏的 `PAL4.exe` 路径。图形版的 `PAL4Mods.exe --mod-tool` 也使用同一组命令。首次准备游戏时可先用独立目录里的管理器执行 `PAL4Mods.exe --mod-tool <PAL4.exe> provision`。脚本可检查退出码，成功为 0，操作失败为 1，参数错误为 2。读取命令输出 UTF-8 JSON，`list` 默认输出简短文本，可加 `--json`。
+
+```powershell
+$game = 'I:\Games\original\PAL4.exe'
+$cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
+& $cli mod --help
+& $cli mod $game inspect '.\demo.p4mod.zip'
+& $cli mod $game install '.\demo.p4mod.zip'
+& $cli mod $game enable 'example.demo'
+& $cli mod $game list --json
+& $cli mod $game uninstall 'example.demo'
+```
+
+首次使用标准安装包时，`provision` 和 `launch` 会为受支持的游戏准备随包附带的七个官方 MOD。新安装默认启用宽屏与 HUD、SDL 手柄。已有游戏状态会保留。命令启用 MOD 或导入含默认启用 MOD 的旧套装时，会自动部署 D3D9 宿主。仅安装为停用状态时，后续启用该 MOD 才会部署。若游戏目录已有第三方 `d3d9.dll`，命令会返回失败并保留现有文件，MOD 启用状态不会改变。需要单独安装纯宿主或进行维护时，可显式运行 `install-proxy`。
+
+普通内容包可以直接导入。首次安装签名包时，先用 `inspect`、`source` 或 `catalog` 查看作者公钥，再用 `--trust-key <公钥>` 确认。后续安装继续校验签名和公钥。卸载前请退出游戏。卸载默认保留设置，`uninstall <ID> --purge` 同时清除设置。改包后可卸载旧包，再装回同一版本测试。
+
+| 用途 | 接在游戏路径后面的命令 |
+| --- | --- |
+| 查看与安装单项 MOD | `inspect <ZIP>`、`install <ZIP>` |
+| 启停与优先级 | `enable <ID>`、`disable <ID>`、`move <ID> up`、`move <ID> down` |
+| 配置 MOD | `panel <ID>`、`settings <ID>`、`set-setting <ID> <字段> <JSON 值>`、`set-settings <ID> <JSON 文件>` |
+| 官方目录和其他来源 | `catalog [目录链接]`、`source <作者链接>`、`install-source <作者链接>`、`install-catalog <ID> [目录链接]` |
+| 单项更新 | `set-source <ID> <链接或 --clear>`、`check-update <ID>`、`update <ID> [指定版本]`、`rollback <ID>` |
+| 资源覆盖 | `resources [路径片段]` |
+| 准备、显示与启动 | `provision`、`display`、`monitors`、`set-display <JSON 文件>`、`install-proxy`、`launch [--wait]` |
+| 游戏目录 | `directory-status`、`tidy-directory`、`restore-directory` |
+| 运行状态 | `boot-status`、`safe-mode on`、`safe-mode off` |
+| 更新宿主 | `check-host-update`、`update-host [指定版本]` |
+| MOD 开发 | `development` |
+
+兼容旧套装时可用 `inspect-bundle <ZIP>` 和 `import-bundle <ZIP>`。确认套装中的全部作者后，`--trust` 可一次确认签名。
+
+`set-settings` 合并提供的字段。`settings` 读取包含默认值的生效配置。`resources` 显示按当前启用顺序计算的资源提供者。
+
+`safe-mode on` 对应关闭管理器顶部的「启用 MOD」总开关。`safe-mode off` 重新打开总开关。每个 MOD 的单独勾选保留，两种操作都在下次启动时生效。
+
+游戏退出后可用 `tidy-directory` 将多余根目录项目移至 `mods/rootelse`，再用 `restore-directory` 撤销该次移动。`directory-status` 输出恢复状态及配置路径。原版的 `config.cfg` 和 `pal4.set` 留在游戏根目录。
+
+给 `set-display` 的文件可以只包含想修改的字段。示例把模式改为无边框、把分辨率设为 1080p，并让 Windows 使用主显示器。
+
+```json
+{"mode":"borderless","width":1920,"height":1080,"vsync":true,"monitor":""}
+```
+
+`mode` 可取 `window`、`borderless` 或 `fullscreen`。`monitors` 输出的 `device` 可直接用于 `monitor`。启动后在 `boot-status` 查看宿主和 MOD 加载结果。`launch --wait` 等待游戏退出并输出退出码。
+
+`update-host` 下载和校验后由独立安装器切换文件，再启动管理器确认。调用返回的 `queued: true` 表示已交给安装器。
+
+`development` 输出作者 Skill、SDK、参考源码、开发者的 B 站主页和 QQ 群邀请链接。

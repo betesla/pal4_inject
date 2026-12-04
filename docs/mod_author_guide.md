@@ -4,6 +4,8 @@
 
 将 SDK 中的 `skills/pal4-mod-author` 文件夹放入 Codex 的用户 Skill 目录后，可用 `$pal4-mod-author` 调用。先把 MOD 工程和解压后的 SDK 路径交给 AI，或设置 `PAL4PLUS_SDK` 指向 SDK 根目录。
 
+在管理器侧栏打开「MOD 开发」，点击「复制给 AI」可一次复制 Skill、SDK 和参考源码的地址。本地验收可以用命令行检查、导入、启用、设置和卸载测试包。 [命令行手册](mod_cli.md)
+
 | 需求 | 包类型 | 工程入口 |
 | --- | --- | --- |
 | 资源替换、内容覆盖 | `content` | 按游戏资源路径放进 `files/gamedata/` |
@@ -36,6 +38,8 @@ python tools/p4mod.py inspect ./my-mod.p4mod.zip
 ```
 
 首次生成密钥后在后续版本复用原私钥。把私钥保存在 MOD 文件目录及版本库之外，发布包只包含公钥和签名。将模板中的 ID、作者、介绍、主页和版本替换成自己的资料。内容包执行 `init content`，整理 `files/gamedata` 后使用同一打包命令。未签名的本地内容包可以省略 `--private-key`。
+
+每个补丁使用自己的 MOD ID 和 `files/gamedata/` 目录树。管理器安装时把包中的 `gamedata/` 解压到对应的 `mods/packages/<MOD ID>/versions/<版本>/`，玩家可逐项启停和排序。
 
 用 PAL4Plus 管理器导入 ZIP、确认作者公钥指纹、启用 MOD，然后通过游戏原入口启动。打开配置面板进行实际验证。修改后提高版本号、重新打包并导入，检查每个 MOD 单独更新和回滚的结果。没有任何官方增强时，也要验证 MOD 可以与纯宿主启动。
 

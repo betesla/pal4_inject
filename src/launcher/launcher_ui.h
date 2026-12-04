@@ -1,16 +1,12 @@
 #pragma once
 
-#include <cstdint>
+#include "pal4inject/host_display_settings.h"
+
 #include <filesystem>
 #include <string>
 #include <vector>
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-
-#include "pal4inject/bug_report.h"
+#include "game_config.h"
 
 namespace pal4::inject::launcher {
 
@@ -27,27 +23,18 @@ struct Resolution {
     }
 };
 
-struct GameDisplayConfig {
-    int fullscreen = 0;
-    int widescreen = 0;
-    int width = 800;
-    int height = 600;
-    int sync = 1;
-    std::vector<std::uint8_t> original_data;
-};
-
 struct MonitorDisplayInfo {
     std::string device_name;
     std::string display_name;
     int x = 0;
     int y = 0;
-    int width = 0;
-    int height = 0;
+    int desktop_width = 0;
+    int desktop_height = 0;
     bool primary = false;
     std::vector<Resolution> resolutions;
 };
 
-enum class LauncherStartPage { game, installed_mods, official_catalog };
+enum class LauncherStartPage { game, installed_mods, official_catalog, development, usage };
 
 struct LauncherUiState {
     std::filesystem::path game_exe;
@@ -55,26 +42,21 @@ struct LauncherUiState {
     std::filesystem::path config_path;
     std::filesystem::path manager_directory;
     GameDisplayConfig display;
-    BugReportData bug_report;
+    HostDisplaySettings host_display;
+    std::string display_feedback;
     std::vector<MonitorDisplayInfo> monitors;
-    std::vector<Resolution> common_resolutions;
-    std::vector<Resolution> display_resolutions;
+    bool show_custom_resolution = false;
     bool accepted = false;
     LauncherStartPage start_page = LauncherStartPage::game;
     std::filesystem::path update_stage;
 };
 
-using OpenBugReportCallback = bool (*)(
-    HWND owner,
-    const std::string& title,
-    const std::string& body,
-    std::wstring* error);
+bool SaveLauncherDisplaySettings(const LauncherUiState& state, std::wstring* error);
 
 using SelectGameCallback = void (*)(LauncherUiState*, const std::filesystem::path&);
 
 bool RunLauncherUi(
     LauncherUiState* state,
-    OpenBugReportCallback open_bug_report,
     SelectGameCallback select_game,
     std::wstring* error);
 

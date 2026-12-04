@@ -75,7 +75,8 @@ void Parsing() {
     invalid([](auto& j){j["package"]["name"]="PAL4Plus_v8.0.0_win32.zip";});
     invalid([](auto& j){j["files"].push_back(j["files"][0]);}); invalid([](auto& j){j["files"].erase(0);});
     invalid([](auto& j){j["remove"]=Json::array({"PAL4.exe"});});
-    for(const auto* p:{"../PAL4Plus.exe","C:/PAL4Plus.exe","launch.exe","save/a.sav","config.cfg","pal4_inject/inject_settings.ini","PAL4_inject/runtime.dll"}) {
+    for(const auto* p:{"../PAL4Plus.exe","C:/PAL4Plus.exe","launch.exe","save/a.sav","config.cfg","pal4_inject/inject_settings.ini","PAL4_inject/runtime.dll",
+                       "mods/modhost.dll","mods/cli.exe","mods/proxy-owner","mods/THIRD_PARTY_NOTICES.txt"}) {
         invalid([&](auto& j){j["files"][0]["path"]=p;}); invalid([&](auto& j){j["remove"]=Json::array({p});});
     }
     invalid([](auto& j){j["remove"]=Json::array({"PAL4Plus.exe"});});
@@ -97,38 +98,96 @@ void Parsing() {
     }
     std::cout<<"Parsing, versions, SHA256 and quoting passed\n";
 }
-void HostTransactions() {
-    Fixture f;
+Manifest HostFixture(Fixture& f, const std::string& directory, const bool packaged_marker = false) {
+    const auto payload = f.stage / "payload";
+    for (const auto* path : {"PAL4.exe", "PAL4Plus.exe", "pal4_inject/runtime.dll", "pal4_inject/cli.exe"}) {
+        fs::remove(payload / path);
+    }
     f.manifest.schema_version = 2;
-    fs::remove(f.stage / "payload/PAL4.exe");
-    fs::remove(f.stage / "payload/pal4_inject/runtime.dll");
     f.manifest.package_name = "PAL4Plus_Host_v9.0.0_win32.zip";
     f.manifest.files.clear();
-    for (const std::string path : {"d3d9.dll", "PAL4Plus.exe", "pal4_inject/modhost.dll", "pal4_inject/cli.exe"}) {
-        const auto payload = f.stage / "payload" / path;
-        Write(payload, "host " + path);
-        f.manifest.files.push_back({path, fs::file_size(payload), Sha256(payload)});
+    for (const std::string& path : {std::string("d3d9.dll"), std::string("PAL4Mods.exe"),
+                                    directory + "/modhost.dll", directory + "/cli.exe",
+                                    directory + "/THIRD_PARTY_NOTICES.txt"}) {
+        Write(payload / path, "host " + path);
+        f.manifest.files.push_back({path, fs::file_size(payload / path), Sha256(payload / path)});
     }
-    const auto manifest = ParseManifest(FormatManifest(f.manifest));
-    auto invalid = manifest;
-    invalid.files.push_back({"PAL4.exe", 1, std::string(64, 'a')});
-    Reject([&] { ParseManifest(FormatManifest(invalid)); });
+    if (packaged_marker) {
+        const auto marker = directory + "/proxy-owner";
+        Write(payload / marker, Sha256(payload / "d3d9.dll") + "\n");
+        f.manifest.files.push_back({marker, fs::file_size(payload / marker), Sha256(payload / marker)});
+    }
+    const auto text = FormatManifest(f.manifest);
+    Write(f.stage / "manifest.json", text);
+    return ParseManifest(text);
+}
 
-    Write(f.root / "d3d9.dll", "foreign proxy");
-    Reject([&] { InstallTransaction(f.root, f.stage, manifest); });
-    assert(Read(f.root / "d3d9.dll") == "foreign proxy");
+void HostTransactions() {
+    for (const std::string directory : {"pal4_inject", "mods"}) {
+        Fixture f;
+        const bool current = directory == "mods";
+        const auto manifest = HostFixture(f, directory, current);
+        assert(LauncherFileName(manifest) == "PAL4Mods.exe");
+        assert(HostProxyOwnerPath(manifest) == directory + "/proxy-owner");
 
-    const auto old_hash = Sha256(f.root / "d3d9.dll");
-    const auto owner = f.root / "pal4_inject/proxy-owner";
-    Write(owner, old_hash + "\n");
-    InstallTransaction(f.root, f.stage, manifest);
-    assert(Read(f.root / "d3d9.dll") == "host d3d9.dll");
-    assert(Read(owner) == Sha256(f.root / "d3d9.dll") + "\n");
-    assert(Read(f.root / "PAL4.exe") == "old PAL4.exe");
-    RollbackTransaction(f.root, f.stage);
-    assert(Read(f.root / "d3d9.dll") == "foreign proxy");
-    assert(Read(owner) == old_hash + "\n");
-    f.UserData();
+        auto previous_preview = manifest;
+        previous_preview.files[1].path = "PAL4Plus.exe";
+        assert(LauncherFileName(ParseManifest(FormatManifest(previous_preview))) == "PAL4Plus.exe");
+        auto invalid = manifest;
+        invalid.files.push_back(previous_preview.files[1]);
+        Reject([&] { ParseManifest(FormatManifest(invalid)); });
+        for (const std::string path : {"PAL4.exe", "mods/preferences.json",
+                                      current ? "pal4_inject/proxy-owner" : "mods/proxy-owner",
+                                      current ? "pal4_inject/THIRD_PARTY_NOTICES.txt" : "mods/THIRD_PARTY_NOTICES.txt"}) {
+            invalid = manifest;
+            invalid.files.push_back({path, 1, std::string(64, 'a')});
+            Reject([&] { ParseManifest(FormatManifest(invalid)); });
+        }
+        invalid = manifest;
+        invalid.files[3].path = current ? "pal4_inject/cli.exe" : "mods/cli.exe";
+        Reject([&] { ParseManifest(FormatManifest(invalid)); });
+
+        Write(f.root / "d3d9.dll", "foreign proxy");
+        Reject([&] { InstallTransaction(f.root, f.stage, manifest); });
+        assert(Read(f.root / "d3d9.dll") == "foreign proxy");
+
+        const auto old_hash = Sha256(f.root / "d3d9.dll") + "\n";
+        const auto legacy_owner = f.root / "pal4_inject/proxy-owner";
+        const auto marker = f.root / directory / "proxy-owner";
+        Write(legacy_owner, old_hash);
+        if (current) {
+            Write(marker, "invalid current ownership");
+            Reject([&] { InstallTransaction(f.root, f.stage, manifest); });
+            assert(Read(f.root / "d3d9.dll") == "foreign proxy");
+            fs::remove(marker);
+        }
+        Write(f.root / "mods/user-settings.json", "user settings");
+        InstallTransaction(f.root, f.stage, manifest);
+        assert(Read(f.root / "d3d9.dll") == "host d3d9.dll");
+        assert(Read(f.root / "PAL4Mods.exe") == "host PAL4Mods.exe");
+        assert(Read(marker) == Sha256(f.root / "d3d9.dll") + "\n");
+        assert(Read(f.root / "PAL4.exe") == "old PAL4.exe");
+        RollbackTransaction(f.root, f.stage);
+        assert(!fs::exists(f.root / "PAL4Mods.exe"));
+        assert(Read(f.root / "d3d9.dll") == "foreign proxy");
+        assert(Read(legacy_owner) == old_hash);
+        if (current) assert(!fs::exists(marker));
+        assert(Read(f.root / "mods/user-settings.json") == "user settings");
+        f.UserData();
+    }
+    {
+        Fixture f;
+        const auto manifest = HostFixture(f, "mods");
+        Write(f.root / "d3d9.dll", "existing mods proxy");
+        const auto marker = f.root / "mods/proxy-owner";
+        const auto old_hash = Sha256(f.root / "d3d9.dll") + "\n";
+        Write(marker, old_hash);
+        InstallTransaction(f.root, f.stage, manifest);
+        assert(Read(marker) == Sha256(f.root / "d3d9.dll") + "\n");
+        RollbackTransaction(f.root, f.stage);
+        assert(Read(marker) == old_hash);
+        assert(Read(f.root / "d3d9.dll") == "existing mods proxy");
+    }
 }
 
 void Transactions() {
@@ -232,6 +291,31 @@ void Helpers() {
         assert(Finish(Spawn(exe,{L"--apply-update",(f.stage/"job.json").wstring()},f.root))==(fail?1UL:0UL));
         assert(Read(f.root/"pal4_inject/runtime.dll")==(fail?"old pal4_inject/runtime.dll":"new pal4_inject/runtime.dll"));
         assert(!fs::exists(f.root/".pal4plus-update/pending.json")); f.UserData();
+    }
+    for (const bool fail : {false, true}) {
+        Fixture f;
+        fs::remove(f.stage / "payload/PAL4.exe");
+        fs::remove(f.stage / "payload/PAL4Plus.exe");
+        fs::remove(f.stage / "payload/pal4_inject/runtime.dll");
+        fs::copy_file(fixture, f.root / "PAL4Mods.exe");
+        fs::copy_file(fixture, f.stage / "payload/PAL4Mods.exe");
+        Write(f.stage / "payload/d3d9.dll", "proxy");
+        Write(f.stage / "payload/pal4_inject/modhost.dll", "host");
+        f.manifest.schema_version = 2;
+        f.manifest.package_name = "PAL4Plus_Host_v9.0.0_win32.zip";
+        f.manifest.files.clear();
+        for (const std::string path : {"PAL4Mods.exe", "d3d9.dll", "pal4_inject/modhost.dll", "pal4_inject/cli.exe"}) {
+            const auto payload = f.stage / "payload" / path;
+            f.manifest.files.push_back({path, fs::file_size(payload), Sha256(payload)});
+        }
+        Write(f.stage / "manifest.json", FormatManifest(f.manifest));
+        if (fail) Write(f.root / "fail-start", "yes");
+        Write(f.stage / "job.json", Json{{"parent_pid", 0}, {"launcher", "PAL4Mods.exe"}}.dump());
+        assert(Finish(Spawn(exe, {L"--apply-update", (f.stage / "job.json").wstring()}, f.root)) == (fail ? 1UL : 0UL));
+        assert(fs::exists(f.root / "pal4_inject/modhost.dll") != fail);
+        assert(!fs::exists(f.root / ".pal4plus-update/pending.json"));
+        assert(Read(f.root / "PAL4Plus.exe") == "old PAL4Plus.exe");
+        f.UserData();
     }
     {
         Fixture f; fs::copy_file(fixture,f.root/"PAL4Plus.exe",fs::copy_options::overwrite_existing);

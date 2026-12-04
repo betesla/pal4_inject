@@ -1,8 +1,6 @@
 #include "borderless_window_runtime.h"
 
-#include <algorithm>
 #include <cstdint>
-#include <cstring>
 #include <sstream>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -113,7 +111,7 @@ bool ApplyBorderlessWindowToCurrentProcess(
     const bool used_fallback = monitor_candidate.monitor == nullptr;
     const HMONITOR monitor = monitor_candidate.monitor
         ? monitor_candidate.monitor
-        : MonitorFromWindow(candidate.window, MONITOR_DEFAULTTONEAREST);
+        : MonitorFromPoint(POINT{}, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFOEXA monitor_info{};
     monitor_info.cbSize = sizeof(monitor_info);
     if (!monitor || !GetMonitorInfoA(monitor, &monitor_info)) {
@@ -192,43 +190,4 @@ bool ApplyBorderlessWindowToCurrentProcess(
     }
     return true;
 }
-
-
-namespace {
-
-std::int32_t PAL4_MOD_CALL ForceBorderlessWindowed(std::int32_t) {
-    return 0;
-}
-
-std::int32_t PAL4_MOD_CALL ApplyBorderless(
-    const char* requested_monitor, char* summary_utf8, const std::uint32_t capacity) {
-    try {
-        std::string summary;
-        const bool applied = ApplyBorderlessWindowToCurrentProcess(
-            requested_monitor ? std::string_view(requested_monitor) : std::string_view{}, &summary);
-        if (summary_utf8 && capacity > 0) {
-            const auto size = (std::min)(summary.size(), static_cast<std::size_t>(capacity - 1));
-            std::memcpy(summary_utf8, summary.data(), size);
-            summary_utf8[size] = '\0';
-        }
-        return applied ? 1 : 0;
-    } catch (...) {
-        if (summary_utf8 && capacity > 0) {
-            constexpr char message[] = "borderless window operation failed";
-            const auto size = (std::min)(sizeof(message) - 1, static_cast<std::size_t>(capacity - 1));
-            std::memcpy(summary_utf8, message, size);
-            summary_utf8[size] = '\0';
-        }
-        return 0;
-    }
-}
-
-}  // namespace
-
-const Pal4BorderlessV1& LegacyBorderlessImplementation() noexcept {
-    static const Pal4BorderlessV1 implementation{
-        sizeof(Pal4BorderlessV1), &ForceBorderlessWindowed, &ApplyBorderless};
-    return implementation;
-}
-
 }  // namespace pal4::inject

@@ -1,10 +1,10 @@
 # PAL4Plus（P4P）
 
-PAL4Plus 是《仙剑奇侠传四》的 MOD 宿主和管理器。v0.3.1 提供纯宿主、官方推荐 MOD 和作者 SDK 三套 ZIP，支持 SHA-256 为 `9b7f7824b47cb6a06893a544323bb4f9692a79321a052aeabb341ce4035f88c3` 的 RW 1.1 `PAL4.exe`。
+PAL4Plus 是《仙剑奇侠传四》的 MOD 宿主和管理器，支持 SHA-256 为 `9b7f7824b47cb6a06893a544323bb4f9692a79321a052aeabb341ce4035f88c3` 的 RW 1.1 `PAL4.exe`。v0.3.2 提供标准宿主、纯宿主和作者 SDK。标准宿主内置七个可独立管理的官方 MOD。
 
 - [安装、打包及发行版验收](docs/mod_host.md)
 - [MOD 作者手册](docs/mod_author_guide.md)
-- [v0.3.1 发布说明](docs/release_notes_v0.3.1.md)
+- [v0.3.2 发布说明](docs/release_notes_v0.3.2.md)
 - [GitHub 仓库](https://github.com/betesla/pal4_inject) · [Gitee 仓库](https://gitee.com/betesla/pal4_inject)
 
 ## Win32 构建

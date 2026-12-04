@@ -19,6 +19,7 @@
 #include "mod_overlay.h"
 #include "pal4inject/loose_file_overlay.h"
 #include "pal4inject/hook_inventory.h"
+#include "pal4inject/host_display_settings.h"
 #include "pal4inject/runtime_paths.h"
 #include "pal4mods/host.h"
 #include "runtime_preferences.h"
@@ -49,6 +50,7 @@ struct NativePlugin {
 struct ModSession {
     HMODULE system_d3d9 = nullptr;
     fs::path root;
+    HostDisplaySettings display;
     std::string profile;
     std::vector<mods::Installed> mods;
     std::vector<std::unique_ptr<NativePlugin>> native;
@@ -288,6 +290,7 @@ bool StartModSession(HMODULE system_d3d9) noexcept {
         session->profile = profile->id;
         session->system_d3d9 = system_d3d9;
         session->root = exe.parent_path();
+        session->display = LoadHostDisplaySettings(session->root);
         session->safe = fs::exists(InjectDataDirectory() / "disable-mods");
         if (!session->safe) {
             try {
@@ -298,25 +301,18 @@ bool StartModSession(HMODULE system_d3d9) noexcept {
         }
         g_session = session.release();
         Log("mod_host_start build=" + g_session->profile +
-            " safe=" + std::to_string(g_session->safe));
+        " safe=" + std::to_string(g_session->safe) +
+        " pid=" + std::to_string(GetCurrentProcessId()));
         std::vector<ModOverlayEntry> entries;
         for (auto& mod : g_session->mods) {
             const bool official = mod.manifest.kind == "official";
             const auto feature_id = official ? FeatureInterfaceId(mod.manifest.feature) : 0;
             mod.settings = mods::ResolvePanelValues(mod.manifest.panel, mod.settings);
-            if (feature_id && mod.manifest.entry.empty()) {
-                Log("mod_load_failed id=" + mod.manifest.id + " version=" + mod.manifest.version +
-                    " reason=adapter_update_required");
-                continue;
-            }
             if (!mod.manifest.entry.empty() && !LoadNative(mod, feature_id)) {
                 continue;
             }
             if (official) {
                 g_session->features.insert(mod.manifest.feature);
-                if (mod.manifest.entry.empty()) {
-                    Log("mod_enabled id=" + mod.manifest.id + " version=" + mod.manifest.version);
-                }
             }
             for (const auto& file : mod.manifest.files) {
                 if (file.path.starts_with("gamedata/")) {
@@ -407,7 +403,8 @@ void PrepareModPreferences(InjectPersistedSettings& settings) {
     }
     settings = {};
     settings.gamepad_enabled = ModFeatureEnabled("gamepad");
-    settings.borderless_window = ModFeatureEnabled("borderless");
+    settings.borderless_window = g_session->display.borderless;
+    settings.borderless_monitor = g_session->display.monitor;
     settings.four_party_combat = ModFeatureEnabled("four_party");
     settings.vr.enabled = ModFeatureEnabled("steamvr");
     for (const auto& mod : g_session->mods) {
@@ -417,8 +414,6 @@ void PrepareModPreferences(InjectPersistedSettings& settings) {
             settings.four_party_combat = Setting(mod, "use_four_party", true);
         } else if (feature == "dialogue_volume") {
             settings.gi_talk_volume = Setting(mod, "volume", 100.0F) / 100.0F;
-        } else if (feature == "borderless") {
-            settings.borderless_monitor = Setting(mod, "monitor", std::string{});
         } else if (feature == "gamepad") {
             settings.gamepad_modern_controls = Setting(mod, "modern_controls", true);
             settings.gamepad_invert_camera_x = Setting(mod, "invert_camera_x", false);
@@ -447,9 +442,7 @@ void PrepareModPreferences(InjectPersistedSettings& settings) {
     }
     for (const auto& descriptor : BuildHookInventorySkeleton()) {
         auto mode = ModSessionNeedsHook(descriptor.id) ? descriptor.mode : HookMode::observe_only;
-        if (descriptor.id == HookId::handle_ui_message && !ModFeatureEnabled("gamepad") &&
-            !ModFeatureEnabled("widescreen") && !ModFeatureEnabled("four_party") &&
-            !ModFeatureEnabled("steamvr")) {
+        if (descriptor.id == HookId::handle_ui_message && !ModSessionNeedsHook(HookId::process_ui_event)) {
             mode = HookMode::observe_only;
         }
         settings.hooks.push_back({descriptor.id, mode, descriptor.mode, false});
@@ -467,6 +460,8 @@ bool ModSessionNeedsHook(HookId id) noexcept {
     case HookId::vr_device_release:
         return true;
     case HookId::process_ui_event:
+        if (ModFeatureEnabled("widescreen")) return true;
+        [[fallthrough]];
     case HookId::simulate_key_press_and_release:
     case HookId::ui_frame_manager_set_cursor:
     case HookId::player_control_update:
@@ -487,18 +482,18 @@ bool ModSessionNeedsHook(HookId id) noexcept {
     case HookId::render_text_and_image:
         return ModFeatureEnabled("widescreen");
     case HookId::camera_update_matrix:
-        return ModFeatureEnabled("camera_pitch");
+        return ModFeatureEnabled("gamepad");
     case HookId::d3d9_set_present_parameters:
-        return ModFeatureEnabled("graphics") || ModFeatureEnabled("borderless");
+        return ModFeatureEnabled("graphics") || g_session->display.borderless;
     case HookId::gi_play_movie:
     case HookId::bink_player_open_video:
     case HookId::bink_player_update_and_render:
         return ModFeatureEnabled("graphics");
     case HookId::loose_file_overlay:
     case HookId::loose_file_exists:
-        return ModFeatureEnabled("gamepatch") || !g_session->resources.empty();
+        return !g_session->resources.empty();
     case HookId::loose_text_script_overlay:
-        return ModFeatureEnabled("cs_scripts") || ModFeatureEnabled("gamepatch") || !g_session->resources.empty();
+        return ModFeatureEnabled("cs_scripts") || !g_session->resources.empty();
     case HookId::vr_world_draw:
     case HookId::vr_ui_draw:
     case HookId::vr_shutdown:

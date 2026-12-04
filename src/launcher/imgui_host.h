@@ -1,5 +1,6 @@
 #pragma once
 
+#include <span>
 #include <string>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -9,12 +10,18 @@
 
 namespace pal4::inject::launcher {
 
-using ImGuiFrameCallback = bool (*)(HWND hwnd, void* context);
+struct ImGuiImageResource {
+    WORD id;
+    RECT region;
+};
+
+using ImGuiFrameCallback = bool (*)(std::span<void* const> images, void* context);
 
 bool RunImGuiHost(
     const wchar_t* title,
     int client_width,
     int client_height,
+    std::span<const ImGuiImageResource> image_resources,
     ImGuiFrameCallback frame_callback,
     void* context,
     std::wstring* error);

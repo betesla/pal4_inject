@@ -37,9 +37,14 @@ struct Release {
     std::vector<std::pair<std::string, std::string>> assets;
 };
 
+inline constexpr std::string_view kHostProxyOwnerPath = "mods/proxy-owner";
+inline constexpr std::string_view kPreviousHostProxyOwnerPath = "pal4_inject/proxy-owner";
+
 bool ParseVersion(std::string_view text, Version* out) noexcept;
 bool IsNewerVersion(std::string_view candidate, std::string_view installed) noexcept;
 bool IsManagedPath(std::string_view path) noexcept;
+std::string_view LauncherFileName(const Manifest& manifest) noexcept;
+std::string_view HostProxyOwnerPath(const Manifest& manifest) noexcept;
 bool IsHttpsUrl(std::string_view url) noexcept;
 Manifest ParseManifest(std::string_view json);
 Release ParseRelease(std::string_view json);

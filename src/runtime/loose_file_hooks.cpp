@@ -1,7 +1,5 @@
 #include "loose_file_hooks.h"
-#include "feature_providers.h"
 #include "mod_session.h"
-#include <mutex>
 
 #include <array>
 #include <cstddef>
@@ -148,16 +146,16 @@ bool TryPathToAnsi(
             return true;
         }
         if (error) {
-            *error = "converted gamepatch path is empty";
+            *error = "converted MOD resource path is empty";
         }
     } catch (const std::exception& exception) {
         if (error) {
-            *error = std::string("cannot convert gamepatch path for CRT fopen: ") +
+            *error = std::string("cannot convert MOD resource path for CRT fopen: ") +
                 exception.what();
         }
     } catch (...) {
         if (error) {
-            *error = "cannot convert gamepatch path for CRT fopen";
+            *error = "cannot convert MOD resource path for CRT fopen";
         }
     }
     return false;
@@ -167,7 +165,7 @@ std::string PathForRuntimeLog(const std::filesystem::path& path) noexcept {
     try {
         return path.string();
     } catch (...) {
-        return "<non-ANSI gamepatch path>";
+        return "<non-ANSI MOD resource path>";
     }
 }
 
@@ -293,39 +291,15 @@ PackageFileHandleLayout* OpenLooseFileInPackageHandlePool(
     return slot;
 }
 
-std::optional<LooseFileCandidate> ResolveOverlayResource(
-    const std::filesystem::path& root, const char* name, bool text = false) {
-    if (!name) {
-        return std::nullopt;
-    }
-    if (const auto package = ResolveModResource(name, text)) {
-        return LooseFileCandidate{*package};
-    }
-    const auto* provider = GamepatchProvider();
-    if (!provider) return std::nullopt;
-
-    wchar_t path[MAX_PATH]{};
-    const auto length = provider->find(root.c_str(), name, text, path, MAX_PATH);
-    if (!length) return std::nullopt;
-    if (length <= MAX_PATH) return LooseFileCandidate{path};
-    if (length > 32768) return std::nullopt;
-
-    std::wstring longer(length, L'\0');
-    const auto actual = provider->find(root.c_str(), name, text, longer.data(), length);
-    if (!actual || actual > length) return std::nullopt;
-    longer.resize(actual - 1);
-    return LooseFileCandidate{longer};
-}
-
 unsigned char __fastcall Hook_PackageResourceFileExists(
     void* self, void*, const char* resource_path) {
     auto& state = GetRuntimeState();
     state.IncrementHookCall(HookId::loose_file_exists);
     // Discovery and opening must obey the same user-facing overlay switch.
     const auto mode = state.GetHookMode(HookId::loose_file_overlay);
-    const auto candidate = ResolveOverlayResource(MainExecutableDirectory(), resource_path);
+    const auto candidate = ResolveModResource(resource_path ? resource_path : "", false);
     if (IsLooseFileOverlayActiveMode(mode) && candidate &&
-        ValidateLoosePackageFile(resource_path, candidate->path, nullptr)) {
+        ValidateLoosePackageFile(resource_path, *candidate, nullptr)) {
         LooseFileLoadLogEntry entry{};
         entry.event = "exists_override";
         entry.loader = "package_exists";
@@ -353,20 +327,20 @@ int __fastcall Hook_OpenPackageResourceFile(
         : std::string_view{};
     static std::once_flag first_resource;
     std::call_once(first_resource, [] { RecordModPhase("first_package_read"); });
-    auto candidate = ResolveOverlayResource(game_root, resource_path);
+    auto candidate = ResolveModResource(safe_resource_path, false);
     std::optional<std::filesystem::path> rejected_candidate_path;
     std::string candidate_rejection_reason;
 
     if (IsLooseFileOverlayActiveMode(mode) && candidate &&
         !ValidateLoosePackageFile(
             safe_resource_path,
-            candidate->path,
+            *candidate,
             &candidate_rejection_reason)) {
-        rejected_candidate_path = candidate->path;
+        rejected_candidate_path = *candidate;
         state.AppendEventLog(
             "loose_file_candidate_rejected resource=" +
             std::string(safe_resource_path) +
-            " file=" + PathForRuntimeLog(candidate->path) +
+            " file=" + PathForRuntimeLog(*candidate) +
             " reason=" + candidate_rejection_reason);
         candidate.reset();
     }
@@ -382,7 +356,7 @@ int __fastcall Hook_OpenPackageResourceFile(
         entry.resource_path = safe_resource_path;
         entry.reason = candidate ? "candidate_ignored" : "feature_not_replacing";
         if (candidate) {
-            entry.file_path = candidate->path;
+            entry.file_path = *candidate;
         }
         entry.fallback_source = "cpk";
         entry.fallback_result_known = true;
@@ -413,10 +387,10 @@ int __fastcall Hook_OpenPackageResourceFile(
     }
 
     std::string error;
-    auto* handle = OpenLooseFileInPackageHandlePool(self, candidate->path, &error);
+    auto* handle = OpenLooseFileInPackageHandlePool(self, *candidate, &error);
     if (handle) {
         state.ClearHookError(HookId::loose_file_overlay);
-        const auto display_path = PathForRuntimeLog(candidate->path);
+        const auto display_path = PathForRuntimeLog(*candidate);
         std::ostringstream log;
         log << "loose_file_override resource=" << resource_path
             << " file=" << display_path
@@ -428,7 +402,7 @@ int __fastcall Hook_OpenPackageResourceFile(
         entry.loader = "package";
         entry.mode = mode;
         entry.resource_path = safe_resource_path;
-        entry.file_path = candidate->path;
+        entry.file_path = *candidate;
         entry.size = handle->size;
         entry.has_size = true;
         AppendLooseFileLoadLog(game_root, entry);
@@ -436,7 +410,7 @@ int __fastcall Hook_OpenPackageResourceFile(
     }
 
     const std::string full_error =
-        "loose file override failed for " + PathForRuntimeLog(candidate->path) +
+        "loose file override failed for " + PathForRuntimeLog(*candidate) +
         ": " + error;
     state.SetHookError(HookId::loose_file_overlay, full_error);
     state.SetLastError(full_error);
@@ -451,7 +425,7 @@ int __fastcall Hook_OpenPackageResourceFile(
     entry.loader = "package";
     entry.mode = mode;
     entry.resource_path = safe_resource_path;
-    entry.file_path = candidate->path;
+    entry.file_path = *candidate;
     entry.reason = error;
     entry.fallback_source = "cpk";
     entry.fallback_result_known = fallback_to_cpk;
@@ -478,7 +452,7 @@ bool __fastcall Hook_TextScriptInitialize(
         : std::string_view{};
     static std::once_flag first_script;
     std::call_once(first_script, [] { RecordModPhase("first_text_script_read"); });
-    const auto candidate = ResolveOverlayResource(game_root, file_name, true);
+    const auto candidate = ResolveModResource(safe_file_name, true);
 
     if (!IsLooseFileOverlayActiveMode(mode)) {
         state.ClearHookError(HookId::loose_text_script_overlay);
@@ -495,7 +469,7 @@ bool __fastcall Hook_TextScriptInitialize(
         entry.resource_path = safe_file_name;
         entry.reason = candidate ? "candidate_ignored" : "feature_not_replacing";
         if (candidate) {
-            entry.file_path = candidate->path;
+            entry.file_path = *candidate;
         }
         entry.fallback_source = "game_directory";
         entry.fallback_result_known = true;
@@ -506,41 +480,19 @@ bool __fastcall Hook_TextScriptInitialize(
     }
 
     if (!candidate) {
-        if (IsModSession()) {
-            return CallOriginalTextScript(self, file_name, unused_arg);
-        }
-        const std::string error =
-            "required gamepatch text script is missing: " +
-            std::string(safe_file_name);
-        state.SetHookError(HookId::loose_text_script_overlay, error);
-        state.SetHookError(HookId::loose_file_overlay, error);
-        state.SetLastError(error);
-        state.AppendEventLog("loose_text_script_missing=" + error);
-
-        LooseFileLoadLogEntry entry{};
-        entry.event = "gamepatch_required_missing";
-        entry.loader = "text_script";
-        entry.mode = mode;
-        entry.resource_path = safe_file_name;
-        entry.reason = "gamepatch_file_required";
-        const auto expected = BuildLooseTextScriptCandidates(game_root, safe_file_name);
-        if (!expected.empty()) {
-            entry.file_path = expected.front().path;
-        }
-        AppendLooseFileLoadLog(game_root, entry);
-        return false;
+        return CallOriginalTextScript(self, file_name, unused_arg);
     }
 
     std::string candidate_file_name;
     std::string error;
     bool loose_result = false;
-    if (TryPathToAnsi(candidate->path, &candidate_file_name, &error)) {
+    if (TryPathToAnsi(*candidate, &candidate_file_name, &error)) {
         loose_result = CallOriginalTextScript(
             self,
             candidate_file_name.c_str(),
             unused_arg);
         if (!loose_result) {
-            error = "text script loader rejected the gamepatch file";
+            error = "text script loader rejected the MOD resource file";
         }
     }
 
@@ -556,16 +508,16 @@ bool __fastcall Hook_TextScriptInitialize(
         entry.loader = "text_script";
         entry.mode = mode;
         entry.resource_path = safe_file_name;
-        entry.file_path = candidate->path;
+        entry.file_path = *candidate;
         std::error_code size_error;
-        entry.size = std::filesystem::file_size(candidate->path, size_error);
+        entry.size = std::filesystem::file_size(*candidate, size_error);
         entry.has_size = !size_error;
         AppendLooseFileLoadLog(game_root, entry);
         return true;
     }
 
     const std::string display_file_name = candidate_file_name.empty()
-        ? "<unrepresentable gamepatch path>"
+        ? "<unrepresentable MOD resource path>"
         : candidate_file_name;
     const std::string full_error =
         "loose text script override failed for " + display_file_name +
@@ -580,7 +532,7 @@ bool __fastcall Hook_TextScriptInitialize(
     entry.loader = "text_script";
     entry.mode = mode;
     entry.resource_path = safe_file_name;
-    entry.file_path = candidate->path;
+    entry.file_path = *candidate;
     entry.reason = error;
     AppendLooseFileLoadLog(game_root, entry);
     return false;

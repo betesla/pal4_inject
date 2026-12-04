@@ -10,16 +10,21 @@
 
 ## 文件所有权与校验
 
-- 必需文件：`PAL4.exe`、`PAL4Plus.exe`、`pal4_inject/runtime.dll`、`pal4_inject/cli.exe`，必须成套更新。
+- 纯宿主（schema 2）的必需文件为 `PAL4Mods.exe`、`d3d9.dll`、`mods/modhost.dll` 和 `mods/cli.exe`。已有同名 D3D9 代理时，通过所有权记录确认是否可以覆盖。
+- 旧整合包（schema 1）的必需文件为 `PAL4.exe`、`PAL4Plus.exe`、`pal4_inject/runtime.dll`、`pal4_inject/cli.exe`。
 - schema 1 额外托管文件：`pal4_inject/rtx_remix_compatibility.conf`。当前标准发布脚本不打包此可选文件。
-- 随包更新 `pal4_inject/THIRD_PARTY_NOTICES.txt`，包含 JSON、ImGui 与 SDL 的完整许可。
+- 随包更新第三方许可，纯宿主版本保存为 `mods/THIRD_PARTY_NOTICES.txt`。
 - v0.2.8 起，托管文件还包括 `pal4_inject/openvr_api.dll`、`pal4_inject/OPENVR_LICENSE.txt` 和 `pal4_inject/vr_probe.exe`。
 - 允许清理已停用的 `PAL4_inject.exe`。远程清单不能指定白名单以外的覆盖或删除路径。
-- `PAL4.exe` 随包更新并参与备份和回滚。不更新 `launch.exe`、存档、`config.cfg`、注入设置、日志或 MOD。安装事务不会改动它们；启动器会按原设置保存流程保存用户本次更改。
+- 游戏本体仅随旧整合包更新。存档、`config.cfg`、注入设置、日志和 MOD 独立于宿主更新。
 - 对压缩包和每个解压文件验证长度与 SHA256。拒绝多余、重复、路径穿越、链接及超限文件。压缩包上限 256 MiB，解压内容总上限 512 MiB。
 - 所有下载使用 HTTPS 和系统证书验证，禁止重定向到 HTTP。SHA256 用于内容完整性校验；本实现没有离线签名或 Authenticode 验签，信任官方 Release 账户及 HTTPS。
 
 ## 发布
+
+标准宿主和纯宿主 ZIP 由 `scripts/package-mod-host.ps1` 生成。发布时将标准宿主 ZIP 和对应的 `host-update/update.json` 一同上传。旧预览版按 [宿主迁移步骤](mod_host.md#安装) 安装一次新版，后续更新从新版管理器发起。
+
+### 旧整合包
 
 正常使用 `scripts/release.ps1`。脚本要求 `dist/PAL4.exe` 存在并在刷新目录时保留它，再由 `scripts/update-package.ps1` 从明确列表一次性生成完整 ZIP 和清单。手动安装与自动更新使用同一个包含 `PAL4.exe` 的 ZIP。
 

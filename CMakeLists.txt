@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.19)
-project(pal4_inject VERSION 0.3.1 LANGUAGES CXX)
+project(pal4_inject VERSION 0.3.2 LANGUAGES CXX)
 
 # Public branding is separate from stable internal target, payload, config, and IPC names.
-set(PAL4PLUS_LAUNCHER_BASENAME "PAL4Plus")
+set(PAL4PLUS_LAUNCHER_BASENAME "PAL4Mods")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -90,6 +90,7 @@ add_library(pal4_inject_common STATIC
     src/common/vr_math.cpp
     src/common/aspect_ratio_layout.cpp
     src/common/borderless_window.cpp
+    src/common/host_display_settings.cpp
     src/common/bug_report.cpp
     src/common/camera_pitch_guard.cpp
     src/common/camera_unlock_patch.cpp
@@ -133,6 +134,7 @@ add_library(pal4_inject_runtime_core STATIC
     src/runtime/bootstrap.cpp
     src/runtime/cegui_font_hooks.cpp
     src/runtime/d3d9_quality_hooks.cpp
+    src/runtime/borderless_window_runtime.cpp
     src/runtime/dialogue_voice_osd.cpp
     src/runtime/four_party_provider.cpp
     src/runtime/gamepad_control_hooks.cpp
@@ -209,24 +211,19 @@ function(pal4_add_official_mod feature interface provider)
     set(PAL4_OFFICIAL_IMPLEMENTATIONS ${PAL4_OFFICIAL_IMPLEMENTATIONS} ${implementation} PARENT_SCOPE)
 endfunction()
 
-pal4_add_official_mod(borderless PAL4_FEATURE_BORDERLESS_V1 LegacyBorderlessImplementation
-    src/runtime/borderless_window_runtime.cpp)
 pal4_add_official_mod(dialogue_volume PAL4_FEATURE_DIALOGUE_V1 LegacyDialogueImplementation
     src/official/dialogue_volume/implementation.cpp)
-pal4_add_official_mod(camera_pitch PAL4_FEATURE_CAMERA_PITCH_V1 LegacyCameraPitchImplementation
-    src/official/camera_pitch/implementation.cpp)
 pal4_add_official_mod(graphics PAL4_FEATURE_GRAPHICS_V1 LegacyGraphicsImplementation
     src/official/graphics/implementation.cpp)
 pal4_add_official_mod(four_party PAL4_FEATURE_FOUR_PARTY_V1 LegacyFourPartyImplementation
     src/official/four_party/combat.cpp
     src/official/four_party/hud.cpp
     src/runtime/cegui_bindings.cpp)
-pal4_add_official_mod(gamepatch PAL4_FEATURE_GAMEPATCH_V1 LegacyGamepatchImplementation
-    src/official/gamepatch/implementation.cpp)
 pal4_add_official_mod(cs_scripts PAL4_FEATURE_CS_V1 LegacyCsImplementation
     src/official/cs_scripts/implementation.cpp)
 pal4_add_official_mod(gamepad PAL4_FEATURE_GAMEPAD_V1 LegacyGamepadImplementation
-    src/official/gamepad/implementation.cpp)
+    src/official/gamepad/implementation.cpp
+    src/official/gamepad/camera_pitch.cpp)
 target_link_libraries(pal4mod_gamepad_implementation PRIVATE pal4_sdl_gamepad)
 pal4_add_official_mod(widescreen PAL4_FEATURE_WIDESCREEN_V1 LegacyWidescreenImplementation
     src/official/widescreen/implementation.cpp)
@@ -249,19 +246,19 @@ add_custom_command(TARGET pal4_runtime_x86 POST_BUILD
 )
 if(PAL4_INJECT_ENABLE_DEV_PUBLISH AND NOT PAL4_INJECT_DEV_PUBLISH_ROOT STREQUAL "")
     add_custom_command(TARGET pal4_runtime_x86 POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${PAL4_INJECT_DEV_PUBLISH_ROOT}/pal4_inject"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${PAL4_INJECT_DEV_PUBLISH_ROOT}/mods"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${PAL4_OPENVR_DIR}/bin/win32/openvr_api.dll"
-            "${PAL4_INJECT_DEV_PUBLISH_ROOT}/pal4_inject/openvr_api.dll"
+            "${PAL4_INJECT_DEV_PUBLISH_ROOT}/mods/openvr_api.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${PAL4_OPENVR_DIR}/LICENSE"
-            "${PAL4_INJECT_DEV_PUBLISH_ROOT}/pal4_inject/OPENVR_LICENSE.txt"
+            "${PAL4_INJECT_DEV_PUBLISH_ROOT}/mods/OPENVR_LICENSE.txt"
         VERBATIM
     )
 endif()
 pal4_inject_add_dev_publish(
     pal4_runtime_x86
-    "${PAL4_INJECT_DEV_PUBLISH_ROOT}/pal4_inject"
+    "${PAL4_INJECT_DEV_PUBLISH_ROOT}/mods"
     "runtime.dll"
 )
 
@@ -271,7 +268,7 @@ add_library(pal4_update STATIC
     src/launcher/update_client.cpp
 )
 target_include_directories(pal4_update PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/launcher
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(pal4_update PUBLIC bcrypt winhttp ole32 user32)
 
 add_library(pal4_mod_services STATIC
@@ -287,7 +284,18 @@ target_compile_definitions(pal4_mod_services PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX
 target_link_libraries(pal4_mod_services PUBLIC pal4_update pal4_inject_imgui pal4_inject_common)
 target_link_libraries(pal4_inject_runtime_core PRIVATE pal4_mod_services)
 
+add_library(pal4_launcher_cli STATIC
+    src/launcher/bundled_mods.cpp
+    src/launcher/game_config.cpp
+    src/launcher/game_directory.cpp
+    src/launcher/host_cli.cpp
+    src/launcher/mod_cli.cpp
+)
+target_include_directories(pal4_launcher_cli PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/launcher)
+target_link_libraries(pal4_launcher_cli PUBLIC pal4_mod_services shell32)
+
 add_library(pal4_d3d9_proxy SHARED src/proxy/d3d9_proxy.cpp src/proxy/d3d9_proxy.def)
+target_include_directories(pal4_d3d9_proxy PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 set_target_properties(pal4_d3d9_proxy PROPERTIES OUTPUT_NAME "d3d9" ARCHIVE_OUTPUT_NAME "pal4_d3d9_proxy")
 target_compile_definitions(pal4_d3d9_proxy PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 
@@ -299,6 +307,7 @@ target_link_libraries(pal4_mod_host PRIVATE pal4_inject_runtime_core)
 
 add_executable(pal4_injector_launcher
     src/launcher/imgui_host.cpp
+    src/launcher/launcher_development_page.cpp
     src/launcher/launcher_mods_page.cpp
     src/launcher/launcher_ui.cpp
     src/launcher/main.cpp
@@ -308,7 +317,8 @@ target_include_directories(pal4_injector_launcher PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/launcher
 )
 target_link_libraries(pal4_injector_launcher PRIVATE pal4_inject_common pal4_inject_imgui)
-target_link_libraries(pal4_injector_launcher PRIVATE gdi32 comdlg32 pal4_mod_services pal4_sdl_gamepad)
+target_link_libraries(pal4_injector_launcher PRIVATE
+    gdi32 comdlg32 dwmapi ole32 windowscodecs pal4_launcher_cli pal4_sdl_gamepad)
 set_target_properties(pal4_injector_launcher PROPERTIES
     OUTPUT_NAME "${PAL4PLUS_LAUNCHER_BASENAME}"
     WIN32_EXECUTABLE TRUE
@@ -325,13 +335,13 @@ endif()
 add_executable(pal4_inject_cli
     src/cli/main.cpp
 )
-target_link_libraries(pal4_inject_cli PRIVATE pal4_inject_common)
+target_link_libraries(pal4_inject_cli PRIVATE pal4_inject_common pal4_launcher_cli)
 set_target_properties(pal4_inject_cli PROPERTIES
     OUTPUT_NAME "cli"
 )
 pal4_inject_add_dev_publish(
     pal4_inject_cli
-    "${PAL4_INJECT_DEV_PUBLISH_ROOT}/pal4_inject"
+    "${PAL4_INJECT_DEV_PUBLISH_ROOT}/mods"
     "cli.exe"
 )
 
@@ -342,12 +352,17 @@ set_target_properties(pal4_vr_probe PROPERTIES OUTPUT_NAME "vr_probe")
 add_dependencies(pal4_vr_probe pal4_runtime_x86)
 pal4_inject_add_dev_publish(
     pal4_vr_probe
-    "${PAL4_INJECT_DEV_PUBLISH_ROOT}/pal4_inject"
+    "${PAL4_INJECT_DEV_PUBLISH_ROOT}/mods"
     "vr_probe.exe"
 )
 
 if(PAL4_INJECT_BUILD_TESTS)
     enable_testing()
+
+    add_executable(pal4_game_config_tests tests/game_config_tests.cpp src/launcher/game_config.cpp)
+    target_include_directories(pal4_game_config_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/launcher)
+    target_link_libraries(pal4_game_config_tests PRIVATE pal4_inject_common)
+    add_test(NAME pal4_game_config_tests COMMAND pal4_game_config_tests)
 
     add_executable(pal4_mod_panel_tests tests/mod_panel_tests.cpp)
     target_link_libraries(pal4_mod_panel_tests PRIVATE pal4_mod_services)
@@ -399,6 +414,8 @@ foreach(target
     pal4_mod_services
     pal4_update
     pal4_update_tests
+    pal4_launcher_cli
+    pal4_game_config_tests
     pal4_inject_imgui
     pal4_inject_common
     pal4_inject_runtime_core

@@ -224,7 +224,7 @@ DWORD WINAPI RuntimeBootstrapThread(LPVOID) {
 
     bool camera_patch_ok = false;
     if (init_ok && hooks_ok) {
-        const bool apply_pitch = !IsModSession() || ModFeatureEnabled("camera_pitch");
+        const bool apply_pitch = !IsModSession() || ModFeatureEnabled("gamepad");
         camera_patch_ok = !apply_pitch || ApplyCameraPitchUnlockPatch(&error);
         if (!camera_patch_ok) {
             state.SetLastError(error);

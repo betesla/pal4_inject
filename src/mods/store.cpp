@@ -1,14 +1,15 @@
 #include "store.h"
+#include "catalog_urls.h"
+#include "game_profile.h"
 #include "panel.h"
 
 #include "../launcher/update_client.h"
 #include "../launcher/update_installer.h"
-#include "pal4inject/inject_settings.h"
+#include "pal4inject/runtime_paths.h"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <cmath>
 #include <fstream>
 #include <set>
 #include <stdexcept>
@@ -32,10 +33,16 @@ constexpr std::size_t kMaxEntries = 10000;
 constexpr std::size_t kMaxPatchRanges = 256;
 constexpr std::uint64_t kX86AddressSpace = 1ULL << 32;
 constexpr std::string_view kOfficialPrefix = "pal4plus.";
-constexpr std::array<std::string_view, 10> kFeatures{
-    "widescreen", "borderless", "graphics", "gamepad", "dialogue_volume",
-    "camera_pitch", "gamepatch", "cs_scripts", "steamvr", "four_party",
+constexpr std::array<std::string_view, 7> kFeatures{
+    "widescreen", "graphics", "gamepad", "dialogue_volume",
+    "cs_scripts", "steamvr", "four_party",
 };
+
+bool SupportsModId(std::string_view id) {
+    if (!id.starts_with(kOfficialPrefix)) return true;
+    const auto feature = id.substr(kOfficialPrefix.size());
+    return std::find(kFeatures.begin(), kFeatures.end(), feature) != kFeatures.end();
+}
 
 void Require(bool valid, const char* message) {
     if (!valid) throw std::runtime_error(message);
@@ -381,10 +388,8 @@ Manifest ParseManifest(std::string_view input) {
         Require(std::find(kFeatures.begin(), kFeatures.end(), manifest.feature) != kFeatures.end() &&
             manifest.id == std::string(kOfficialPrefix) + manifest.feature,
             "未知官方功能 ID。");
-        if (!manifest.entry.empty()) {
-            Require(manifest.entry == "bin/" + manifest.feature + ".dll" &&
-                !manifest.public_key.empty(), "官方功能 DLL 须使用其功能名并提供作者公钥。");
-        }
+        Require(manifest.entry == "bin/" + manifest.feature + ".dll" &&
+            !manifest.public_key.empty(), "官方功能 DLL 须使用其功能名并提供作者公钥。");
     } else if (manifest.kind == "native") {
         SafeRelative(manifest.entry);
         const auto extension = fs::path(updater::Wide(manifest.entry)).extension().wstring();
@@ -416,6 +421,7 @@ Manifest ParseManifest(std::string_view input) {
     }
     const auto& files = doc.at("files");
     Require(files.is_array() && files.size() <= kMaxEntries - 2, "MOD 文件清单无效。");
+    constexpr std::string_view cs_directory = "gamedata/editData/script/";
     std::set<std::wstring> seen;
     std::uint64_t size = 0;
     bool entry_found = manifest.entry.empty();
@@ -424,15 +430,18 @@ Manifest ParseManifest(std::string_view input) {
         File file{Field(item, "path", 800, true), item.at("size").get<std::uint64_t>(),
             Field(item, "sha256", 64, true)};
         SafeRelative(file.path);
+        const auto ext = Fold(fs::path(updater::Wide(file.path)).extension().wstring());
         const bool openvr_file = manifest.kind == "official" && manifest.feature == "steamvr" &&
             (file.path == "bin/openvr_api.dll" || file.path == "bin/OPENVR_LICENSE.txt" ||
              file.path == "bin/vr_probe.exe");
+        const bool cs_file = manifest.kind == "official" && manifest.feature == "cs_scripts" &&
+            file.path.starts_with(cs_directory) && file.path.size() > cs_directory.size() + 3 &&
+            file.path.find('/', cs_directory.size()) == std::string::npos && ext == L".CS";
         const bool resources = manifest.kind != "official" && file.path.starts_with("gamedata/");
         const bool official_entry = manifest.kind == "official" && file.path == manifest.entry;
-        Require(resources || official_entry || openvr_file ||
+        Require(resources || official_entry || openvr_file || cs_file ||
             (manifest.kind == "native" && file.path.starts_with("bin/")),
             "MOD 文件须位于 gamedata/ 或原生 MOD 的 bin/。");
-        const auto ext = Fold(fs::path(updater::Wide(file.path)).extension().wstring());
         if (file.path.starts_with("gamedata/")) {
             Require(ext != L".DLL" && ext != L".EXE" && ext != L".BAT" && ext != L".CMD" &&
                 ext != L".COM" && ext != L".PS1" && ext != L".MSI", "资源路径不能包含程序文件。");
@@ -546,6 +555,7 @@ public:
     }
 
     ~Stage() {
+        if (preserve_) return;
         try {
             const auto relative = directory.lexically_relative(base_);
             if (relative.empty() || directory.parent_path().filename() != L".stage") return;
@@ -557,6 +567,8 @@ public:
             // A failed cleanup keeps only a unique staging directory.
         }
     }
+
+    void Preserve() noexcept { preserve_ = true; }
 
     fs::path Unpack(const fs::path& zip, std::wstring_view kind, std::wstring_view name = L"payload") const {
         Require(fs::is_regular_file(zip) && fs::file_size(zip) <= kMaxPackage, "MOD 包不存在或超过大小限制。");
@@ -591,6 +603,7 @@ public:
 
 private:
     const fs::path& base_;
+    bool preserve_ = false;
 public:
     const fs::path directory;
 };
@@ -605,7 +618,7 @@ Installed ReadInstalled(const fs::path& base, const fs::path& root, const State&
     Installed result{};
     result.enabled = record.at("enabled").get<bool>();
     result.previous_version = record.value("previous", std::string{});
-    result.update_source = record.value("source", std::string{});
+    result.update_source = CurrentOfficialFeed(record.value("source", std::string{}), id);
     const auto version = record.at("version").get<std::string>();
     result.directory = VersionDirectory(root, id, version);
     try {
@@ -680,66 +693,15 @@ void MovePayload(const fs::path& payload, const std::optional<fs::path>& destina
 }
 
 void Promote(const fs::path& base, const fs::path& root, const fs::path& payload,
-    const Verified& verified, State& state, bool trust_new_key, bool require_newer) {
+    const Verified& verified, State& state, bool trust_new_key, bool require_newer,
+    const Store::EnsureHost& ensure_host) {
     const auto destination = PreparePromotion(base, root, verified, state, trust_new_key, require_newer);
     const auto& manifest = verified.manifest;
-    if (Record(state, manifest.id).at("enabled").get<bool>())
+    if (Record(state, manifest.id).at("enabled").get<bool>()) {
         CheckConflicts(base, root, state, manifest);
-    MovePayload(payload, destination);
-}
-
-bool LegacyHookActive(const inject::InjectPersistedSettings& settings, inject::HookId id, bool fallback) {
-    const auto hook = std::find_if(settings.hooks.begin(), settings.hooks.end(),
-        [&](const auto& item) { return item.id == id; });
-    return hook == settings.hooks.end() ? fallback :
-        hook->mode == inject::HookMode::replace_with_fallback || hook->mode == inject::HookMode::replace_strict;
-}
-
-Json MigrateLegacyPreferences(const Manifest& manifest, const inject::InjectPersistedSettings& legacy,
-    State& state) {
-    auto& record = Record(state, manifest.id);
-    const auto& feature = manifest.feature;
-    Json options = Json::object();
-    bool enabled = record.at("enabled").get<bool>();
-    if (feature == "four_party") {
-        enabled = legacy.four_party_combat;
-    } else if (feature == "cs_scripts") {
-        enabled = legacy.script_mode == inject::ScriptMode::cs;
-    } else if (feature == "gamepatch") {
-        enabled = LegacyHookActive(legacy, inject::HookId::loose_file_overlay, enabled);
-    } else if (feature == "camera_pitch") {
-        enabled = LegacyHookActive(legacy, inject::HookId::camera_update_matrix, enabled);
-    } else if (feature == "widescreen") {
-        enabled = LegacyHookActive(legacy, inject::HookId::cegui_renderer_constructor_2, enabled);
-    } else if (feature == "borderless") {
-        enabled = legacy.borderless_window;
-        options["monitor"] = legacy.borderless_monitor;
-    } else if (feature == "graphics") {
-        options = {{"msaa_level", inject::ToString(legacy.msaa_level)},
-            {"bink_scaling_mode", inject::ToString(legacy.bink_scaling_mode)}};
-    } else if (feature == "dialogue_volume") {
-        options["volume"] = std::clamp(std::lround(legacy.gi_talk_volume * 100.0F), 0L, 300L);
-    } else if (feature == "gamepad") {
-        enabled = legacy.gamepad_enabled;
-        options = {{"modern_controls", legacy.gamepad_modern_controls},
-            {"invert_camera_x", legacy.gamepad_invert_camera_x},
-            {"invert_camera_y", legacy.gamepad_invert_camera_y},
-            {"preserve_free_camera", legacy.gamepad_preserve_free_camera},
-            {"camera_sensitivity", legacy.gamepad_camera_sensitivity},
-            {"run_threshold", legacy.gamepad_run_threshold},
-            {"fast_run_threshold", legacy.gamepad_fast_run_threshold}};
-    } else if (feature == "steamvr") {
-        const auto& vr = legacy.vr;
-        enabled = vr.enabled;
-        options = {{"render_scale", vr.render_scale},
-            {"world_scale", vr.units_per_meter},
-            {"msaa_samples", vr.msaa_samples}, {"anisotropy", vr.anisotropy},
-            {"panel_distance", vr.panel_distance}, {"panel_width", vr.panel_width},
-            {"gpu_transfer", vr.gpu_transfer}, {"max_head_translation", vr.max_head_translation},
-            {"lock_story_camera", vr.lock_story_camera}, {"snap_story_camera", vr.snap_story_camera}};
+        if (ensure_host) ensure_host();
     }
-    record["enabled"] = enabled;
-    return options;
+    MovePayload(payload, destination);
 }
 
 std::shared_ptr<updater::Transport> Http(const std::shared_ptr<updater::Transport>& transport) {
@@ -800,7 +762,7 @@ Update ReadUpdate(updater::Transport& transport, std::string_view source, std::s
 
 void DownloadAndInstall(const fs::path& base, const fs::path& root, updater::Transport& transport,
     const Update& update, std::string_view key, std::string_view source, bool trust_new_key,
-    bool require_newer) {
+    bool require_newer, const Store::EnsureHost& ensure_host) {
     Stage stage(base, root);
     const auto package = stage.directory / L"update.zip";
     transport.Download(update.url, package, update.size, [](float) {});
@@ -811,7 +773,7 @@ void DownloadAndInstall(const fs::path& base, const fs::path& root, updater::Tra
         verified.manifest.public_key == key, "下载的 MOD 与更新清单不同。");
     StoreLock lock(base, root);
     auto state = LoadState(base, root);
-    Promote(base, root, payload, verified, state, trust_new_key, require_newer);
+    Promote(base, root, payload, verified, state, trust_new_key, require_newer, ensure_host);
     state.entries.at(update.id)["source"] = source;
     SaveState(root, state);
 }
@@ -825,6 +787,7 @@ std::vector<CatalogEntry> ParseCatalog(const std::string& text) {
     std::set<std::string> seen;
     for (const auto& item : doc.at("entries")) {
         auto entry = ParseSourceEntry(item);
+        if (!SupportsModId(entry.id)) continue;
         Require(!entry.update_url.empty() && seen.insert(entry.id).second, "目录包含空来源或重复 MOD ID。");
         result.push_back(std::move(entry));
     }
@@ -833,15 +796,28 @@ std::vector<CatalogEntry> ParseCatalog(const std::string& text) {
 
 }  // namespace
 
-Store::Store(fs::path game_root, std::shared_ptr<updater::Transport> transport)
+Store::Store(fs::path game_root, std::shared_ptr<updater::Transport> transport, EnsureHost ensure_host)
     : game_root_(fs::absolute(std::move(game_root)).lexically_normal()),
-      root_(game_root_ / L"pal4_inject/mods"), transport_(std::move(transport)) {}
+      root_(inject::InstalledModsDirectory(game_root_)), transport_(std::move(transport)),
+      ensure_host_(std::move(ensure_host)) {}
+
+Store Store::ForGame(const fs::path& executable, const fs::path& manager_directory) {
+    const auto game = fs::weakly_canonical(executable);
+    return Store(game.parent_path(), {}, [game, manager_directory] {
+        std::string error;
+        if (!EnsureProxy(game, manager_directory, error)) {
+            throw std::runtime_error("D3D9 宿主安装失败：" + error);
+        }
+    });
+}
 
 std::vector<Installed> Store::List() const {
     const auto state = LoadState(game_root_, root_);
     std::vector<Installed> result;
     result.reserve(state.order.size());
-    for (const auto& id : state.order) result.push_back(ReadInstalled(game_root_, root_, state, id, false));
+    for (const auto& id : state.order) {
+        if (SupportsModId(id)) result.push_back(ReadInstalled(game_root_, root_, state, id, false));
+    }
     return result;
 }
 
@@ -849,7 +825,7 @@ std::vector<Installed> Store::Active(std::string_view build_id) const {
     const auto state = LoadState(game_root_, root_);
     std::vector<Installed> result;
     for (const auto& id : state.order) {
-        if (!Record(state, id).at("enabled").get<bool>()) continue;
+        if (!SupportsModId(id) || !Record(state, id).at("enabled").get<bool>()) continue;
         auto installed = ReadInstalled(game_root_, root_, state, id, true);
         if (!installed.error.empty() || !IsCompatible(installed.manifest, build_id)) continue;
         if (std::none_of(result.begin(), result.end(), [&](const auto& active) {
@@ -867,6 +843,7 @@ void Store::SetEnabled(std::string_view id, bool enabled) {
         const auto current = ReadInstalled(game_root_, root_, state, std::string(id), true);
         if (!current.error.empty()) throw std::runtime_error(current.error);
         CheckConflicts(game_root_, root_, state, current.manifest);
+        if (ensure_host_) ensure_host_();
     }
     record["enabled"] = enabled;
     SaveState(root_, state);
@@ -902,24 +879,70 @@ void Store::Rollback(std::string_view id) {
     SaveState(root_, state);
 }
 
+void Store::Uninstall(std::string_view id, bool purge_settings) {
+    StoreLock lock(game_root_, root_);
+    auto state = LoadState(game_root_, root_);
+    Record(state, id);
+    Require(!updater::IsGameRunning(game_root_), "请退出游戏后再卸载 MOD。");
+
+    Stage stage(game_root_, root_);
+    struct Removal {
+        fs::path source;
+        fs::path staged;
+        bool moved = false;
+    };
+    const auto settings = SettingsPath(root_, id);
+    std::vector<Removal> removals{{settings.parent_path() / L"versions", stage.directory / L"versions"}};
+    if (purge_settings) removals.push_back({settings, stage.directory / L"settings.json"});
+    for (const auto& removal : removals) {
+        CheckPath(game_root_, removal.source);
+        CheckPath(game_root_, removal.staged);
+    }
+    state.entries.erase(std::string(id));
+    std::erase(state.order, id);
+    try {
+        for (auto& removal : removals) {
+            if (!fs::exists(removal.source)) continue;
+            fs::rename(removal.source, removal.staged);
+            removal.moved = true;
+        }
+        SaveState(root_, state);
+    } catch (...) {
+        bool restored = true;
+        for (auto item = removals.rbegin(); item != removals.rend(); ++item) {
+            if (!item->moved) continue;
+            std::error_code error;
+            fs::rename(item->staged, item->source, error);
+            if (error) restored = false;
+        }
+        if (!restored) {
+            stage.Preserve();
+            throw std::runtime_error("MOD 卸载未完成，恢复文件保存在 " + updater::Utf8(stage.directory.wstring()));
+        }
+        throw;
+    }
+}
+
 Json Store::ReadSettings(std::string_view id) const {
     Record(LoadState(game_root_, root_), id);
     return LoadSettings(game_root_, root_, id);
 }
 
-void Store::WriteSettings(std::string_view id, const Json& settings) {
+void Store::WriteSettings(std::string_view id, const Json& settings, bool merge) {
     StoreLock lock(game_root_, root_);
     const auto state = LoadState(game_root_, root_);
     const auto previous = ReadInstalled(game_root_, root_, state, std::string(id), false);
     if (!previous.error.empty()) throw std::runtime_error(previous.error);
     Require(settings.is_object(), "MOD 设置必须为 JSON 对象。");
-    for (const auto& [key, value] : settings.items()) {
+    auto next = merge ? previous.settings : settings;
+    if (merge) next.update(settings);
+    for (const auto& [key, value] : next.items()) {
         std::string error;
         const auto old = previous.settings.find(key);
         if (!ValidatePanelValue(previous.manifest.panel, key, value, error) &&
             (old == previous.settings.end() || *old != value)) throw std::runtime_error(error);
     }
-    const auto text = settings.dump(2);
+    const auto text = next.dump(2);
     Require(text.size() <= kMaxDocument, "MOD 设置超过允许大小。");
     const auto path = SettingsPath(root_, id);
     CheckPath(game_root_, path);
@@ -943,7 +966,7 @@ void Store::InstallPackage(const fs::path& zip, bool trust_new_native_key) {
     const auto verified = ReadManifest(game_root_, payload, true);
     StoreLock lock(game_root_, root_);
     auto state = LoadState(game_root_, root_);
-    Promote(game_root_, root_, payload, verified, state, trust_new_native_key, false);
+    Promote(game_root_, root_, payload, verified, state, trust_new_native_key, false, ensure_host_);
     SaveState(root_, state);
 }
 
@@ -956,7 +979,7 @@ void Store::InstallPackage(const fs::path& zip, const AuthorApproval& approval) 
         manifest.public_key == approval.public_key, "MOD 的 ID 或公钥与已确认的包不一致。");
     StoreLock lock(game_root_, root_);
     auto state = LoadState(game_root_, root_);
-    Promote(game_root_, root_, payload, verified, state, true, false);
+    Promote(game_root_, root_, payload, verified, state, true, false, ensure_host_);
     SaveState(root_, state);
 }
 
@@ -1052,70 +1075,66 @@ std::vector<Manifest> Store::InspectBundle(const fs::path& zip) const {
 }
 
 void Store::InstallBundle(const fs::path& zip, const std::vector<AuthorApproval>& approvals) {
+    InstallBundleImpl(zip, approvals, false);
+}
+
+bool Store::InstallInitialBundle(const fs::path& zip, const std::vector<AuthorApproval>& approvals) {
+    return InstallBundleImpl(zip, approvals, true);
+}
+
+bool Store::InstallBundleImpl(const fs::path& zip, const std::vector<AuthorApproval>& approvals,
+                              bool only_without_state) {
+    const auto state_path = root_ / L"state.json";
+    const auto has_state = [&] {
+        CheckPath(game_root_, state_path);
+        return fs::exists(state_path);
+    };
+    if (only_without_state && has_state()) return false;
+
     const Stage stage(game_root_, root_);
     const auto packages = ReadBundle(game_root_, zip, stage);
     ValidateBundleApprovals(packages, approvals);
     StoreLock lock(game_root_, root_);
+    if (only_without_state && has_state()) return false;
     auto state = LoadState(game_root_, root_);
-    std::optional<inject::InjectPersistedSettings> legacy;
-    const auto legacy_config = game_root_ / L"pal4_inject/inject_settings.ini";
-    CheckPath(game_root_, legacy_config);
-    if (fs::exists(legacy_config)) {
-        legacy.emplace();
-        std::string error;
-        if (!inject::LoadInjectPersistedSettings(legacy_config, &*legacy, &error))
-            throw std::runtime_error("无法迁移 v0.2.8 设置。 " + error);
-    }
-
-    struct Promotion {
-        std::optional<fs::path> destination;
-        fs::path settings;
-        Json legacy_settings;
-    };
-    std::vector<Promotion> promotions;
-    promotions.reserve(packages.size());
+    std::vector<std::optional<fs::path>> destinations;
+    destinations.reserve(packages.size());
     for (const auto& item : packages) {
         const auto& verified = item.second;
         const auto& manifest = verified.manifest;
-        const bool fresh = !state.entries.contains(manifest.id);
         const bool approved = std::any_of(approvals.begin(), approvals.end(), [&](const auto& approval) {
             return approval.id == manifest.id && approval.public_key == manifest.public_key;
         });
-        auto destination = PreparePromotion(game_root_, root_, verified, state, approved, false);
-        const auto settings = SettingsPath(root_, manifest.id);
-        CheckPath(game_root_, settings);
-        auto options = legacy && fresh ? MigrateLegacyPreferences(manifest, *legacy, state) : Json::object();
-        promotions.push_back({std::move(destination), settings, std::move(options)});
+        destinations.push_back(PreparePromotion(game_root_, root_, verified, state, approved, false));
     }
     CheckBundleConflicts(game_root_, root_, state, packages);
+    if (ensure_host_ && std::any_of(packages.begin(), packages.end(), [&](const auto& item) {
+            return Record(state, item.second.manifest.id).at("enabled").template get<bool>();
+        })) {
+        ensure_host_();
+    }
 
     std::vector<std::size_t> moved;
-    std::vector<std::size_t> migrated;
-    moved.reserve(promotions.size());
-    migrated.reserve(promotions.size());
+    moved.reserve(destinations.size());
     try {
         for (std::size_t index = 0; index < packages.size(); ++index) {
-            const auto& plan = promotions[index];
-            MovePayload(packages[index].first, plan.destination);
-            if (plan.destination) moved.push_back(index);
-            if (!plan.legacy_settings.empty() && !fs::exists(plan.settings)) {
-                AtomicWrite(plan.settings, plan.legacy_settings.dump(2));
-                migrated.push_back(index);
-            }
+            const auto& destination = destinations[index];
+            MovePayload(packages[index].first, destination);
+            if (destination) moved.push_back(index);
         }
         SaveState(root_, state);
     } catch (...) {
         std::error_code error;
-        for (const auto index : migrated) fs::remove(promotions[index].settings, error);
-        for (const auto index : moved) fs::rename(*promotions[index].destination, packages[index].first, error);
+        for (const auto index : moved) fs::rename(*destinations[index], packages[index].first, error);
         throw;
     }
+    return true;
 }
 
 std::optional<Update> Store::CheckUpdate(std::string_view id) const {
     const auto state = LoadState(game_root_, root_);
     const auto& record = Record(state, id);
-    const auto source = record.value("source", std::string{});
+    const auto source = CurrentOfficialFeed(record.value("source", std::string{}), id);
     if (source.empty()) return {};
     const auto update = ReadUpdate(*Http(transport_), source, id, record.value("key", std::string{}));
     if (!updater::IsNewerVersion(update.version, record.at("version").get<std::string>())) return {};
@@ -1125,12 +1144,12 @@ std::optional<Update> Store::CheckUpdate(std::string_view id) const {
 void Store::InstallUpdate(const Update& selected) {
     const auto state = LoadState(game_root_, root_);
     const auto& record = Record(state, selected.id);
-    const auto source = record.value("source", std::string{});
+    const auto source = CurrentOfficialFeed(record.value("source", std::string{}), selected.id);
     const auto key = record.value("key", std::string{});
     auto transport = Http(transport_);
     const auto live = ReadUpdate(*transport, source, selected.id, key);
     Require(live.version == selected.version && live.sha256 == selected.sha256, "作者已更换更新包，请重新检查更新。");
-    DownloadAndInstall(game_root_, root_, *transport, live, key, source, false, true);
+    DownloadAndInstall(game_root_, root_, *transport, live, key, source, false, true, ensure_host_);
 }
 
 void Store::SetUpdateSource(std::string_view id, std::string_view https_url) {
@@ -1167,6 +1186,7 @@ CatalogEntry Store::InspectSource(std::string_view https_url) const {
     Require(raw.size() <= kMaxDocument, "MOD 更新清单太大。");
     const auto doc = Json::parse(raw);
     auto entry = ParseSourceEntry(doc);
+    Require(SupportsModId(entry.id), "此版本不支持该官方 MOD。");
     entry.update_url = https_url;
     (void)ParseUpdateDocument(doc);
     if (!entry.public_key.empty())
@@ -1179,7 +1199,7 @@ void Store::InstallFromCatalog(const CatalogEntry& entry, bool trust_new_native_
     auto transport = Http(transport_);
     const auto update = ReadUpdate(*transport, entry.update_url, entry.id, entry.public_key);
     DownloadAndInstall(game_root_, root_, *transport, update, entry.public_key,
-        entry.update_url, trust_new_native_key, false);
+        entry.update_url, trust_new_native_key, false, ensure_host_);
 }
 
 }  // namespace pal4::mods

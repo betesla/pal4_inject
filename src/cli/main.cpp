@@ -12,7 +12,10 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <shellapi.h>
 
+#include "mod_cli.h"
+#include "update_installer.h"
 #include "pal4inject/launcher.h"
 #include "pal4inject/memory_debug.h"
 #include "pal4inject/protocol.h"
@@ -39,6 +42,7 @@ struct CliOptions {
 void PrintUsage() {
     std::cout
         << "Usage: cli (--pipe <name> | --pid <pid>) <command> [args]\n"
+        << "       cli mod <PAL4.exe> <command> [args]    (cli mod --help)\n"
         << "Commands:\n"
         << "  snapshot\n"
         << "  snapshot-raw\n"
@@ -1407,6 +1411,27 @@ int HandleMemWriteScalar(
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc >= 2 && (std::string_view(argv[1]) == "mod" || std::string_view(argv[1]) == "--apply-update")) {
+        int count = 0;
+        auto* args = CommandLineToArgvW(GetCommandLineW(), &count);
+        if (!args) {
+            std::cerr << "Cannot read the Unicode command line.\n";
+            return 1;
+        }
+        int result = 2;
+        if (std::wstring_view(args[1]) == L"mod") {
+            auto directory = pal4::inject::update::ExecutablePath().parent_path();
+            if (_wcsicmp(directory.filename().c_str(), L"mods") == 0) directory = directory.parent_path();
+            result = pal4::inject::launcher::RunModCli(count - 2, args + 2, directory);
+        } else if (count == 3) {
+            result = pal4::inject::update::RunInstaller(args[2], [](const auto& error) {
+                std::cerr << pal4::inject::update::Utf8(error) << '\n';
+            });
+        }
+        LocalFree(args);
+        return result;
+    }
+
     CliOptions options{};
     std::string error;
     if (!ParseCliOptions(argc, argv, &options, &error)) {

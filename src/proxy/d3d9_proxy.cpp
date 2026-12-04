@@ -9,6 +9,8 @@
 #include <mutex>
 #include <string_view>
 
+#include "pal4inject/runtime_paths.h"
+
 namespace {
 using StartHost = BOOL (WINAPI*)(HMODULE);
 using Factory = IDirect3D9* (WINAPI*)(UINT);
@@ -49,7 +51,7 @@ void StartHostOnce() noexcept {
                 return;
             }
             const auto root = std::filesystem::path(std::wstring_view(path, count)).parent_path();
-            const auto dll = root / L"pal4_inject" / L"modhost.dll";
+            const auto dll = root / pal4::inject::kModDataDirectoryName / L"modhost.dll";
             const auto host = LoadLibraryExW(dll.c_str(), nullptr,
                 LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
             if (!host) {

@@ -1,4 +1,5 @@
 #include "vr_runtime.h"
+#include "feature_providers.h"
 #include "mod_overlay.h"
 #include "mod_session.h"
 #include "pal4mods/host.h"
@@ -56,7 +57,7 @@ struct Runtime {
     bool pending_recenter{}, submitted{};
     bool ui_visible{true};
     void *minimap_self{}, *minimap_camera{}, *effect_self{}, *effect_camera{};
-    ULONGLONG retry_at{};
+    bool initialization_attempted{};
     uint64_t frames{}, stereo_frames{};
     double transfer_ms{};
     std::string last_error;
@@ -192,9 +193,9 @@ bool BeginFrame() {
         return false;
     }
     if (!s.session.Ready()) {
-        if (GetTickCount64() < s.retry_at)
+        if (s.initialization_attempted)
             return false;
-        s.retry_at = GetTickCount64() + 5000;
+        s.initialization_attempted = true;
         std::string error;
         if (!s.session.Initialize(ApiPath(), &error)) {
             Report(error);
@@ -824,8 +825,12 @@ void InitializeVrGraphicsFactory() {
                                                : "vr_d3d9on12_factory=" + s.gpu_error);
 }
 void ConfigureVr(const VrSettings &settings) {
-    State().settings = settings;
-    Publish(settings.enabled ? "waiting" : "off");
+    auto &s = State();
+    s.settings = settings;
+    if (IsModSession())
+        s.settings.enabled = settings.enabled && ModFeatureEnabled("steamvr") && SteamVrProvider();
+    RecordModPhase(s.settings.enabled ? "steamvr_enabled" : "steamvr_disabled");
+    Publish(s.settings.enabled ? "waiting" : "off");
 }
 bool VrStoryCutsEnabled() {
     const auto &s = State();
@@ -850,6 +855,7 @@ bool HandleVrHotkey(unsigned message, std::uintptr_t key, std::intptr_t flags) {
     if ((flags & (std::intptr_t{1} << 30)) == 0) {
         if (key == VK_F9) {
             s.pending_recenter = true;
+            if (!s.session.Ready()) s.initialization_attempted = false;
             GetRuntimeState().AppendEventLog("vr_recenter requested");
         } else {
             s.force_theater = !s.force_theater;

@@ -93,13 +93,15 @@ void TestPackagedRuntimeLayoutPaths() {
     const std::filesystem::path install_dir = R"(I:\Games\original)";
     assert(
         pal4::inject::PackagedPayloadDirectory(install_dir) ==
-        install_dir / "pal4_inject");
+        install_dir / "mods");
     assert(
         pal4::inject::PackagedRuntimeDllPath(install_dir) ==
-        install_dir / "pal4_inject" / "runtime.dll");
+        install_dir / "mods" / "runtime.dll");
     assert(
         pal4::inject::PackagedCliPath(install_dir) ==
-        install_dir / "pal4_inject" / "cli.exe");
+        install_dir / "mods" / "cli.exe");
+    assert(pal4::inject::IsLauncherExecutableName("PAL4Mods.exe"));
+    assert(pal4::inject::IsLauncherExecutableName("pal4mods.EXE"));
     assert(pal4::inject::IsLauncherExecutableName("PAL4Plus.exe"));
     assert(pal4::inject::IsLauncherExecutableName("pal4plus.EXE"));
     assert(pal4::inject::IsLauncherExecutableName("PAL4_inject.exe"));
@@ -125,85 +127,16 @@ void TestLooseFileOverlayPaths() {
     assert(!pal4::inject::NormalizeLooseResourcePath(R"(C:\gamedata\test.bin)"));
     assert(!pal4::inject::NormalizeLooseResourcePath(R"(PALWorld\Q99\test.dff)"));
 
-    const auto candidates = pal4::inject::BuildLooseFileCandidates(
-        game_root,
-        R"(gamedata\PALWorld\Q99\Q99\test.dff)");
-    assert(candidates.size() == 1);
-    assert(
-        candidates.front().path ==
-        game_root / "gamepatch" /
-            "gamedata" / "PALWorld" / "Q99" / "Q99" / "test.dff");
-    const auto script_candidates = pal4::inject::BuildLooseFileCandidates(
-        game_root,
-        R"(gamedata\editData\script\M10.cs)");
-    assert(script_candidates.size() == 1);
-    assert(
-        script_candidates.front().path ==
-        game_root / "gamepatch" /
-            "gamedata" / "editData" / "script" / "M10.cs");
-    const auto misnamed_script_candidates =
-        pal4::inject::BuildLooseTextScriptCandidates(
-            game_root,
-            R"(gamedata\editData\script\Music.csb)");
-    assert(misnamed_script_candidates.size() == 1);
-    assert(
-        misnamed_script_candidates.front().path ==
-        game_root / "gamepatch" /
-            "gamedata" / "editData" / "script" / "Music.cs");
-    const auto ordinary_text_script_candidates =
-        pal4::inject::BuildLooseTextScriptCandidates(
-            game_root,
-            R"(gamedata\editData\script\M10.cs)");
-    assert(ordinary_text_script_candidates.size() == 1);
-    assert(ordinary_text_script_candidates.front().path == script_candidates.front().path);
     assert(
         pal4::inject::LooseFileLoadLogPath(game_root) ==
-        game_root / "gamepatch" / "loose_file_load.log");
+        game_root / "mods" / "loose_file_load.log");
 
     const auto temp_root =
         std::filesystem::temp_directory_path() / "pal4_inject_loose_file_overlay_test";
     std::error_code ignored;
     std::filesystem::remove_all(temp_root, ignored);
-    const auto loose_file = pal4::inject::GamePatchRoot(temp_root) /
-        "gamedata" / "PALWorld" / "Q99" / "Q99" / "test.dff";
-    std::filesystem::create_directories(loose_file.parent_path());
-    {
-        std::ofstream out(loose_file, std::ios::binary | std::ios::trunc);
-        out << "PAL4 loose resource";
-    }
-    const auto found = pal4::inject::FindExistingLooseFile(
-        temp_root,
-        R"(gamedata\PALWorld\Q99\Q99\test.dff)");
-    assert(found);
-    assert(found->path == loose_file);
-    using pal4::inject::HasValidLoosePackageFile;
-    using pal4::inject::HookMode;
-    assert(HasValidLoosePackageFile(temp_root,
-        R"(gamedata\PALWorld\Q99\Q99\test.dff)", HookMode::replace_with_fallback));
-    assert(!HasValidLoosePackageFile(temp_root,
-        R"(gamedata\PALWorld\Q99\Q99\test.dff)", HookMode::observe_only));
-    assert(!HasValidLoosePackageFile(temp_root,
-        R"(gamedata\PALWorld\Q99\Q99\test.dff)", HookMode::mirror_compare));
-    assert(!HasValidLoosePackageFile(temp_root,
-        R"(gamedata\PALActor\103\absent.png)", HookMode::replace_with_fallback));
-    assert(!HasValidLoosePackageFile(temp_root,
-        R"(..\outside.png)", HookMode::replace_with_fallback));
-
-    const auto script_directory = pal4::inject::GamePatchRoot(temp_root) /
-        "gamedata" / "editData" / "script";
+    const auto script_directory = temp_root / "mods/packages/example/versions/0.1.0/gamedata/editData/script";
     std::filesystem::create_directories(script_directory);
-    const auto text_script = script_directory / "Music.cs";
-    {
-        std::ofstream out(text_script, std::ios::binary | std::ios::trunc);
-        out << "// PAL4 text script";
-    }
-    const auto found_text_script =
-        pal4::inject::FindExistingLooseTextScriptFile(
-            temp_root,
-            R"(gamedata\editData\script\Music.csb)");
-    assert(found_text_script);
-    assert(found_text_script->path == text_script);
-
     const auto invalid_csb = script_directory / "Music.csb";
     {
         std::ofstream out(invalid_csb, std::ios::binary | std::ios::trunc);
@@ -215,9 +148,6 @@ void TestLooseFileOverlayPaths() {
         invalid_csb,
         &rejection_reason));
     assert(rejection_reason.find("invalid_csb_header") != std::string::npos);
-    assert(!HasValidLoosePackageFile(temp_root,
-        R"(gamedata\editData\script\Music.csb)", HookMode::replace_with_fallback));
-
     const auto valid_csb = script_directory / "Valid.csb";
     {
         constexpr std::array<char, 7> bytes{
@@ -234,7 +164,7 @@ void TestLooseFileOverlayPaths() {
     assert(rejection_reason.empty());
     assert(pal4::inject::ValidateLoosePackageFile(
         R"(gamedata\PALWorld\Q99\Q99\test.dff)",
-        loose_file,
+        valid_csb,
         &rejection_reason));
     std::filesystem::remove_all(temp_root, ignored);
 }
@@ -313,7 +243,7 @@ void TestLooseFileLoadLogFormatting() {
     entry.loader = "package";
     entry.mode = pal4::inject::HookMode::replace_with_fallback;
     entry.resource_path = R"(gamedata\PALActor\101\101_2.png)";
-    entry.file_path = R"(I:\Games\PAL4\gamepatch\gamedata\PALActor\101\101_2.png)";
+    entry.file_path = R"(I:\Games\PAL4\mods\packages\example\versions\0.1.0\gamedata\PALActor\101\101_2.png)";
     entry.size = 490778;
     entry.has_size = true;
 
@@ -346,19 +276,19 @@ void TestLooseFileLoadLogFormatting() {
            std::string::npos);
 
     pal4::inject::LooseFileLoadLogEntry script_entry{};
-    script_entry.event = "gamepatch_required_missing";
+    script_entry.event = "override_error";
     script_entry.loader = "text_script";
     script_entry.mode = pal4::inject::HookMode::replace_with_fallback;
     script_entry.resource_path = R"(gamedata\editData\script\M10.cs)";
     script_entry.file_path =
-        R"(I:\Games\PAL4\gamepatch\gamedata\editData\script\M10.cs)";
-    script_entry.reason = "gamepatch_file_required";
+        R"(I:\Games\PAL4\mods\packages\example\versions\0.1.0\gamedata\editData\script\M10.cs)";
+    script_entry.reason = "invalid_text_script";
     const auto script_record =
         pal4::inject::FormatLooseFileLoadLogEntry(script_entry);
     assert(script_record.find(R"("loader":"text_script")") != std::string::npos);
-    assert(script_record.find(R"("event":"gamepatch_required_missing")") !=
+    assert(script_record.find(R"("event":"override_error")") !=
            std::string::npos);
-    assert(script_record.find(R"("reason":"gamepatch_file_required")") !=
+    assert(script_record.find(R"("reason":"invalid_text_script")") !=
            std::string::npos);
     assert(script_record.find("fallback_source") == std::string::npos);
     assert(script_record.find("fallback_opened") == std::string::npos);
@@ -2304,6 +2234,13 @@ void TestLauncherNaming() {
 }
 
 void TestCameraPitchUnlockPatchMetadata() {
+    const auto& gamepad = pal4::inject::LegacyGamepadImplementation();
+    assert(gamepad.read && gamepad.install_camera_pitch && gamepad.clamp_camera_pitch);
+    assert(gamepad.clamp_camera_pitch(90.0F) == pal4::inject::kCameraPitchLimitDegrees);
+    char error[128]{};
+    assert(!gamepad.install_camera_pitch(0, error, sizeof(error)));
+    assert(std::strlen(error) > 0);
+
     assert(pal4::inject::g_camera_pitch_limit_negative == -pal4::inject::kCameraPitchLimitDegrees);
     assert(pal4::inject::g_camera_pitch_limit_positive == pal4::inject::kCameraPitchLimitDegrees);
     assert(pal4::inject::g_camera_pitch_limit_positive < 90.0F);

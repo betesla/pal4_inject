@@ -206,10 +206,10 @@ int __fastcall Hook_CameraUpdateMatrix(
         return g_original_camera_update_matrix(self, update_position_mode);
     }
 
-    const auto* camera_pitch = CameraPitchProvider();
-    if (!camera_pitch) return g_original_camera_update_matrix(self, update_position_mode);
+    const auto* gamepad = GamepadProvider();
+    if (!gamepad) return g_original_camera_update_matrix(self, update_position_mode);
     const float original_pitch = self[16];
-    const float clamped_pitch = camera_pitch->clamp(original_pitch);
+    const float clamped_pitch = gamepad->clamp_camera_pitch(original_pitch);
     if (!NearlyEqual(original_pitch, clamped_pitch)) {
         self[16] = clamped_pitch;
         MaybeLogCameraPitchClamp(original_pitch, clamped_pitch);

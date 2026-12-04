@@ -20,7 +20,7 @@ param(
 $ErrorActionPreference = "Stop"
 $ProductName = "PAL4Plus"
 $ProductShortName = "P4P"
-$LauncherExeName = "$ProductName.exe"
+$LegacyLauncherExeName = "$ProductName.exe"
 
 function Resolve-RepoRoot {
     return (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
@@ -224,7 +224,7 @@ function Get-ReleaseNotes {
     # this BOM-less script, then update the historical launcher filename.
     $installGuide = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(
         "5a6J6KOF5pa55byP77yaCjEuIOS4i+i9veW5tuino+WOi+acrOWPkeW4g+WMheOAggoyLiDlsIbop6PljovlkI7nmoTmiYDmnInmlofku7blpI3liLbliLAgUEFMNCDmuLjmiI/lronoo4Xnm67lvZXvvIzkvb8gUEFMNF9pbmplY3QuZXhlIOS4jiBQQUw0LmV4ZSDkvY3kuo7lkIzkuIDnm67lvZXjgIIKMy4g5L+d5oyBIHBhbDRfaW5qZWN0IOaWh+S7tuWkueS4jiBQQUw0X2luamVjdC5leGUg5ZCM57qn77yM5LiN6KaB5Y+q5aSN5Yi2IGV4ZeOAggo0LiDlj4zlh7sgUEFMNF9pbmplY3QuZXhlIOWQr+WKqOa4uOaIj+OAgg=="))
-    $installGuide = $installGuide.Replace("PAL4_inject.exe", $LauncherExeName)
+    $installGuide = $installGuide.Replace("PAL4_inject.exe", $LegacyLauncherExeName)
     return "$ProductName ($ProductShortName) $Version`n`n$installGuide"
 }
 
@@ -486,7 +486,7 @@ function Get-ModHostReleaseAssets {
     $hostName = "PAL4Plus_Host_${Version}_win32.zip"
     $files = @(
         (Join-Path $root $hostName)
-        (Join-Path $root "PAL4Plus_Recommended_MODs_${Version}.zip")
+        (Join-Path $root "PAL4Plus_Pure_Host_${Version}_win32.zip")
         (Join-Path $root "PAL4Plus_MOD_SDK_${Version}.zip")
         (Join-Path $root "PAL4Plus-Reference-Source.zip")
         (Join-Path $root "host-update/update.json")
@@ -499,6 +499,8 @@ function Get-ModHostReleaseAssets {
     $manifest = Get-Content -LiteralPath $files[-1] -Raw -Encoding UTF8 | ConvertFrom-Json
     $hostPackage = Get-Item -LiteralPath $files[0]
     if ($manifest.schema_version -ne 2 -or $manifest.version -ne $Version.Substring(1) -or
+        $manifest.files.path -cnotcontains 'PAL4Mods.exe' -or $manifest.files.path -ccontains $LegacyLauncherExeName -or
+        $manifest.files.path -cnotcontains 'mods/modhost.dll' -or $manifest.files.path -cnotcontains 'mods/cli.exe' -or
         $manifest.package.name -cne $hostName -or $manifest.package.size -ne $hostPackage.Length -or
         (Get-FileHash -LiteralPath $hostPackage.FullName -Algorithm SHA256).Hash -ne $manifest.package.sha256) {
         throw "The prepared host package does not match its update manifest."
@@ -560,7 +562,7 @@ if ($modHostRelease) {
         Remove-Item -LiteralPath $distPath -Recurse -Force
     }
     New-Item -ItemType Directory -Force -Path $payloadPath | Out-Null
-    Copy-Item -Force -LiteralPath (Join-Path $buildPath "$Configuration\$LauncherExeName") -Destination (Join-Path $distPath $LauncherExeName)
+    Copy-Item -Force -LiteralPath (Join-Path $buildPath "$Configuration\$LegacyLauncherExeName") -Destination (Join-Path $distPath $LegacyLauncherExeName)
     Copy-Item -Force -LiteralPath (Join-Path $buildPath "$Configuration\runtime.dll") -Destination (Join-Path $payloadPath "runtime.dll")
     Copy-Item -Force -LiteralPath (Join-Path $repoRoot "third_party\openvr\bin\win32\openvr_api.dll") -Destination (Join-Path $payloadPath "openvr_api.dll")
     Copy-Item -Force -LiteralPath (Join-Path $repoRoot "third_party\openvr\LICENSE") -Destination (Join-Path $payloadPath "OPENVR_LICENSE.txt")
@@ -584,8 +586,8 @@ if ($modHostRelease) {
         -PackagePath $zipPath -Version $Version -Notes $notes
 
     $zipListing = tar -tf $zipPath
-    if ($zipListing -notcontains $LauncherExeName) {
-        throw "Release archive does not contain $LauncherExeName."
+    if ($zipListing -notcontains $LegacyLauncherExeName) {
+        throw "Release archive does not contain $LegacyLauncherExeName."
     }
     if ($zipListing -contains "PAL4_inject.exe") {
         throw "Release archive still contains the retired PAL4_inject.exe launcher."

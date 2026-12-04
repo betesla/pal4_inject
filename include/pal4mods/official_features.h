@@ -5,12 +5,10 @@
 #include <pal4mods/host.h>
 
 enum Pal4OfficialFeatureId {
-    PAL4_FEATURE_BORDERLESS_V1 = 1,
+    // Values 1, 3 and 6 are reserved.
     PAL4_FEATURE_DIALOGUE_V1 = 2,
-    PAL4_FEATURE_CAMERA_PITCH_V1 = 3,
     PAL4_FEATURE_GRAPHICS_V1 = 4,
     PAL4_FEATURE_FOUR_PARTY_V1 = 5,
-    PAL4_FEATURE_GAMEPATCH_V1 = 6,
     PAL4_FEATURE_CS_V1 = 7,
     PAL4_FEATURE_GAMEPAD_V1 = 8,
     PAL4_FEATURE_WIDESCREEN_V1 = 9,
@@ -19,12 +17,6 @@ enum Pal4OfficialFeatureId {
 
 // Tables are immutable and remain available until the game exits.
 // Output strings are NUL-terminated UTF-8 when capacity is nonzero.
-typedef struct Pal4BorderlessV1 {
-    uint32_t struct_size;
-    int32_t (PAL4_MOD_CALL *force_windowed)(int32_t native_fullscreen);
-    int32_t (PAL4_MOD_CALL *apply)(const char* requested_monitor, char* summary_utf8, uint32_t capacity);
-} Pal4BorderlessV1;
-
 typedef struct Pal4DialogueVolumeV1 {
     uint32_t struct_size;
     int32_t (PAL4_MOD_CALL *apply_gain)(void* audio, uint32_t sample_id,
@@ -36,12 +28,6 @@ typedef struct Pal4DialogueVolumeV1 {
     void (PAL4_MOD_CALL *show_osd)(float gain);
     int32_t (PAL4_MOD_CALL *snapshot_osd)(float* gain, float* opacity);
 } Pal4DialogueVolumeV1;
-
-typedef struct Pal4CameraPitchV1 {
-    uint32_t struct_size;
-    int32_t (PAL4_MOD_CALL *install)(uintptr_t image_base, char* error_utf8, uint32_t capacity);
-    float (PAL4_MOD_CALL *clamp)(float angle);
-} Pal4CameraPitchV1;
 
 typedef struct Pal4GraphicsV1 {
     uint32_t struct_size;
@@ -70,12 +56,6 @@ typedef struct Pal4FourPartyV1 {
     int32_t (PAL4_MOD_CALL *owns_layout)(const void* panel);
 } Pal4FourPartyV1;
 
-typedef struct Pal4GamepatchV1 {
-    uint32_t struct_size;
-    uint32_t (PAL4_MOD_CALL *find)(const wchar_t* game_root, const char* resource, int32_t text,
-                                  wchar_t* destination, uint32_t capacity);
-} Pal4GamepatchV1;
-
 typedef struct Pal4CsV1 {
     uint32_t struct_size;
     int32_t (PAL4_MOD_CALL *select_text_mode)(uintptr_t image_base, uint32_t* actual);
@@ -95,6 +75,8 @@ typedef struct Pal4GamepadSampleV1 {
 typedef struct Pal4GamepadV1 {
     uint32_t struct_size;
     int32_t (PAL4_MOD_CALL *read)(Pal4GamepadSampleV1* sample);
+    int32_t (PAL4_MOD_CALL *install_camera_pitch)(uintptr_t image_base, char* error_utf8, uint32_t capacity);
+    float (PAL4_MOD_CALL *clamp_camera_pitch)(float angle);
 } Pal4GamepadV1;
 
 typedef struct Pal4WideProfileV1 {

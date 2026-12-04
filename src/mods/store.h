@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -90,16 +91,22 @@ bool HasConflict(const Manifest& first, const Manifest& second) noexcept;
 
 class Store {
 public:
+    using EnsureHost = std::function<void()>;
+
     explicit Store(std::filesystem::path game_root,
-                   std::shared_ptr<pal4::inject::update::Transport> transport = {});
+                   std::shared_ptr<pal4::inject::update::Transport> transport = {},
+                   EnsureHost ensure_host = {});
+    static Store ForGame(const std::filesystem::path& executable,
+                         const std::filesystem::path& manager_directory);
 
     std::vector<Installed> List() const;
     std::vector<Installed> Active(std::string_view build_id) const;
     void SetEnabled(std::string_view id, bool enabled);
     void Move(std::string_view id, int offset);
     void Rollback(std::string_view id);
+    void Uninstall(std::string_view id, bool purge_settings = false);
     nlohmann::json ReadSettings(std::string_view id) const;
-    void WriteSettings(std::string_view id, const nlohmann::json& settings);
+    void WriteSettings(std::string_view id, const nlohmann::json& settings, bool merge = false);
     std::string PinnedKey(std::string_view id) const;
 
     Manifest InspectPackage(const std::filesystem::path& zip) const;
@@ -107,6 +114,7 @@ public:
     void InstallPackage(const std::filesystem::path& zip, const AuthorApproval& approval);
     std::vector<Manifest> InspectBundle(const std::filesystem::path& zip) const;
     void InstallBundle(const std::filesystem::path& zip, const std::vector<AuthorApproval>& approvals = {});
+    bool InstallInitialBundle(const std::filesystem::path& zip, const std::vector<AuthorApproval>& approvals);
 
     std::optional<Update> CheckUpdate(std::string_view id) const;
     void InstallUpdate(const Update& update);
@@ -116,9 +124,12 @@ public:
     void InstallFromCatalog(const CatalogEntry& entry, bool trust_new_native_key = false);
 
 private:
+    bool InstallBundleImpl(const std::filesystem::path& zip, const std::vector<AuthorApproval>& approvals,
+                           bool only_without_state);
     std::filesystem::path game_root_;
     std::filesystem::path root_;
     std::shared_ptr<pal4::inject::update::Transport> transport_;
+    EnsureHost ensure_host_;
 };
 
 }  // namespace pal4::mods
