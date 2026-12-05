@@ -43,6 +43,30 @@ void PlaceFile(const fs::path& source, const fs::path& target, bool replace) {
     }
 }
 
+void PlaceBundledExecutable(const fs::path& source, const fs::path& target) {
+    wchar_t temporary[MAX_PATH]{};
+    if (!GetTempFileNameW(target.parent_path().c_str(), L"P4E", 0, temporary)) {
+        throw std::runtime_error("无法在游戏目录创建临时文件，未安装 PAL4.exe。");
+    }
+    try {
+        fs::copy_file(source, temporary, fs::copy_options::overwrite_existing);
+        if (!IdentifyGame(temporary)) {
+            throw std::runtime_error("随包附带的 PAL4.exe 未通过 RW 1.1 指纹验证。");
+        }
+        if (!MoveFileExW(temporary, target.c_str(), MOVEFILE_WRITE_THROUGH)) {
+            const auto code = GetLastError();
+            // Another installer may have placed the same verified file while we copied it.
+            if (!IdentifyGame(target)) {
+                throw std::system_error(static_cast<int>(code), std::system_category(), "Install PAL4.exe without replacing existing files");
+            }
+        }
+    } catch (...) {
+        DeleteFileW(temporary);
+        throw;
+    }
+    DeleteFileW(temporary);
+}
+
 void InstallProxyFiles(const fs::path& source, const fs::path& payload, const fs::path& game,
                        const fs::path& marker, const std::string& source_hash, bool replace_proxy) {
     const auto target = game / "d3d9.dll";
@@ -87,13 +111,52 @@ const GameProfile* IdentifyGame(const fs::path& executable) noexcept {
     return nullptr;
 }
 
+bool HasGameResources(const fs::path& directory) {
+    std::error_code error;
+    const auto resources = directory / "gamedata";
+    return fs::is_regular_file(resources / "ui.cpk", error) &&
+           fs::is_regular_file(resources / "script.cpk", error);
+}
+
+bool PrepareGameExecutable(const fs::path& executable, const fs::path& payload_root, std::string& error) {
+    try {
+        if (executable.empty()) throw std::runtime_error("请选择原版游戏目录。");
+        const auto target = fs::absolute(executable).lexically_normal();
+        if (!IdentifyGame(target)) {
+            if (fs::symlink_status(target).type() != fs::file_type::not_found) {
+                throw std::runtime_error("现有游戏程序与原版 RW 1.1 指纹不符，已保留原文件。");
+            }
+            if (CompareStringOrdinal(target.filename().c_str(), -1, L"PAL4.exe", -1, TRUE) != CSTR_EQUAL) {
+                throw std::runtime_error("只可补装缺少的 PAL4.exe，不会修改 launch.exe 或其他程序。");
+            }
+            if (!HasGameResources(target.parent_path())) {
+                throw std::runtime_error("目录中缺少原版游戏资源，请选择实际游戏目录，而不是宿主包的解压目录。");
+            }
+            const auto source = payload_root / "PAL4.exe";
+            if (!fs::is_regular_file(source)) {
+                throw std::runtime_error("宿主包缺少 PAL4.exe，请从完整的宿主包启动管理器。");
+            }
+            PlaceBundledExecutable(source, target);
+        }
+        error.clear();
+        return true;
+    } catch (const std::exception& problem) {
+        error = problem.what();
+        return false;
+    }
+}
+
 namespace {
 
 bool ProvisionProxy(const fs::path& executable, const fs::path& payload_root,
                     std::string& error, bool keep_installed_host) {
     try {
-        if (!IdentifyGame(executable)) {
-            throw std::runtime_error("This game executable does not have a verified PAL4 profile.");
+        if (keep_installed_host) {
+            if (!IdentifyGame(executable)) {
+                throw std::runtime_error("This game executable does not have a verified PAL4 profile.");
+            }
+        } else if (!PrepareGameExecutable(executable, payload_root, error)) {
+            return false;
         }
         const auto game_root = fs::canonical(executable).parent_path();
         const auto installed = game_root / "d3d9.dll";

@@ -486,6 +486,7 @@ function Get-ModHostReleaseAssets {
     $hostName = "PAL4Plus_Host_${Version}_win32.zip"
     $files = @(
         (Join-Path $root $hostName)
+        (Join-Path $root "PAL4Plus_Standard_Host_${Version}_win32.zip")
         (Join-Path $root "PAL4Plus_Pure_Host_${Version}_win32.zip")
         (Join-Path $root "PAL4Plus_MOD_SDK_${Version}.zip")
         (Join-Path $root "PAL4Plus-Reference-Source.zip")

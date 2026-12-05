@@ -22,7 +22,7 @@
 
 ## 发布
 
-标准宿主和纯宿主 ZIP 由 `scripts/package-mod-host.ps1` 生成。发布时将标准宿主 ZIP 和对应的 `host-update/update.json` 一同上传。旧预览版按 [宿主迁移步骤](mod_host.md#安装) 安装一次新版，后续更新从新版管理器发起。
+从 0.3.4 起，标准与纯宿主安装包的根目录均含校验过的 RW 1.1 `PAL4.exe`。旧管理器使用的增量 ZIP 保留 `PAL4Plus_Host_vX.Y.Z_win32.zip` 命名，只包含宿主托管文件，不替换游戏 EXE。三份 ZIP 由 `scripts/package-mod-host.ps1` 一次生成；发布时将增量 ZIP 与对应的 `host-update/update.json` 同时作为 Release 附件上传。旧预览版按 [宿主迁移步骤](mod_host.md#安装) 安装一次新版，后续更新从新版管理器发起。
 
 ### 旧整合包
 

@@ -505,7 +505,7 @@ void DrawUsagePage() {
     };
 
     ImGui::SeparatorText("首次使用");
-    item("在「MOD 管理」点击「选择游戏程序」，选中原版 RW 1.1 的游戏程序（通常为 PAL4.exe）。");
+    item("在「MOD 管理」点击「选择游戏目录」，选中含 gamedata 的原版游戏目录。缺少 PAL4.exe 时，管理器会从完整宿主包补入已验证的 RW 1.1 程序；已有程序不会被替换。");
     item("发布包首次识别游戏时会预装官方 MOD，默认启用宽屏与 HUD、SDL 手柄。可在「已安装」调整启用项。");
     item("添加其他 MOD 时，可在「其他来源」导入本地 ZIP 或从网络安装，也可浏览「官方目录」。");
     item("启用 MOD 时会自动安装 D3D9 宿主。若已有第三方 d3d9.dll，管理器会保留该文件并提示冲突。");
@@ -720,14 +720,19 @@ bool DrawLauncherFrame(const std::span<void* const> images, void* const context)
     ImGui::EndChild();
 
     ImGui::Separator();
-    const auto settings_path = PathText(pal4::inject::InstalledModsDirectory(view->launcher->game_exe.parent_path()));
-    ImGui::TextDisabled("配置：%s", settings_path.c_str());
+    const bool game_selected = !view->launcher->game_exe.empty();
+    if (game_selected) {
+        const auto settings_path = PathText(pal4::inject::InstalledModsDirectory(view->launcher->game_exe.parent_path()));
+        ImGui::TextDisabled("配置：%s", settings_path.c_str());
+    } else {
+        ImGui::TextDisabled("尚未选择游戏目录");
+    }
     ImGui::SameLine(ImGui::GetWindowWidth() - 310.0F);
     if (ImGui::Button("退出 [Back]", ImVec2(128.0F, 38.0F))) {
         view->keep_open = false;
     }
     ImGui::SameLine();
-    if (DrawLaunchButton(updating || view->directory_task.valid())) {
+    if (DrawLaunchButton(!game_selected || updating || view->directory_task.valid())) {
         view->launcher->accepted = true;
         view->keep_open = false;
     }

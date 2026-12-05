@@ -18,7 +18,8 @@ void DrawDevelopmentPage(void* avatar, void* qq_qr) {
         const std::string prompt = std::string("使用 PAL4Plus 作者 Skill 开发和测试 MOD。\n") +
             "作者 Skill " + kAuthorSkillUrl + "\n" +
             "作者 SDK " + kAuthorSdkUrl + "\n" +
-            "离线参考源码 " + kAuthorReferenceUrl;
+            "离线参考源码 " + kAuthorReferenceUrl + "\n" +
+            "Gitee 发行镜像 " + kAuthorMirrorUrl;
         ImGui::SetClipboardText(prompt.c_str());
     }
     ImGui::TextLinkOpenURL("下载作者 SDK", kAuthorSdkUrl);

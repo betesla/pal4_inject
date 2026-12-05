@@ -1,6 +1,7 @@
 #include "../src/mods/store.h"
 #include "../src/launcher/update_client.h"
 #include "../src/launcher/update_manifest.h"
+#include "../src/mods/game_profile.h"
 #include "../src/mods/panel.h"
 #include "pal4inject/types.h"
 
@@ -199,6 +200,39 @@ void TestInstall() {
     Write(malicious, Zip({{"mod.json", alpha.dump()}, {"gamedata/../../escape", "oops"}}));
     Rejects([&] { store.InspectPackage(malicious); }, "ZIP traversal accepted");
     Check(!fs::exists(fixture.root / L"escape"), "ZIP escaped stage");
+}
+
+void TestBundledGameExecutableSafety() {
+    Fixture fixture;
+    const auto payload = fixture.root / "payload";
+    const auto game = fixture.root / "game";
+    const auto executable = game / "PAL4.exe";
+    const auto alternate = game / "launch.exe";
+    fs::create_directory(payload);
+    fs::create_directory(game);
+    Write(payload / "PAL4.exe", "unverified bundle executable");
+    Write(alternate, "existing launcher");
+    const auto alternate_hash = updater::Sha256(alternate);
+
+    std::string error;
+    Check(!mods::HasGameResources(game), "package-only root considered a game directory");
+    Check(!mods::PrepareGameExecutable(executable, payload, error) && !fs::exists(executable),
+          "installed an executable into a directory without game resources");
+    fs::create_directory(game / "gamedata");
+    Write(game / "gamedata/ui.cpk", "fixture UI");
+    Write(game / "gamedata/script.cpk", "fixture scripts");
+    Check(mods::HasGameResources(game), "game resource markers not recognized");
+    Check(!mods::PrepareGameExecutable(executable, payload, error) && !fs::exists(executable),
+          "unverified bundled executable reached the target path");
+    Write(executable, "existing incompatible game");
+    const auto existing_hash = updater::Sha256(executable);
+    Check(!mods::PrepareGameExecutable(executable, payload, error) && updater::Sha256(executable) == existing_hash,
+          "overwrote an existing incompatible PAL4.exe");
+    Check(!mods::PrepareGameExecutable(alternate, payload, error) && updater::Sha256(alternate) == alternate_hash,
+          "modified an existing launch.exe");
+    fs::remove(alternate);
+    Check(!mods::PrepareGameExecutable(alternate, payload, error) && !fs::exists(alternate),
+          "created launch.exe instead of PAL4.exe");
 }
 
 void TestHostProvisioningOnEnable() {
@@ -724,6 +758,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         TestInstall();
+        TestBundledGameExecutableSafety();
         TestHostProvisioningOnEnable();
         TestUninstall();
         TestBundleDefaults();

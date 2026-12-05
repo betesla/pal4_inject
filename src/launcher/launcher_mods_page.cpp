@@ -12,6 +12,7 @@
 #include <functional>
 #include <future>
 #include <map>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -23,6 +24,8 @@
 
 #include <windows.h>
 #include <commdlg.h>
+#include <shobjidl.h>
+#include <wrl/client.h>
 
 #include "imgui.h"
 #include "update_arrow_button.h"
@@ -102,9 +105,10 @@ struct InstallReview {
     const char* success;
 };
 
-enum class JobKind { operation, initialize, official_catalog, host_status, settings };
+enum class JobKind { operation, select_game, initialize, official_catalog, host_status, settings };
 
 struct JobResult {
+    std::filesystem::path selected_executable;
     std::optional<std::unordered_map<std::string, Update>> updates;
     std::optional<std::vector<CatalogEntry>> catalog;
     std::optional<CatalogEntry> source;
@@ -182,6 +186,29 @@ std::filesystem::path BrowseFile(const wchar_t* filter) {
                                     : std::filesystem::path();
 }
 
+std::filesystem::path BrowseGameDirectory() {
+    const auto apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(apartment)) throw std::runtime_error("无法打开游戏目录选择窗口。");
+    struct ComScope { ~ComScope() { CoUninitialize(); } } com_scope;
+    Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
+    if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(dialog.GetAddressOf())))) {
+        throw std::runtime_error("无法打开游戏目录选择窗口。");
+    }
+    dialog->SetTitle(L"选择原版游戏目录");
+    dialog->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
+    const auto result = dialog->Show(GetActiveWindow());
+    if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return {};
+    Microsoft::WRL::ComPtr<IShellItem> selected;
+    PWSTR path = nullptr;
+    if (FAILED(result) || FAILED(dialog->GetResult(selected.GetAddressOf())) ||
+        FAILED(selected->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+        throw std::runtime_error("无法读取选中的游戏目录。");
+    }
+    const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> owner(path, CoTaskMemFree);
+    return path;
+}
+
 std::filesystem::path BrowseZip() {
     return BrowseFile(L"MOD 压缩包 (*.zip)\0*.zip\0全部文件 (*.*)\0*.*\0");
 }
@@ -254,14 +281,10 @@ LocalMods ReadLocalMods(const Store& store, const pal4::mods::GameProfile* profi
 }
 
 template<class Action>
-bool BeginJob(ModsPage& page, JobKind kind, const char* progress, Action action) {
-    if (page.job.valid() || page.executable.empty()) return false;
+bool StartJob(ModsPage& page, JobKind kind, const char* progress, Action action) {
+    if (page.job.valid()) return false;
     try {
-        page.job = std::async(std::launch::async,
-            [executable = page.executable, action = std::move(action)]() mutable {
-                auto store = Store::ForGame(executable, ManagerFolder());
-                return action(store);
-            });
+        page.job = std::async(std::launch::async, std::move(action));
         page.job_kind = kind;
         if (progress) page.message = progress;
         return true;
@@ -270,6 +293,15 @@ bool BeginJob(ModsPage& page, JobKind kind, const char* progress, Action action)
         else if (kind != JobKind::host_status) page.message = error.what();
         return false;
     }
+}
+
+template<class Action>
+bool BeginJob(ModsPage& page, JobKind kind, const char* progress, Action action) {
+    if (page.executable.empty()) return false;
+    return StartJob(page, kind, progress, [executable = page.executable, action = std::move(action)]() mutable {
+        auto store = Store::ForGame(executable, ManagerFolder());
+        return action(store);
+    });
 }
 
 template<class Action>
@@ -285,7 +317,7 @@ void Perform(ModsPage& page, Action action, const char* success, bool recheck_up
         });
 }
 
-void CollectJob(ModsPage& page, const std::filesystem::path& target) {
+void CollectJob(ModsPage& page, std::filesystem::path& target) {
     if (!page.job.valid() || page.job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
         return;
     }
@@ -314,6 +346,11 @@ void CollectJob(ModsPage& page, const std::filesystem::path& target) {
         page.message = std::move(result.error);
         return;
     }
+    if (page.job_kind == JobKind::select_game) {
+        target = std::move(result.selected_executable);
+        page.message.clear();
+        return;
+    }
     if (result.game) page.game = result.game;
     if (result.status) page.status = std::move(*result.status);
     if (result.local) {
@@ -334,6 +371,20 @@ void CollectJob(ModsPage& page, const std::filesystem::path& target) {
             page.message = "已取消安装";
         }
     }
+}
+
+void SelectGameDirectory(ModsPage& page, const std::filesystem::path& directory) {
+    StartJob(page, JobKind::select_game, "正在核对原版游戏目录…", [directory] {
+        JobResult result;
+        if (!pal4::mods::HasGameResources(directory)) {
+            throw std::runtime_error("这里没有原版游戏资源。请选择含 gamedata 的实际游戏目录。");
+        }
+        const auto executable = directory / "PAL4.exe";
+        if (pal4::mods::PrepareGameExecutable(executable, ManagerFolder(), result.error)) {
+            result.selected_executable = executable;
+        }
+        return result;
+    });
 }
 
 void CheckUpdates(ModsPage& page) {
@@ -1082,9 +1133,20 @@ void DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog) 
         CollectJob(page, game_exe);
         DrawGlobalModsToggle(page, game_exe);
         ImGui::BeginDisabled(page.job.valid());
+        if (ImGui::Button("选择游戏目录")) {
+            const auto directory = BrowseGameDirectory();
+            if (!directory.empty()) SelectGameDirectory(page, directory);
+        }
+        ImGui::SameLine();
         if (ImGui::Button("选择游戏程序")) {
             const auto picked = BrowseFile(L"游戏程序 (*.exe)\0*.exe\0");
-            if (!picked.empty()) game_exe = picked;
+            if (!picked.empty()) {
+                if (pal4::mods::HasGameResources(picked.parent_path())) {
+                    game_exe = picked;
+                } else {
+                    page.message = "这里没有原版游戏资源。请选择实际游戏目录中的程序。";
+                }
+            }
         }
         ImGui::EndDisabled();
         const auto& target = game_exe;
@@ -1099,7 +1161,7 @@ void DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog) 
             ImGui::TextWrapped("%s", reinterpret_cast<const char*>(path.c_str()));
         }
         if (page.executable.empty()) {
-            ImGui::TextDisabled("请先选择游戏程序");
+            ImGui::TextWrapped("%s", page.message.empty() ? "请选择含 gamedata 的原版游戏目录。" : page.message.c_str());
             return;
         }
         if (!page.game) {
@@ -1111,6 +1173,7 @@ void DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog) 
             ImGui::TextWrapped("%s", page.game->found
                 ? "游戏程序的文件指纹与原版 RW 1.1 不符。请选择该版本的游戏程序。"
                 : "请选择存在的原版 RW 1.1 游戏程序。");
+            if (!page.message.empty()) ImGui::TextWrapped("%s", page.message.c_str());
             return;
         }
         DrawInstallActions(page);

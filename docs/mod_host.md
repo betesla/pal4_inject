@@ -1,12 +1,12 @@
-# PAL4Plus 0.3.3 MOD 宿主
+# PAL4Plus 0.3.4 MOD 宿主
 
 ## 安装
 
-1. 将 `PAL4Plus_Host_v0.3.3_win32.zip` 解压到独立目录，启动其中的 `PAL4Mods.exe`。准备玩家现有的 RW 1.1 游戏程序，文件指纹见下方兼容说明。
-2. 在管理器选择实际游戏程序。首次识别到受支持的游戏时，管理器自动准备随包附带的官方 MOD，默认启用宽屏与 HUD、SDL 手柄，其余 MOD 可按需启用。已有游戏配置、MOD 开关和设置会保留。
+1. 将 `PAL4Plus_Standard_Host_v0.3.4_win32.zip` 解压到独立目录，启动其中的 `PAL4Mods.exe`。宿主包不包含游戏数据；实际游戏目录须已有原版资源（`gamedata`）。
+2. 在「MOD 管理」点击「选择游戏目录」，选择实际游戏目录。缺少 `PAL4.exe` 时管理器会从宿主包补入经过指纹验证的 RW 1.1 程序；已有同指纹的文件直接沿用，已有不同指纹则提示并保留，不会改写 `launch.exe`。首次识别到受支持的游戏时，管理器自动准备随包附带的官方 MOD，默认启用宽屏与 HUD、SDL 手柄，其余 MOD 可按需启用。已有游戏配置、MOD 开关和设置会保留。
 3. 用游戏原有入口启动，游戏内按 F8 打开 MOD 设置。开关、配置、排序和更新按 MOD 保存。「MOD 管理」顶部的「启用 MOD」控制下次启动是否加载 MOD。关闭总开关时，列表的勾选框会变灰并保留原状。
 
-使用 `PAL4Plus_Pure_Host_v0.3.3_win32.zip` 可获得独立的纯宿主包。其他作者的单项 MOD 可以在「MOD 管理 → 其他来源」中使用「本地导入」或「网络安装」，也可从官方目录安装。
+使用 `PAL4Plus_Pure_Host_v0.3.4_win32.zip` 可获得独立的纯宿主包。其他作者的单项 MOD 可以在「MOD 管理 → 其他来源」中使用「本地导入」或「网络安装」，也可从官方目录安装。
 
 启用 MOD 时管理器会自动部署 D3D9 宿主。游戏目录已有第三方 `d3d9.dll` 时，管理器会显示冲突并保留现有文件，本次启用操作不会生效。仅安装为停用状态的 MOD 时，宿主会在之后启用 MOD 时部署。
 
@@ -36,7 +36,7 @@ SDL 手柄支持热插拔，并包含镜头俯仰扩展与防翻转保护。探�
 
 命令行可直接安装、启停、设置、检查更新及卸载 MOD。 [命令行手册](mod_cli.md)
 
-「MOD 开发」提供 AI 作者 Skill 和开发包入口。「复制给 AI」可一次复制三个地址。帮助与支持区域提供北风7P 的 B 站主页，以及「仙剑4研究所」QQ 群邀请链接和二维码。
+「MOD 开发」提供 AI 作者 Skill 和开发包入口。「复制给 AI」可一次复制版本固定的 Skill、SDK、参考源码和 Gitee 发行镜像地址。帮助与支持区域提供北风7P 的 B 站主页，以及「仙剑4研究所」QQ 群邀请链接和二维码。
 
 ## 本地打包
 
@@ -46,14 +46,14 @@ SDL 手柄支持热插拔，并包含镜头俯仰扩展与防翻转保护。探�
 
 ```powershell
 python -X utf8 ./sdk/tools/p4mod.py keygen "$env:LOCALAPPDATA/PAL4Plus-local-test.p4key"
-pwsh -NoProfile -File ./scripts/package-mod-host.ps1 -BuildDirectory ./build -Destination ./out -Version 0.3.3 -ReferenceRoot H:/PAL4/pal4_rewrite -OfficialKey "$env:LOCALAPPDATA/PAL4Plus-local-test.p4key" -CsScriptsArchive ./pal4_descripts-cbfd97d37eb768715091ccf0abd761cc4422f4bc.zip
+pwsh -NoProfile -File ./scripts/package-mod-host.ps1 -BuildDirectory ./build -GameExe I:/Games/original/PAL4.exe -Destination ./out -Version 0.3.4 -ReferenceRoot H:/PAL4/pal4_rewrite -OfficialKey "$env:LOCALAPPDATA/PAL4Plus-local-test.p4key" -CsScriptsArchive ./pal4_descripts-cbfd97d37eb768715091ccf0abd761cc4422f4bc.zip
 ```
 
 从源码构建官方套装时，先下载 `mods/official.json` 中锁定提交的源码 ZIP。打包器检验 SHA-256，再按原始编码复制游戏脚本。样例、API 头文件和工具索引可从源仓库查阅。 [脚本源码 ZIP](https://codeload.github.com/betesla/pal4_descripts/zip/cbfd97d37eb768715091ccf0abd761cc4422f4bc)
 
 打包工具检查所有已声明的 DLL 和私钥，把适配器放进对应单项 ZIP 的 `bin/<feature>.dll`，并附上公钥和 P-256 签名。玩家导入含新签名公钥的包时需确认指纹。
 
-只更新宿主时，通过 `-OfficialPackages <已发布的单项 MOD 包目录>` 传入现有已签名的 ZIP。打包工具按 `mods/official.json` 选择六个现有 `1.2.0` 包，校验后原样集成进标准宿主。
+只更新宿主时，通过 `-OfficialPackages <已发布的单项 MOD 包目录>` 传入现有已签名的 ZIP。打包工具按 `mods/official.json` 选择六个现有 `1.3.0` 包，校验后原样集成进标准宿主。
 
 ### 维护官方 MOD 目录
 
@@ -63,18 +63,19 @@ pwsh -NoProfile -File ./scripts/package-mod-host.ps1 -BuildDirectory ./build -De
 
 | 产物 | 用途 |
 | --- | --- |
-| `PAL4Plus_Host_v0.3.3_win32.zip` | 管理器、D3D9 代理、运行时、诊断 CLI 和六个官方 MOD |
-| `PAL4Plus_Pure_Host_v0.3.3_win32.zip` | 独立管理器、D3D9 代理、运行时和诊断 CLI |
-| `PAL4Plus_MOD_SDK_v0.3.3.zip` | C ABI、模板、示例、作者 Skill、函数索引、打包与签名工具 |
+| `PAL4Plus_Standard_Host_v0.3.4_win32.zip` | 已核验的 RW 1.1 PAL4.exe、管理器、D3D9 代理、运行时、诊断 CLI 和六个官方 MOD |
+| `PAL4Plus_Pure_Host_v0.3.4_win32.zip` | 已核验的 RW 1.1 PAL4.exe、独立管理器、D3D9 代理、运行时和诊断 CLI |
+| `PAL4Plus_MOD_SDK_v0.3.4.zip` | C ABI、模板、示例、作者 Skill、函数索引、打包与签名工具 |
 | `mods/*.p4mod.zip` | 独立的官方 MOD 包 |
 | `PAL4Plus-Reference-Source.zip` | 带原有许可的离线重建参考源码 |
+| `PAL4Plus_Host_v0.3.4_win32.zip` | 旧管理器自动更新专用包（不含游戏 EXE，不用于首次安装） |
 | `host-update/update.json` | 独立宿主更新清单 |
 
 分发宿主时上传宿主 ZIP 和清单。分发 MOD 时由作者发布单项包与更新清单，原生包还需发布清单签名。作者发布步骤见 [MOD 作者手册](mod_author_guide.md)。建议先在独立目标目录验证包和发行版启动路径，再发布正式版本。
 
 ## 运行与兼容
 
-本版本支持 `pal4_rw_11` 游戏程序，使用玩家现有的 32 位 RW 1.1 `PAL4.exe`。完整文件 SHA-256 为 `9b7f7824b47cb6a06893a544323bb4f9692a79321a052aeabb341ce4035f88c3`。管理器按完整指纹识别，启用 MOD 后可直接启动该游戏程序。
+本版本支持 `pal4_rw_11` 游戏程序。标准和纯宿主包均提供经过核验的 32 位 RW 1.1 `PAL4.exe`；玩家原有同一文件可直接使用。完整文件 SHA-256 为 `9b7f7824b47cb6a06893a544323bb4f9692a79321a052aeabb341ce4035f88c3`。管理器按完整指纹识别，启用 MOD 后可直接启动该游戏程序。
 
 SteamVR 是该 RW 1.1 游戏版本的 VR 功能 MOD。完整 CS 剧情脚本和 SteamVR 头显与多 MOD 渲染组合需在对应场景和设备中验证。
 

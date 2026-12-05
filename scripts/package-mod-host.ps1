@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$BuildDirectory,
     [Parameter(Mandatory = $true)][string]$Destination,
+    [Parameter(Mandatory = $true)][string]$GameExe,
     [string]$Configuration = 'Release',
     [string]$Version,
     [string]$ReferenceRoot,
@@ -20,6 +21,7 @@ $options = @(
     (Join-Path $repo 'sdk/tools/package_release.py'),
     '--build-directory', $BuildDirectory,
     '--destination', $Destination,
+    '--game-exe', $GameExe,
     '--configuration', $Configuration,
     '--reference-root', $ReferenceRoot
 )

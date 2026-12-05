@@ -363,6 +363,19 @@ bool RunHostCommand(const fs::path& executable, const fs::path& manager_root,
         return false;
     }
     const auto game = fs::absolute(executable).lexically_normal();
+    if (command == L"install-proxy") {
+        Require(args.size() == 1, "Usage: install-proxy");
+        Install(game, manager_root);
+        Print({{"installed", true}});
+        return true;
+    }
+    if (command == L"provision") {
+        Require(args.size() == 1, "Usage: provision");
+        std::string error;
+        if (!mods::PrepareGameExecutable(game, manager_root, error)) throw std::runtime_error(error);
+        Print({{"provisioned", ProvisionBundledMods(game, manager_root)}});
+        return true;
+    }
     if (!mods::IdentifyGame(game)) {
         throw std::runtime_error("Unsupported PAL4 executable. Select the verified RW 1.1 executable.");
     }
@@ -378,13 +391,6 @@ bool RunHostCommand(const fs::path& executable, const fs::path& manager_root,
         MergeDisplay(desired, ReadDisplayUpdate(fs::path(args[1])));
         SaveDisplay(game_root, previous, desired);
         Print(DisplayJson(desired));
-    } else if (command == L"install-proxy") {
-        Require(args.size() == 1, "Usage: install-proxy");
-        Install(game, manager_root);
-        Print({{"installed", true}});
-    } else if (command == L"provision") {
-        Require(args.size() == 1, "Usage: provision");
-        Print({{"provisioned", ProvisionBundledMods(game, manager_root)}});
     } else if (command == L"launch") {
         Require(args.size() == 1 || (args.size() == 2 && args[1] == L"--wait"), "Usage: launch [--wait]");
         ProvisionBundledMods(game, manager_root);

@@ -208,6 +208,7 @@ std::vector<MonitorDisplayInfo> EnumerateMonitorDisplays() {
 
 void SelectLauncherGame(LauncherUiState* state, const std::filesystem::path& executable) {
     state->game_exe = executable;
+    if (executable.empty()) return;
     const auto root = executable.parent_path();
     state->config_path = root / "config.cfg";
     state->runtime_dll = pal4::inject::PackagedPayloadDirectory(root) / "modhost.dll";
@@ -229,12 +230,16 @@ bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options, LauncherStar
     state.start_page = start_page;
     state.manager_directory = CurrentExecutableDirectory();
     state.monitors = EnumerateMonitorDisplays();
-    SelectLauncherGame(&state, DefaultGameExecutable(state.manager_directory));
+    if (pal4::mods::HasGameResources(state.manager_directory)) {
+        SelectLauncherGame(&state, DefaultGameExecutable(state.manager_directory));
+    }
     std::error_code state_error;
-    const auto mod_state = pal4::inject::InstalledModsDirectory(state.game_exe.parent_path()) / "state.json";
-    if (start_page == LauncherStartPage::game && !std::filesystem::exists(mod_state, state_error) &&
-        pal4::inject::launcher::HasBundledMods(state.manager_directory)) {
-        state.start_page = LauncherStartPage::installed_mods;
+    if (start_page == LauncherStartPage::game) {
+        const auto mod_state = pal4::inject::InstalledModsDirectory(state.game_exe.parent_path()) / "state.json";
+        if (state.game_exe.empty() || (!std::filesystem::exists(mod_state, state_error) &&
+            pal4::inject::launcher::HasBundledMods(state.manager_directory))) {
+            state.start_page = LauncherStartPage::installed_mods;
+        }
     }
 
     std::wstring error;

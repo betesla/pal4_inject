@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 import argparse
 import ctypes
+import hashlib
 from ctypes import wintypes
 import json
 import os
@@ -14,7 +15,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 sys.dont_write_bytecode = True
-from export_reference import make_reference
+from export_reference import ORIGINAL_SHA256, make_reference
 from p4mod import (
     CS_SCRIPT_DIRECTORY, VERSION, create_package, inspect_package, json_bytes, public_key_from_private, sha256_file,
     signature_for, validate_manifest, validate_x86_dll, verify_signature,
@@ -76,8 +77,15 @@ def embed_official_mods(root, launcher, official_mods, directory):
         raise ctypes.WinError(ctypes.get_last_error())
 
 
-def build_host(root, binaries, destination, version, notes, official_mods=None, *, pure_variant=False):
-    variant = "Pure_Host" if pure_variant else "Host"
+def verified_game_executable(path):
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != ORIGINAL_SHA256:
+        raise ValueError("The supplied game executable is not the supported PAL4 RW 1.1 build.")
+    return data
+
+
+def build_host(root, binaries, destination, version, notes, game_exe, official_mods=None, *, pure_variant=False):
+    variant = "Pure_Host" if pure_variant else "Standard_Host"
     package = destination / f"PAL4Plus_{variant}_v{version}_win32.zip"
     with TemporaryDirectory(prefix="pal4mod-host-") as stage:
         stage_path = Path(stage)
@@ -99,18 +107,25 @@ def build_host(root, binaries, destination, version, notes, official_mods=None, 
             opt_out = stage_path / "skip-official-mods"
             opt_out.touch()
             files["mods/skip-official-mods"] = opt_out
-        spec = {
-            "schema_version": 2,
-            "version": version, "channel": "stable", "platform": "win32", "notes": notes,
-            "files": [{"path": path, "size": source.stat().st_size, "sha256": sha256_file(source)}
-                      for path, source in files.items()],
-            "remove": [],
-        }
         with ZipFile(package, "w", ZIP_DEFLATED) as archive:
             for path, source in files.items():
                 archive.write(source, path)
-        spec["package"] = {"name": package.name, "size": package.stat().st_size, "sha256": sha256_file(package)}
+            archive.writestr("PAL4.exe", game_exe)
         if not pure_variant:
+            # 0.3.3 accepts this exact filename and rejects PAL4.exe in host
+            # updates. New installs get the complete archive above; updates
+            # reuse the exact manager bytes and never replace the player's EXE.
+            upgrade = destination / f"PAL4Plus_Host_v{version}_win32.zip"
+            with ZipFile(upgrade, "w", ZIP_DEFLATED) as archive:
+                for path, source in files.items():
+                    archive.write(source, path)
+            spec = {
+                "schema_version": 2, "version": version, "channel": "stable",
+                "platform": "win32", "notes": notes, "remove": [],
+                "files": [{"path": path, "size": source.stat().st_size, "sha256": sha256_file(source)}
+                          for path, source in files.items()],
+                "package": {"name": upgrade.name, "size": upgrade.stat().st_size, "sha256": sha256_file(upgrade)},
+            }
             update = destination / "host-update"
             update.mkdir(exist_ok=True)
             (update / "update.json").write_bytes(json_bytes(spec))
@@ -272,6 +287,7 @@ def main():
     parser.add_argument("--build-directory", type=Path, required=True)
     parser.add_argument("--configuration", default="Release")
     parser.add_argument("--version")
+    parser.add_argument("--game-exe", required=True, type=Path, help="Verified RW 1.1 executable to include in both installers")
     parser.add_argument("--destination", type=Path, required=True)
     parser.add_argument("--reference-root", type=Path, required=True)
     parser.add_argument("--build-id")
@@ -301,6 +317,7 @@ def main():
     if missing:
         parser.error("Build the host before packaging. Missing: " + ", ".join(missing))
     try:
+        game_exe = verified_game_executable(args.game_exe)
         if not args.official_packages:
             private_key = args.official_key.read_bytes() if args.official_key else None
             official_mods = prepare_official_mods(root, binaries, private_key, args.cs_scripts_archive)
@@ -314,8 +331,8 @@ def main():
             packages = reuse_official_packages(root, args.official_packages, destination)
         else:
             packages = build_official_packages(root, destination, official_mods, private_key, args.cs_scripts_archive)
-        print(build_host(root, binaries, destination, version, notes, packages))
-        print(build_host(root, binaries, destination, version, notes, pure_variant=True))
+        print(build_host(root, binaries, destination, version, notes, game_exe, packages))
+        print(build_host(root, binaries, destination, version, notes, game_exe, pure_variant=True))
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(build_sdk(root, args.reference_root.resolve(), destination, version, args.build_id))
