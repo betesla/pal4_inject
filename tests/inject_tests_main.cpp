@@ -2666,23 +2666,27 @@ void TestCeguiWidescreenPlanMath() {
             720,
             pal4::inject::UiProfile::centered_800x600);
     assert(active_plan_1280_720.uniform_scale == 1.2F);
+    // For 16:9 (1280x720, 1920x1080, 3840x2160), a world-projected overlay at
+    // legacy logical (100, 50) represents 1/8 of screen width and 1/12 of screen height.
+    // In centered_800x600 UI logical space, x = (W/8 - (W - 800*scale)/2) / scale = 0.0,
+    // and y = 50.0, so CEGUI rendering lands back on the exact projected physical pixel.
     assert(pal4::inject::BattleOverlayLogicalToPhysical(
         active_plan_1280_720,
         100.0F,
         50.0F,
         &physical_x,
         &physical_y));
-    assert(physical_x > 179.99F && physical_x < 180.01F);
-    assert(physical_y > 89.99F && physical_y < 90.01F);
+    assert(physical_x > -0.01F && physical_x < 0.01F);
+    assert(physical_y > 49.99F && physical_y < 50.01F);
 
     assert(pal4::inject::BattleOverlayLogicalToPhysical(
         active_plan_1920_1080,
-        100.0F,
-        50.0F,
+        400.0F,
+        300.0F,
         &physical_x,
         &physical_y));
-    assert(physical_x > 179.99F && physical_x < 180.01F);
-    assert(physical_y > 89.99F && physical_y < 90.01F);
+    assert(physical_x > 399.99F && physical_x < 400.01F);
+    assert(physical_y > 299.99F && physical_y < 300.01F);
 
     const auto active_plan_3840_2160 =
         pal4::inject::BuildUiViewportPlan(
@@ -2692,12 +2696,12 @@ void TestCeguiWidescreenPlanMath() {
     assert(active_plan_3840_2160.uniform_scale == 3.6F);
     assert(pal4::inject::BattleOverlayLogicalToPhysical(
         active_plan_3840_2160,
-        100.0F,
+        700.0F,
         50.0F,
         &physical_x,
         &physical_y));
-    assert(physical_x > 179.99F && physical_x < 180.01F);
-    assert(physical_y > 89.99F && physical_y < 90.01F);
+    assert(physical_x > 799.99F && physical_x < 800.01F);
+    assert(physical_y > 49.99F && physical_y < 50.01F);
 
     assert(pal4::inject::CombatResultOverlayLogicalToUiLogical(
         active_plan_1920_1080,
