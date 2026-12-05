@@ -13,9 +13,10 @@ from zipfile import BadZipFile
 
 sys.dont_write_bytecode = True
 from p4mod import (
-    OFFICIAL_FEATURES, https_url, inspect_package, json_bytes, public_key_from_private,
+    https_url, inspect_package, json_bytes, public_key_from_private,
     publish_feed, require, sha256_file, verify_signature,
 )
+from package_release import official_manifests
 
 
 def raw_url(value):
@@ -26,12 +27,14 @@ def raw_url(value):
 
 def official_packages(directory, public_key):
     require(directory.is_dir(), f"MOD package directory does not exist: {directory}")
+    root = Path(__file__).resolve().parents[2]
+    expected_features = {manifest["feature"] for manifest, _ in official_manifests(root)}
     packages = []
     features = set()
     for package in sorted(directory.glob("*.p4mod.zip")):
         manifest = inspect_package(package)
         feature = manifest.get("feature", "")
-        require(manifest["kind"] == "official" and feature not in features and
+        require(manifest["kind"] == "official" and feature in expected_features and feature not in features and
                 manifest.get("entry") == f"bin/{feature}.dll",
                 f"Each official feature must have one signed adapter ZIP: {package.name}")
         require(manifest["public_key"] == public_key,
@@ -40,9 +43,9 @@ def official_packages(directory, public_key):
                 f"The ZIP filename must contain its MOD ID and version: {package.name}")
         features.add(feature)
         packages.append((package, manifest))
-    require(features == OFFICIAL_FEATURES,
-            f"The package directory must contain all {len(OFFICIAL_FEATURES)} official MODs. Missing: " +
-            ", ".join(sorted(OFFICIAL_FEATURES - features)))
+    require(features == expected_features,
+            f"The package directory must contain all {len(expected_features)} official MODs. Missing: " +
+            ", ".join(sorted(expected_features - features)))
     return packages
 
 

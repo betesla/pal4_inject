@@ -3,7 +3,7 @@
 ## 安装
 
 1. 将 `PAL4Plus_Host_v0.3.2_win32.zip` 解压到独立目录，启动其中的 `PAL4Mods.exe`。准备玩家现有的 RW 1.1 游戏程序，文件指纹见下方兼容说明。
-2. 在管理器选择实际游戏程序。首次识别到受支持的游戏时，管理器自动准备七个官方 MOD，默认启用宽屏与 HUD、SDL 手柄，其余 MOD 可按需启用。已有游戏配置、MOD 开关和设置会保留。
+2. 在管理器选择实际游戏程序。首次识别到受支持的游戏时，管理器自动准备随包附带的官方 MOD，默认启用宽屏与 HUD、SDL 手柄，其余 MOD 可按需启用。已有游戏配置、MOD 开关和设置会保留。
 3. 用游戏原有入口启动，游戏内按 F8 打开 MOD 设置。开关、配置、排序和更新按 MOD 保存。「MOD 管理」顶部的「启用 MOD」控制下次启动是否加载 MOD。关闭总开关时，列表的勾选框会变灰并保留原状。
 
 使用 `PAL4Plus_Pure_Host_v0.3.2_win32.zip` 可获得独立的纯宿主包。其他作者的单项 MOD 可以在「MOD 管理 → 其他来源」中使用「本地导入」或「网络安装」，也可从官方目录安装。
@@ -12,7 +12,7 @@
 
 宿主运行库、诊断工具和日志放在游戏目录的 `mods` 下。已安装 MOD 及其设置放在 `mods/packages`。
 
-新版管理器从 `mod-catalog` 分支读取 `catalog-v2.json`，列出当前七项官方 MOD。在「MOD 管理 → 官方目录」即可浏览，也可用 `PAL4Mods.exe --mods-catalog` 直达。从目录安装会自动记录该 MOD 的更新源，已从旧官方目录安装的条目会使用对应的新官方更新源。旧宿主仍可读取原目录。 [Gitee 当前官方目录](https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog-v2.json) · [单项 MOD 发布仓库](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)
+新版管理器从 `mod-catalog` 分支读取 `catalog-v2.json`。在「MOD 管理 → 官方目录」即可浏览，也可用 `PAL4Mods.exe --mods-catalog` 直达。从目录安装会自动记录该 MOD 的更新源，已从旧官方目录安装的条目会使用对应的新官方更新源。旧宿主仍可读取原目录。 [Gitee 当前官方目录](https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog-v2.json) · [单项 MOD 发布仓库](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)
 
 四人出战、SteamVR 和 CS 默认关闭。「CS 文本脚本」自带原版 RW 1.1 使用的 37 个文本脚本。勾选后，下次启动会切换到 CS 模式并从该 MOD 的 `gamedata/editData/script/` 读取。停用后重新启动会继续使用游戏原有脚本。四人出战由一行琉璃制作，其他首批增强由北风7P 制作。 [CS 脚本来源](https://github.com/betesla/pal4_descripts/tree/cbfd97d37eb768715091ccf0abd761cc4422f4bc) · [一行琉璃主页](https://space.bilibili.com/524991397) · [北风7P 主页](https://space.bilibili.com/109801988)
 
@@ -51,7 +51,7 @@ pwsh -NoProfile -File ./scripts/package-mod-host.ps1 -BuildDirectory ./build -De
 
 打包工具检查所有已声明的 DLL 和私钥，把适配器放进对应单项 ZIP 的 `bin/<feature>.dll`，并附上公钥和 P-256 签名。玩家导入含新签名公钥的包时需确认指纹。
 
-只更新宿主时，通过 `-OfficialPackages <已发布的单项 MOD 包目录>` 传入现有已签名的 ZIP。打包工具校验每个包与当前官方清单一致，并将它们原样集成进标准宿主。v0.3.2 继续使用七个官方 MOD 的 `1.2.0` 包。
+只更新宿主时，通过 `-OfficialPackages <已发布的单项 MOD 包目录>` 传入现有已签名的 ZIP。打包工具按 `mods/official.json` 选择六个现有 `1.2.0` 包，校验后原样集成进标准宿主。旧四人出战已从当前目录和预装清单下架。已安装的旧四人出战仍可在「已安装」中单独卸载。
 
 ### 维护官方 MOD 目录
 
@@ -86,4 +86,4 @@ SteamVR 是该 RW 1.1 游戏版本的 VR 功能 MOD。完整 CS 剧情脚本、�
 
 - SDK v1 提供帧、键盘、配置和渲染回调。宿主统一注册引擎入口并分发回调。独占标识和原程序修改区间由签名清单声明，管理器会阻止同一游戏版本中的重叠声明。资源覆盖按玩家设置的优先级选择。
 - 每个 MOD 使用自己的配置和版本目录。当前游戏会话使用启动时选定的版本，更新或回滚在下一次启动使用。运行中的 F8 面板可立即应用声明为实时的字段。
-- 七个官方 MOD 各自带有签名 DLL。宿主提供引擎入口、共享状态和配置，宽屏规则、SDL 采集和 OpenVR 会话分别由各自的 DLL 提供。已有功能接口下的 MOD 变更，可以单独编译、签名和升级。
+- 官方 MOD 各自带有签名 DLL。宿主提供引擎入口、共享状态和配置，宽屏规则、SDL 采集和 OpenVR 会话分别由各自的 DLL 提供。已有功能接口下的 MOD 变更，可以单独编译、签名和升级。

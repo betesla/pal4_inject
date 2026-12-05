@@ -91,28 +91,6 @@
           {"id": "snap_story_camera", "label": "快速切换剧情镜头", "type": "bool", "default": true}
         ]}
       ]
-    },
-    {
-      "id": "pal4plus.four_party", "feature": "four_party", "name": "四人出战", "version": "1.2.0",
-      "native_output": "pal4mod_four_party.dll",
-      "author": "一行琉璃", "homepage": "https://space.bilibili.com/524991397",
-      "description": "四名可参战角色全员上场，含第四人状态卡与行动条头像，原有队列切换仅在对应场景处理。",
-      "default_enabled": false,
-      "patch_ranges": [
-        {"build": "pal4_rw_11", "rva": 1278156, "size": 1},
-        {"build": "pal4_rw_11", "rva": 1278224, "size": 5},
-        {"build": "pal4_rw_11", "rva": 1361744, "size": 6},
-        {"build": "pal4_rw_11", "rva": 1383600, "size": 6},
-        {"build": "pal4_rw_11", "rva": 1552715, "size": 1},
-        {"build": "pal4_rw_11", "rva": 1552756, "size": 1},
-        {"build": "pal4_rw_11", "rva": 1558351, "size": 1},
-        {"build": "pal4_rw_11", "rva": 4461212, "size": 4},
-        {"build": "pal4_rw_11", "rva": 4494468, "size": 4},
-        {"build": "pal4_rw_11", "rva": 4494476, "size": 4}
-      ],
-      "panel": [{"title": "队列", "fields": [
-        {"id": "use_four_party", "label": "四人上场", "type": "bool", "default": true, "live": true}
-      ]}]
     }
   ]
 }

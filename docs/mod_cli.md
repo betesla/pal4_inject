@@ -13,7 +13,7 @@ $cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
 & $cli mod $game uninstall 'example.demo'
 ```
 
-首次使用标准安装包时，`provision` 和 `launch` 会为受支持的游戏准备随包附带的七个官方 MOD。新安装默认启用宽屏与 HUD、SDL 手柄。已有游戏状态会保留。命令启用 MOD 或导入含默认启用 MOD 的旧套装时，会自动部署 D3D9 宿主。仅安装为停用状态时，后续启用该 MOD 才会部署。若游戏目录已有第三方 `d3d9.dll`，命令会返回失败并保留现有文件，MOD 启用状态不会改变。需要单独安装纯宿主或进行维护时，可显式运行 `install-proxy`。
+首次使用标准安装包时，`provision` 和 `launch` 会为受支持的游戏准备随包附带的官方 MOD。新安装默认启用宽屏与 HUD、SDL 手柄。已有游戏状态会保留。命令启用 MOD 或导入含默认启用 MOD 的旧套装时，会自动部署 D3D9 宿主。仅安装为停用状态时，后续启用该 MOD 才会部署。若游戏目录已有第三方 `d3d9.dll`，命令会返回失败并保留现有文件，MOD 启用状态不会改变。需要单独安装纯宿主或进行维护时，可显式运行 `install-proxy`。
 
 普通内容包可以直接导入。首次安装签名包时，先用 `inspect`、`source` 或 `catalog` 查看作者公钥，再用 `--trust-key <公钥>` 确认。后续安装继续校验签名和公钥。卸载前请退出游戏。卸载默认保留设置，`uninstall <ID> --purge` 同时清除设置。改包后可卸载旧包，再装回同一版本测试。
 
