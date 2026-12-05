@@ -6,7 +6,7 @@
 namespace {
 int32_t PAL4_MOD_CALL OnSetting(void* userdata, const Pal4ModEventV1* event) {
     auto& host = *static_cast<const Pal4ModHostV1*>(userdata);
-    if (event->struct_size >= sizeof(Pal4ModEventV1) && event->key &&
+    if (event->struct_size >= PAL4_MOD_EVENT_V1_BASE_SIZE && event->key &&
         std::strcmp(event->key, "intensity") == 0) {
         host.log(host.context, 0, "SDK panel example applied intensity.");
     }

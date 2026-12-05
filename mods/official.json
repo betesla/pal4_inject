@@ -3,14 +3,21 @@
   "update_base_url": "https://gitee.com/betesla/pal4plus-mods/raw/host-v2/feeds/",
   "mods": [
     {
-      "id": "pal4plus.widescreen", "feature": "widescreen", "name": "宽屏与 HUD", "version": "1.2.0",
+      "id": "pal4plus.widescreen", "feature": "widescreen", "name": "宽屏与 HUD", "version": "1.3.0",
       "native_output": "pal4mod_widescreen.dll",
+      "required_hooks": ["process_ui_event", "cegui_renderer_constructor_2", "cegui_system_initialize",
+        "load_font_file", "setup_minimap_texture", "combat_console_set_image_position",
+        "combat_console_set_image_position_2", "ui_show_combat_result", "render_text_and_image"],
+      "feedback": {"url": "https://github.com/betesla/pal4_inject/issues", "description": "反馈时请附上 MOD 名称、版本和复现步骤。"},
       "description": "在宽屏下保持游戏界面比例，调整 HUD、小地图、战斗提示和字体布局。",
       "default_enabled": true
     },
     {
-      "id": "pal4plus.graphics", "feature": "graphics", "name": "画面设置", "version": "1.2.0",
+      "id": "pal4plus.graphics", "feature": "graphics", "name": "画面设置", "version": "1.3.0",
       "native_output": "pal4mod_graphics.dll",
+      "required_hooks": ["d3d9_set_present_parameters", "gi_play_movie",
+        "bink_player_open_video", "bink_player_update_and_render"],
+      "feedback": {"url": "https://github.com/betesla/pal4_inject/issues", "description": "反馈时请附上 MOD 名称、版本和复现步骤。"},
       "description": "调整抗锯齿与 Bink 过场显示方式。",
       "default_enabled": false,
       "panel": [{"title": "显示", "fields": [
@@ -24,8 +31,12 @@
       ]}]
     },
     {
-      "id": "pal4plus.gamepad", "feature": "gamepad", "name": "SDL 手柄", "version": "1.2.0",
+      "id": "pal4plus.gamepad", "feature": "gamepad", "name": "SDL 手柄", "version": "1.3.0",
       "native_output": "pal4mod_gamepad.dll",
+      "required_hooks": ["process_ui_event", "simulate_key_press_and_release",
+        "ui_frame_manager_set_cursor", "player_control_update", "main_camera_tail_follow_update",
+        "flush_main_camera_tail_yaw", "set_camera_mode_script", "camera_update_matrix"],
+      "feedback": {"url": "https://github.com/betesla/pal4_inject/issues", "description": "反馈时请附上 MOD 名称、版本和复现步骤。"},
       "description": "支持 SDL 手柄、摇杆移动、战斗导航与鼠标切换。右摇杆镜头俯仰范围更宽，接近垂直时防止翻转。",
       "default_enabled": true,
       "patch_ranges": [
@@ -46,8 +57,10 @@
       ]}]
     },
     {
-      "id": "pal4plus.dialogue_volume", "feature": "dialogue_volume", "name": "对白音量", "version": "1.2.0",
+      "id": "pal4plus.dialogue_volume", "feature": "dialogue_volume", "name": "对白音量", "version": "1.3.0",
       "native_output": "pal4mod_dialogue_volume.dll",
+      "required_hooks": ["gi_talk", "audio_system_play_music"],
+      "feedback": {"url": "https://github.com/betesla/pal4_inject/issues", "description": "反馈时请附上 MOD 名称、版本和复现步骤。"},
       "description": "为对白配音设置独立音量倍率。",
       "default_enabled": false,
       "panel": [{"title": "配音", "fields": [
@@ -55,8 +68,10 @@
       ]}]
     },
     {
-      "id": "pal4plus.cs_scripts", "feature": "cs_scripts", "name": "CS 文本脚本", "version": "1.2.0",
+      "id": "pal4plus.cs_scripts", "feature": "cs_scripts", "name": "CS 文本脚本", "version": "1.3.0",
       "native_output": "pal4mod_cs_scripts.dll",
+      "required_hooks": [],
+      "feedback": {"url": "https://github.com/betesla/pal4_inject/issues", "description": "反馈时请附上 MOD 名称、版本和复现步骤。"},
       "description": "随包提供仙剑四剧情和系统文本脚本。启用后，下次启动游戏时切换为 CS 模式。",
       "script_source": {
         "repository": "https://github.com/betesla/pal4_descripts",
@@ -66,8 +81,14 @@
       "default_enabled": false
     },
     {
-      "id": "pal4plus.steamvr", "feature": "steamvr", "name": "SteamVR 第三人称", "version": "1.2.0",
+      "id": "pal4plus.steamvr", "feature": "steamvr", "name": "SteamVR 第三人称", "version": "1.3.0",
       "native_output": "pal4mod_steamvr.dll",
+      "required_hooks": ["process_ui_event", "simulate_key_press_and_release",
+        "ui_frame_manager_set_cursor", "player_control_update", "main_camera_tail_follow_update",
+        "flush_main_camera_tail_yaw", "set_camera_mode_script", "vr_world_draw", "vr_ui_draw",
+        "vr_shutdown", "vr_minimap_draw", "vr_screen_effect_draw", "vr_sampler_state",
+        "vr_camera_task_init"],
+      "feedback": {"url": "https://github.com/betesla/pal4_inject/issues", "description": "反馈时请附上 MOD 名称、版本和复现步骤。"},
       "description": "探索时双眼立体与头部跟踪，菜单、战斗和过场使用虚拟大屏。",
       "default_enabled": false,
       "panel": [

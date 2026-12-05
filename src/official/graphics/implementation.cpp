@@ -1,7 +1,9 @@
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 
 #include "pal4mods/official_features.h"
+#include "pal4mods/graphics_video.h"
 #include "pal4inject/aspect_ratio_layout.h"
 #include "pal4inject/types.h"
 
@@ -55,12 +57,45 @@ std::int32_t PAL4_MOD_CALL VideoRect(std::int32_t mode, std::int32_t screen_widt
     return 1;
 }
 
+std::int32_t PAL4_MOD_CALL RenderVideo(const Pal4VideoOperationsV1* ops,
+    std::int32_t active, const std::int32_t rect[4]) {
+    if (!ops || ops->struct_size < sizeof(*ops) || !ops->update || !ops->draw ||
+        !ops->close || !ops->has_texture || !rect) return -1;
+    if (!active) return PAL4_VIDEO_INACTIVE;
+    if (ops->update(ops->context)) {
+        ops->draw(ops->context, rect);
+        return PAL4_VIDEO_DRAWN;
+    }
+    if (ops->has_texture(ops->context)) ops->close(ops->context);
+    return PAL4_VIDEO_ENDED;
+}
+
+const Pal4ModHostV1* settings_host = nullptr;
+std::int32_t PAL4_MOD_CALL Settings(std::int32_t* msaa, std::int32_t* scaling) {
+    if (!msaa || !scaling || !settings_host || !settings_host->get_setting) return 0;
+    *msaa = static_cast<int>(MsaaLevel::off);
+    *scaling = static_cast<int>(BinkScalingMode::fit);
+    char value[64]{};
+    auto read = [&](const char* key) {
+        const auto n = settings_host->get_setting(settings_host->context, key, value, sizeof(value));
+        return n && n <= sizeof(value);
+    };
+    if (read("msaa_level")) {
+        if (std::strcmp(value, "\"2x\"") == 0) *msaa = static_cast<int>(MsaaLevel::x2);
+        else if (std::strcmp(value, "\"4x\"") == 0) *msaa = static_cast<int>(MsaaLevel::x4);
+        else if (std::strcmp(value, "\"8x\"") == 0) *msaa = static_cast<int>(MsaaLevel::x8);
+    }
+    if (read("bink_scaling_mode") && std::strcmp(value, "\"fill_width_crop\"") == 0)
+        *scaling = static_cast<int>(BinkScalingMode::fill_width_crop);
+    return 1;
+}
 }  // namespace
+void BindGraphicsSettingsHost(const Pal4ModHostV1* host) { settings_host = host; }
 
 const Pal4GraphicsV1& LegacyGraphicsImplementation() noexcept {
-    static const Pal4GraphicsV1 implementation{
-        sizeof(Pal4GraphicsV1), &RequestedMsaa, &ChooseMsaa, &VideoRect};
-    return implementation;
+    static const Pal4GraphicsVideoV1 implementation{
+        {sizeof(Pal4GraphicsVideoV1), &RequestedMsaa, &ChooseMsaa, &VideoRect}, &RenderVideo, &Settings};
+    return implementation.base;
 }
 
 }  // namespace pal4::inject

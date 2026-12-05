@@ -2,6 +2,7 @@
 #include "../src/launcher/update_client.h"
 #include "../src/launcher/update_manifest.h"
 #include "../src/mods/panel.h"
+#include "pal4inject/types.h"
 
 #include <algorithm>
 #include <array>
@@ -168,6 +169,17 @@ void TestInstall() {
     store.Move("test.beta", -1);
     Check(store.List()[0].manifest.id == "test.beta", "priority didn't persist");
 
+    const auto third = fixture.root / L"gamma.zip";
+    Write(third, Package(Document("test.gamma")));
+    store.InstallPackage(third);
+    store.SetEnabled("test.gamma", true);
+    store.Move("test.gamma", -2);
+    const auto active = store.Active("pal4_rw_11");
+    Check(active.size() == 2 && active[0].manifest.id == "test.gamma" &&
+        active[1].manifest.id == "test.alpha", "active MOD order must reflect the player's list");
+    store.SetEnabled("test.gamma", false);
+    Check(store.Active("pal4_rw_11").size() == 1, "disabled MOD is active");
+
     auto next = alpha;
     next["version"] = "1.1.0";
     const auto update_path = fixture.root / L"next.zip";
@@ -317,6 +329,53 @@ private:
     BCRYPT_KEY_HANDLE key_ = nullptr;
 };
 
+void TestSupportEntries() {
+    Fixture fixture;
+    mods::Store store(fixture.root);
+    auto document = Document("test.support");
+    const std::string path = "assets/sponsor.png";
+    const std::string image = "support image fixture";
+    auto image_file = fixture.root / L"image.png";
+    Write(image_file, image);
+    document["feedback"] = {{"url", "https://example.org/issues"}, {"description", "Feedback instructions"}};
+    document["sponsor"] = {{"image", path}};
+    document["files"].push_back({{"path", path}, {"size", image.size()}, {"sha256", updater::Sha256(image_file)}});
+    const auto package = fixture.root / L"support.zip";
+    Write(package, Zip({{"mod.json", document.dump()}, {path, image}}));
+    store.InstallPackage(package);
+    const auto installed = store.List();
+    Check(installed.size() == 1 && installed[0].error.empty() &&
+        installed[0].manifest.feedback && installed[0].manifest.feedback->url == "https://example.org/issues" &&
+        installed[0].manifest.sponsor && installed[0].manifest.sponsor->image == path,
+        "feedback and sponsor declarations did not survive installation");
+    Check(store.ReadSupportImage("test.support", "1.0.0", path) == image, "support image read failed");
+    Rejects([&] { store.ReadSupportImage("test.support", "1.0.1", path); }, "support image read for stale version");
+    Rejects([&] { store.ReadSupportImage("test.support", "1.0.0", "mod.json"); }, "read an undeclared image");
+    auto replaced = image;
+    replaced[0] = 'X';
+    Write(installed[0].directory / path, replaced);
+    Rejects([&] { store.ReadSupportImage("test.support", "1.0.0", path); },
+        "support image accepted a same-size modified file");
+
+    auto invalid = document;
+    invalid["feedback"]["url"] = "file:///example.html";
+    Rejects([&] { mods::ParseManifest(invalid.dump()); }, "feedback accepted a non-HTTPS URL");
+    invalid = document;
+    invalid["sponsor"]["image"] = "assets/../escape.png";
+    Rejects([&] { mods::ParseManifest(invalid.dump()); }, "support image accepted path traversal");
+    invalid = document;
+    invalid["sponsor"]["image"] = "assets/missing.png";
+    Rejects([&] { mods::ParseManifest(invalid.dump()); }, "accepted an absent support image");
+    invalid = document;
+    invalid["files"][0]["size"] = 3ULL * 1024 * 1024;
+    Rejects([&] { mods::ParseManifest(invalid.dump()); }, "accepted an oversized support image");
+    invalid = document;
+    invalid.erase("sponsor");
+    Rejects([&] { mods::ParseManifest(invalid.dump()); }, "accepted an unreferenced assets/ file");
+    const auto legacy = mods::ParseManifest(Document("test.legacy").dump());
+    Check(!legacy.feedback && !legacy.sponsor, "legacy manifest has a synthetic support action");
+}
+
 void TestDeclaredConflicts() {
     auto first = Document("test.first");
     first["kind"] = "native";
@@ -363,6 +422,32 @@ void TestDeclaredConflicts() {
     auto content = Document("test.content");
     content["patch_ranges"] = first["patch_ranges"];
     Rejects([&] { mods::ParseManifest(content.dump()); }, "content declared code ranges");
+}
+
+void TestRequiredHooks() {
+    auto native = Document("test.required_hooks");
+    native["kind"] = "native";
+    native["entry"] = "bin/example.dll";
+    native["public_key"] = std::string(128, '1');
+    native["files"] = Json::array({{{"path", "bin/example.dll"}, {"size", 1U},
+        {"sha256", std::string(64, '0')}}});
+    Check(!mods::ParseManifest(native.dump()).required_hooks, "old hook declaration must remain absent");
+    native["required_hooks"] = Json::array();
+    const auto empty = mods::ParseManifest(native.dump()).required_hooks;
+    Check(empty && empty->empty(), "empty hook list must be distinguishable from a legacy manifest");
+    native["required_hooks"] = Json::array({"gi_talk", "audio_system_play_music"});
+    const auto parsed = mods::ParseManifest(native.dump()).required_hooks;
+    Check(parsed == std::vector{pal4::inject::HookId::gi_talk,
+                                pal4::inject::HookId::audio_system_play_music}, "hook list parsed incorrectly");
+    native["required_hooks"] = Json::array({"gi_talk", "gi_talk"});
+    Rejects([&] { mods::ParseManifest(native.dump()); }, "duplicate host hook accepted");
+    native["required_hooks"] = Json::array({"unknown_hook"});
+    Rejects([&] { mods::ParseManifest(native.dump()); }, "unknown host hook accepted");
+    native["required_hooks"] = Json::array({"rw_camera_begin_update"});
+    Rejects([&] { mods::ParseManifest(native.dump()); }, "non-bootstrap hook accepted");
+    auto content = Document("test.content_hooks");
+    content["required_hooks"] = Json::array({"gi_talk"});
+    Rejects([&] { mods::ParseManifest(content.dump()); }, "content package declared engine hooks");
 }
 
 void TestSignature() {
@@ -642,7 +727,9 @@ int main(int argc, char** argv) {
         TestHostProvisioningOnEnable();
         TestUninstall();
         TestBundleDefaults();
+        TestSupportEntries();
         TestDeclaredConflicts();
+        TestRequiredHooks();
         TestSignature();
         TestOfficialBundleApproval();
         TestOfficialCsResources();

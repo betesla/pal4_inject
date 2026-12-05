@@ -43,15 +43,8 @@ private:
 };
 
 Microsoft::WRL::ComPtr<IDirect3DTexture9> ReadImageTexture(
-    const ImGuiImageResource& image_resource) {
-    const auto module = GetModuleHandleW(nullptr);
-    constexpr WORD raw_resource = 10;  // RT_RCDATA used with FindResourceW.
-    const auto resource = FindResourceW(module, MAKEINTRESOURCEW(image_resource.id), MAKEINTRESOURCEW(raw_resource));
-    if (!resource) return {};
-    auto* bytes = static_cast<BYTE*>(LockResource(LoadResource(module, resource)));
-    const DWORD size = SizeofResource(module, resource);
-    if (!bytes || !size) return {};
-
+    BYTE* bytes, DWORD size, const RECT* region, unsigned* image_width = nullptr, unsigned* image_height = nullptr) {
+    if (!g_device || !bytes || !size) return {};
     ComApartment apartment;
     if (!apartment.Available()) return {};
     using Microsoft::WRL::ComPtr;
@@ -66,19 +59,27 @@ Microsoft::WRL::ComPtr<IDirect3DTexture9> ReadImageTexture(
         FAILED(stream->InitializeFromMemory(bytes, size)) ||
         FAILED(factory->CreateDecoderFromStream(stream.Get(), &GUID_VendorMicrosoft,
                 WICDecodeMetadataCacheOnDemand, decoder.GetAddressOf())) ||
-        FAILED(decoder->GetFrame(0, frame.GetAddressOf())) ||
-        FAILED(factory->CreateFormatConverter(converter.GetAddressOf())) ||
+        FAILED(decoder->GetFrame(0, frame.GetAddressOf()))) return {};
+
+    UINT width = 0;
+    UINT height = 0;
+    if (FAILED(frame->GetSize(&width, &height)) || !width || !height) return {};
+    if (!region) {
+        constexpr UINT max_mod_image_side = 2048;
+        GUID format{};
+        if (width > max_mod_image_side || height > max_mod_image_side ||
+            FAILED(decoder->GetContainerFormat(&format)) ||
+            (!IsEqualGUID(format, GUID_ContainerFormatPng) && !IsEqualGUID(format, GUID_ContainerFormatJpeg))) return {};
+    }
+    if (FAILED(factory->CreateFormatConverter(converter.GetAddressOf())) ||
         FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGRA,
                 WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) return {};
 
-    const auto& region = image_resource.region;
-    const WICRect clip{static_cast<INT>(region.left), static_cast<INT>(region.top),
-        static_cast<INT>(region.right - region.left), static_cast<INT>(region.bottom - region.top)};
-    UINT width = 0;
-    UINT height = 0;
-    if (clip.X < 0 || clip.Y < 0 || clip.Width <= 0 || clip.Height <= 0 ||
-        FAILED(converter->GetSize(&width, &height)) ||
-        static_cast<UINT>(region.right) > width || static_cast<UINT>(region.bottom) > height) return {};
+    const WICRect clip = region ? WICRect{static_cast<INT>(region->left), static_cast<INT>(region->top),
+        static_cast<INT>(region->right - region->left), static_cast<INT>(region->bottom - region->top)}
+        : WICRect{0, 0, static_cast<INT>(width), static_cast<INT>(height)};
+    if (region && (clip.X < 0 || clip.Y < 0 || clip.Width <= 0 || clip.Height <= 0 ||
+        static_cast<UINT>(region->right) > width || static_cast<UINT>(region->bottom) > height)) return {};
 
     ComPtr<IDirect3DTexture9> texture;
     D3DLOCKED_RECT lock{};
@@ -90,9 +91,19 @@ Microsoft::WRL::ComPtr<IDirect3DTexture9> ReadImageTexture(
         static_cast<BYTE*>(lock.pBits));
     texture->UnlockRect(0);
     if (FAILED(copied)) return {};
+    if (image_width) *image_width = static_cast<unsigned>(clip.Width);
+    if (image_height) *image_height = static_cast<unsigned>(clip.Height);
     return texture;
 }
 
+Microsoft::WRL::ComPtr<IDirect3DTexture9> ReadImageTexture(const ImGuiImageResource& image_resource) {
+    const auto module = GetModuleHandleW(nullptr);
+    constexpr WORD raw_resource = 10;  // RT_RCDATA used with FindResourceW.
+    const auto resource = FindResourceW(module, MAKEINTRESOURCEW(image_resource.id), MAKEINTRESOURCEW(raw_resource));
+    if (!resource) return {};
+    auto* bytes = static_cast<BYTE*>(LockResource(LoadResource(module, resource)));
+    return ReadImageTexture(bytes, SizeofResource(module, resource), &image_resource.region);
+}
 struct LauncherGamepad {
     SdlGamepad device;
     ULONGLONG next_probe = 0;
@@ -363,6 +374,20 @@ void LoadLauncherFont(ImGuiIO& io) {
 
 }  // namespace
 
+void ImGuiImage::ReleaseTexture::operator()(void* value) const noexcept {
+    static_cast<IDirect3DTexture9*>(value)->Release();
+}
+
+ImGuiImage LoadModSupportImage(std::string_view bytes) {
+    if (bytes.size() > 2 * 1024 * 1024 ||
+        (!bytes.starts_with("\x89PNG\r\n\x1a\n") && !bytes.starts_with("\xff\xd8\xff"))) return {};
+    ImGuiImage image;
+    auto texture = ReadImageTexture(reinterpret_cast<BYTE*>(const_cast<char*>(bytes.data())),
+        static_cast<DWORD>(bytes.size()), nullptr, &image.width, &image.height);
+    image.texture.reset(texture.Detach());
+    return image;
+}
+
 bool RunImGuiHost(
     const wchar_t* const title,
     const int client_width,
@@ -370,6 +395,7 @@ bool RunImGuiHost(
     const std::span<const ImGuiImageResource> image_resources,
     const ImGuiFrameCallback frame_callback,
     void* const context,
+    void (*const release_images)(),
     std::wstring* const error) {
     if (!frame_callback) {
         if (error) {
@@ -516,6 +542,7 @@ bool RunImGuiHost(
     ImGui_ImplDX9_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
+    if (release_images) release_images();
     textures.clear();
     CleanupDevice();
     if (IsWindow(hwnd)) {

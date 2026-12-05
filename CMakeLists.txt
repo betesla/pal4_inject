@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.19)
-project(pal4_inject VERSION 0.3.3 LANGUAGES CXX)
+project(pal4_inject VERSION 0.3.4 LANGUAGES CXX)
 
 # Public branding is separate from stable internal target, payload, config, and IPC names.
 set(PAL4PLUS_LAUNCHER_BASENAME "PAL4Mods")
@@ -145,11 +145,11 @@ add_library(pal4_inject_runtime_core STATIC
     src/runtime/combat_observation_hooks.cpp
     src/runtime/cegui_bindings.cpp
     src/runtime/crash_handler.cpp
-    src/runtime/hud_layout_fixups.cpp
     src/runtime/hook_logging.cpp
     src/runtime/hook_manager.cpp
     src/runtime/input_hooks.cpp
     src/runtime/ipc_server.cpp
+    src/runtime/legacy_mod_adapters.cpp
     src/runtime/loose_file_load_log.cpp
     src/runtime/loose_file_hooks.cpp
     src/runtime/main_menu_branding_patch.cpp
@@ -166,15 +166,8 @@ add_library(pal4_inject_runtime_core STATIC
     src/runtime/runtime_state.cpp
     src/runtime/system_message_box_hook.cpp
     src/runtime/ui_snapshot_runtime.cpp
-    src/runtime/widescreen_ui_profiles.cpp
-    src/runtime/vr_eye_target.cpp
-    src/runtime/vr_frame_pacing.cpp
-    src/runtime/vr_gpu_bridge.cpp
-    src/runtime/vr_input.cpp
+    src/runtime/ui_layout_runtime.cpp
     src/runtime/vr_runtime.cpp
-    src/runtime/hosted_vr_session.cpp
-    src/runtime/vr_story_camera.cpp
-    src/runtime/vr_texture_bridge.cpp
     src/runtime/x86_trampoline.cpp
 )
 target_include_directories(pal4_inject_runtime_core
@@ -199,7 +192,11 @@ function(pal4_add_official_mod feature interface provider)
     add_library(${implementation} STATIC ${ARGN})
     target_link_libraries(${implementation} PUBLIC pal4_inject_common)
     target_include_directories(${implementation} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/runtime)
-    add_library(${plugin} SHARED src/official/feature_entry.cpp src/official/feature_entry.def)
+    set(entry_source src/official/feature_entry.cpp)
+    if(feature STREQUAL "widescreen")
+        set(entry_source src/official/widescreen/entry.cpp)
+    endif()
+    add_library(${plugin} SHARED ${entry_source} src/official/feature_entry.def)
     target_compile_definitions(${plugin} PRIVATE
         PAL4_FEATURE_ID=${interface} PAL4_FEATURE_IMPLEMENTATION=${provider})
     target_link_libraries(${plugin} PRIVATE ${implementation})
@@ -213,23 +210,40 @@ endfunction()
 
 pal4_add_official_mod(dialogue_volume PAL4_FEATURE_DIALOGUE_V1 LegacyDialogueImplementation
     src/official/dialogue_volume/implementation.cpp)
+target_compile_definitions(pal4mod_dialogue_volume PRIVATE PAL4_MOD_REGISTER_HOOK=RegisterDialogueSettings)
 pal4_add_official_mod(graphics PAL4_FEATURE_GRAPHICS_V1 LegacyGraphicsImplementation
     src/official/graphics/implementation.cpp)
+target_compile_definitions(pal4mod_graphics PRIVATE PAL4_FEATURE_GRAPHICS_CONFIG)
 pal4_add_official_mod(four_party PAL4_FEATURE_FOUR_PARTY_V1 LegacyFourPartyImplementation
     src/official/four_party/combat.cpp
     src/official/four_party/hud.cpp
     src/runtime/cegui_bindings.cpp)
 pal4_add_official_mod(cs_scripts PAL4_FEATURE_CS_V1 LegacyCsImplementation
     src/official/cs_scripts/implementation.cpp)
+target_compile_definitions(pal4mod_cs_scripts PRIVATE PAL4_MOD_REGISTER_HOOK=RegisterCsBootstrap)
 pal4_add_official_mod(gamepad PAL4_FEATURE_GAMEPAD_V1 LegacyGamepadImplementation
     src/official/gamepad/implementation.cpp
-    src/official/gamepad/camera_pitch.cpp)
+    src/official/gamepad/camera_pitch.cpp
+    src/official/gamepad/gamepad_runtime.cpp)
 target_link_libraries(pal4mod_gamepad_implementation PRIVATE pal4_sdl_gamepad)
+target_compile_definitions(pal4mod_gamepad PRIVATE PAL4_FEATURE_GAMEPAD_CONFIG)
+target_include_directories(pal4mod_gamepad PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/runtime)
 pal4_add_official_mod(widescreen PAL4_FEATURE_WIDESCREEN_V1 LegacyWidescreenImplementation
-    src/official/widescreen/implementation.cpp)
+    src/official/widescreen/implementation.cpp
+    src/official/widescreen/layout.cpp)
 pal4_add_official_mod(steamvr PAL4_FEATURE_STEAMVR_V1 LegacySteamVrImplementation
-    src/official/steamvr/implementation.cpp src/runtime/vr_session.cpp)
-target_include_directories(pal4mod_steamvr_implementation PRIVATE "${PAL4_OPENVR_DIR}/headers")
+    src/official/steamvr/implementation.cpp src/runtime/vr_session.cpp
+    src/official/steamvr/render_engine.cpp
+    src/official/steamvr/vr_story_camera.cpp
+    src/runtime/vr_eye_target.cpp
+    src/runtime/vr_frame_pacing.cpp
+    src/runtime/vr_gpu_bridge.cpp
+    src/runtime/vr_input.cpp
+    src/runtime/hosted_vr_session.cpp
+    src/runtime/vr_texture_bridge.cpp)
+target_link_libraries(pal4mod_steamvr_implementation PRIVATE pal4_update d3d9 d3d11 dxgi)
+target_include_directories(pal4mod_steamvr_implementation PRIVATE "${PAL4_OPENVR_DIR}/headers" "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
+target_compile_definitions(pal4mod_steamvr PRIVATE PAL4_MOD_REGISTER_HOOK=RegisterVrSettings)
 
 add_library(pal4_runtime_x86 SHARED
     src/runtime/dll_main.cpp
@@ -358,6 +372,17 @@ pal4_inject_add_dev_publish(
 
 if(PAL4_INJECT_BUILD_TESTS)
     enable_testing()
+    add_executable(pal4_widescreen_layout_tests tests/widescreen_layout_tests.cpp)
+    target_link_libraries(pal4_widescreen_layout_tests PRIVATE pal4mod_widescreen_implementation)
+    add_test(NAME pal4_widescreen_layout_tests COMMAND pal4_widescreen_layout_tests)
+
+    add_executable(pal4_gamepad_routing_tests tests/gamepad_routing_tests.cpp)
+    target_link_libraries(pal4_gamepad_routing_tests PRIVATE pal4mod_gamepad_implementation)
+    add_test(NAME pal4_gamepad_routing_tests COMMAND pal4_gamepad_routing_tests)
+
+    add_executable(pal4_graphics_video_tests tests/graphics_video_tests.cpp)
+    target_link_libraries(pal4_graphics_video_tests PRIVATE pal4mod_graphics_implementation)
+    add_test(NAME pal4_graphics_video_tests COMMAND pal4_graphics_video_tests)
 
     add_executable(pal4_game_config_tests tests/game_config_tests.cpp src/launcher/game_config.cpp)
     target_include_directories(pal4_game_config_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/launcher)
@@ -376,7 +401,7 @@ if(PAL4_INJECT_BUILD_TESTS)
 
     add_executable(pal4_vr_tests tests/vr_tests.cpp)
     target_include_directories(pal4_vr_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/runtime)
-    target_link_libraries(pal4_vr_tests PRIVATE pal4_inject_runtime_core)
+    target_link_libraries(pal4_vr_tests PRIVATE pal4_inject_runtime_core pal4mod_steamvr_implementation)
     add_test(NAME pal4_vr_tests COMMAND pal4_vr_tests)
     add_executable(pal4_sdl_gamepad_tests tests/sdl_gamepad_virtual_test.cpp)
     target_link_libraries(pal4_sdl_gamepad_tests PRIVATE pal4_sdl_gamepad)
@@ -384,6 +409,7 @@ if(PAL4_INJECT_BUILD_TESTS)
     add_test(NAME pal4_sdl_gamepad_tests COMMAND pal4_sdl_gamepad_tests)
     add_executable(pal4_inject_tests
         tests/inject_tests_main.cpp
+        tests/widescreen_profile_fixture.cpp
     )
     target_include_directories(pal4_inject_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/runtime

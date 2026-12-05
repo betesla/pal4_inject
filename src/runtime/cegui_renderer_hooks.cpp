@@ -23,9 +23,8 @@
 #include "pal4inject/cegui_widescreen.h"
 #include "pal4inject/dialogue_voice_volume.h"
 #include "pal4inject/ida_addresses.h"
-#include "hud_layout_fixups.h"
 #include "runtime_state.h"
-#include "widescreen_ui_profiles.h"
+#include "feature_providers.h"
 
 namespace pal4::inject {
 namespace {
@@ -86,110 +85,22 @@ float AlignToHalfPixel(const float value) noexcept {
     return std::floor(value + 0.5F) - 0.5F;
 }
 
-struct PillarboxUiMarkers {
-    bool pillarboxed_main_menu_root = false;
-    bool sys_toolbar_root = false;
-    bool sys_toolbar_widescreen_adapted = false;
-    bool frame_toolbar_root = false;
-    bool btn_system_setting = false;
-    bool setting_window_0 = false;
-    bool setting_window_1 = false;
-};
-
-bool WindowNameMatches(
-    const std::string_view actual,
-    const std::string_view expected_leaf) noexcept {
-    if (actual == expected_leaf) {
-        return true;
-    }
-    return actual.size() > expected_leaf.size() &&
-        actual[actual.size() - expected_leaf.size() - 1] == '/' &&
-        actual.ends_with(expected_leaf);
-}
-
-bool IsInGameToolbarBaseRootName(const std::string_view name) noexcept {
-    return WindowNameMatches(name, "sysToolBar/Root");
-}
-
-bool IsInGameFrameToolbarRootName(const std::string_view name) noexcept {
-    return WindowNameMatches(name, "frameToolbar/Root");
-}
-
-void CollectVisiblePillarboxUiMarkers(
-    const CeguiBindings& bindings,
-    void* const window,
-    const unsigned int depth,
-    PillarboxUiMarkers* const markers) {
-    constexpr unsigned int kMaxUiTreeDepth = 64;
-    if (!window ||
-        !markers ||
-        depth > kMaxUiTreeDepth ||
-        !bindings.window_is_visible ||
-        !bindings.window_get_name ||
-        !bindings.cegui_string_c_str ||
-        !bindings.window_get_child_count ||
-        !bindings.window_get_child_at_index) {
-        return;
-    }
-
-    const bool actually_visible = bindings.window_is_visible(window, false);
-    const OpaqueCeguiString* const name_string = bindings.window_get_name(window);
-    const char* const name_chars = name_string ? bindings.cegui_string_c_str(name_string) : nullptr;
-    const std::string_view name = name_chars ? std::string_view(name_chars) : std::string_view();
-    if (actually_visible) {
-        const WidescreenUiProfile* const profile = FindWidescreenUiProfileByRootName(name);
-        if (profile &&
-            profile->pillarbox_policy == WidescreenUiPillarboxPolicy::preserve) {
-            markers->pillarboxed_main_menu_root = true;
-        }
-        if (IsInGameToolbarBaseRootName(name)) {
-            markers->sys_toolbar_root = true;
-            markers->sys_toolbar_widescreen_adapted =
-                profile &&
-                profile->pillarbox_policy == WidescreenUiPillarboxPolicy::remove;
-        } else if (IsInGameFrameToolbarRootName(name)) {
-            markers->frame_toolbar_root = true;
-        } else if (WindowNameMatches(name, "BtnSystemSetting")) {
-            markers->btn_system_setting = true;
-        } else if (WindowNameMatches(name, "SettingWindow0")) {
-            markers->setting_window_0 = true;
-        } else if (WindowNameMatches(name, "SettingWindow1")) {
-            markers->setting_window_1 = true;
-        }
-    }
-
-    const unsigned int child_count = bindings.window_get_child_count(window);
-    for (unsigned int index = 0; index < child_count; ++index) {
-        CollectVisiblePillarboxUiMarkers(
-            bindings,
-            bindings.window_get_child_at_index(window, index),
-            depth + 1,
-            markers);
+void VisitVisibleUiNode(const CeguiBindings& bindings, void* window,
+                        Pal4WideVisibleNodeV1 visit, void* data, unsigned int depth) {
+    if (!window || depth > 64 || !bindings.window_is_visible(window, false)) return;
+    const auto* const name = bindings.window_get_name(window);
+    if (const char* text = name ? bindings.cegui_string_c_str(name) : nullptr) visit(data, text);
+    const auto children = bindings.window_get_child_count(window);
+    for (unsigned int index = 0; index < children; ++index) {
+        VisitVisibleUiNode(bindings, bindings.window_get_child_at_index(window, index), visit, data, depth + 1);
     }
 }
 
-bool HasVisiblePillarboxWhitelistedUi() {
+void PAL4_MOD_CALL VisitVisibleUi(Pal4WideVisibleNodeV1 visit, void* data) {
     CeguiBindings bindings{};
-    std::string error;
-    if (!TryGetCeguiBindings(&bindings, &error) ||
-        !bindings.get_system_singleton_ptr ||
-        !bindings.get_gui_sheet) {
-        return false;
-    }
-
+    if (!visit || !TryGetCeguiBindings(&bindings, nullptr)) return;
     void* const system = bindings.get_system_singleton_ptr();
-    void* const gui_sheet = system ? bindings.get_gui_sheet(system) : nullptr;
-    PillarboxUiMarkers markers{};
-    CollectVisiblePillarboxUiMarkers(bindings, gui_sheet, 0, &markers);
-
-    const bool system_setting_visible =
-        markers.btn_system_setting && (markers.setting_window_0 || markers.setting_window_1);
-    return ShouldDrawOriginalUiPillarboxForVisibleRoots(
-        markers.pillarboxed_main_menu_root,
-        markers.sys_toolbar_root,
-        markers.frame_toolbar_root,
-        system_setting_visible,
-        markers.sys_toolbar_widescreen_adapted);
+    if (system) VisitVisibleUiNode(bindings, bindings.get_gui_sheet(system), visit, data, 0);
 }
 
 void WriteUiVertex(
@@ -605,12 +516,8 @@ void DrawOriginalUiPillarboxMasks(
     const PatchedRendererState& patched,
     const int vertex_buffer,
     const float reciprocal_camera_scale) {
-    if (!ShouldDrawOriginalUiPillarboxMask(patched.plan)) {
-        return;
-    }
-    if (!HasVisiblePillarboxWhitelistedUi()) {
-        return;
-    }
+    const auto* const provider = WidescreenProvider();
+    if (!provider || !provider->pillarbox(patched.plan.width, patched.plan.height, VisitVisibleUi)) return;
 
     const float left_width = patched.plan.horizontal_bias_pixels;
     const float right_start = patched.plan.physical_origin_x + patched.plan.physical_width;
@@ -1023,13 +930,8 @@ void* __fastcall Hook_CeguiRendererConstructor2(void* self, void*) {
         LogWidescreenPatchSkipped(renderer, plan, "mode_passthrough");
         return renderer;
     }
-    if (!plan.apply) {
-        return renderer;
-    }
-    if (plan.use_original_variant) {
-        LogWidescreenPatchSkipped(renderer, plan, "original_variant");
-        return renderer;
-    }
+    const auto* const provider = WidescreenProvider();
+    if (!provider || !provider->renderer_enabled(config[0], config[1])) return renderer;
 
     std::string error;
     if (!EnsureRendererDependencies(&error)) {
@@ -1104,7 +1006,6 @@ void ApplyCeguiRendererHookMode(const HookMode mode) {
         }
         ApplyRendererStateToObject(reinterpret_cast<void*>(renderer_key), *state, enabled);
     }
-    RefreshWidescreenUiLayoutProfiles();
 }
 
 }  // namespace pal4::inject

@@ -10,6 +10,7 @@
 
 #include "borderless_window_runtime.h"
 #include "feature_providers.h"
+#include "graphics_settings.h"
 #include "hook_logging.h"
 #include "pal4inject/ida_addresses.h"
 #include "runtime_state.h"
@@ -126,7 +127,7 @@ bool BuildD3d9MsaaSnapshot(D3d9MsaaSnapshot* out) {
     }
 
     *out = {};
-    out->desired_level = GetRuntimeState().GetMsaaLevel();
+    out->desired_level = EffectiveMsaaLevel();
     const auto requested_type = ResolveRuntimeInt(ida::kD3d9RequestedMsaaTypeGlobal);
     const auto applied_type = ResolveRuntimeInt(ida::kD3d9PresentMultiSampleTypeGlobal);
     const auto applied_quality = ResolveRuntimeInt(ida::kD3d9PresentMultiSampleQualityGlobal);
@@ -177,7 +178,7 @@ int __cdecl Hook_D3d9SetPresentParameters(
     }
 
     const HookMode mode = state.GetHookMode(HookId::d3d9_set_present_parameters);
-    const MsaaLevel level = state.GetMsaaLevel();
+    const MsaaLevel level = EffectiveMsaaLevel();
     const bool replacement_enabled =
         mode != HookMode::observe_only && mode != HookMode::mirror_compare;
     const bool borderless_requested = state.BorderlessWindowEnabled();

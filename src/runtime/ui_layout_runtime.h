@@ -2,6 +2,6 @@
 
 namespace pal4::inject {
 
-void RefreshWidescreenUiLayoutProfiles();
+void DispatchGameUiLayout() noexcept;
 
 }  // namespace pal4::inject

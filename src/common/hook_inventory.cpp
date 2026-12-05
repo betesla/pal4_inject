@@ -4,6 +4,62 @@
 
 namespace pal4::inject {
 
+bool IsBootstrapHook(const HookId id) noexcept {
+    switch (id) {
+    case HookId::vr_world_draw:
+    case HookId::vr_ui_draw:
+    case HookId::vr_show_raster:
+    case HookId::vr_shutdown:
+    case HookId::vr_minimap_draw:
+    case HookId::vr_screen_effect_draw:
+    case HookId::vr_sampler_state:
+    case HookId::vr_camera_task_init:
+    case HookId::vr_device_release:
+    case HookId::process_ui_event:
+    case HookId::handle_ui_message:
+    case HookId::ui_frame_manager_set_cursor:
+    case HookId::simulate_key_press_and_release:
+    case HookId::process_inputs:
+    case HookId::update_input_device_state:
+    case HookId::initialize_direct_input:
+    case HookId::player_control_update:
+    case HookId::main_camera_tail_follow_update:
+    case HookId::flush_main_camera_tail_yaw:
+    case HookId::set_camera_mode_script:
+    case HookId::gi_talk:
+    case HookId::cegui_renderer_constructor_2:
+    case HookId::cegui_system_initialize:
+    case HookId::load_font_file:
+    case HookId::setup_minimap_texture:
+    case HookId::combat_console_set_image_position:
+    case HookId::combat_console_set_image_position_2:
+    case HookId::ui_show_combat_result:
+    case HookId::render_text_and_image:
+    case HookId::camera_prepare:
+    case HookId::camera_run_single:
+    case HookId::camera_update_matrix:
+    case HookId::d3d9_set_present_parameters:
+    case HookId::audio_system_play_music:
+    case HookId::gi_play_movie:
+    case HookId::bink_player_open_video:
+    case HookId::bink_player_update_and_render:
+    case HookId::loose_file_overlay:
+    case HookId::loose_file_exists:
+    case HookId::loose_text_script_overlay:
+    case HookId::combat_handle_action:
+    case HookId::combat_create_stunt_action:
+    case HookId::combat_execute_stunt:
+    case HookId::combat_skill_damage:
+    case HookId::combat_system_end:
+    case HookId::crt_runtime_message:
+    case HookId::crt_message_box:
+    case HookId::movement_collision_check:
+        return true;
+    default:
+        return false;
+    }
+}
+
 std::vector<HookDescriptor> BuildHookInventorySkeleton() {
     return {
         {HookId::vr_camera_task_init, ida::kVrCameraTaskInit, CallingConvention::thiscall_call,

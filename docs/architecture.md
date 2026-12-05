@@ -141,9 +141,10 @@
     - `SetProperties_4C2550` 保留为纯透传 hook，不再承载战斗坐标修正
     - `RenderTextAndImage` 当前只负责 battle 自绘共享 sink 的位置投影
     - `ui_showCombatHint / ui_showCombatHint2` 浮动提示窗居中修正
-  - `widescreen_ui_profiles.cpp` / `hud_layout_fixups.cpp`
-    - 前者集中声明每个已识别根界面的黑边策略及子窗口布局规则；规则描述 `preserve / left_edge / right_edge / stretch_between_edges / offset_by_padding_factor`，并可附加纵向偏移，不在运行时钩子中散落页面特判
-    - 后者只处理当前活动 `GUISheet` 中的 profile，并在窗口首次出现时捕获原始位置、尺寸、最大尺寸和父级裁剪状态；关闭宽屏时精确恢复，WindowManager 中隐藏或残留页面不会被错误套用
+  - `src/official/widescreen/` / `ui_layout_runtime.cpp`
+    - 宽屏 DLL 决定投影是否启用、哪些界面保留黑边、小地图位置、战斗自绘元素投影、鼠标坐标及动态字体缩放目标。宿主枚举可见窗口、调用引擎接口和提交绘制。
+    - 宽屏 DLL 在游戏 UI 布局事件的 `AFTER` 阶段通过路径读写子窗口。与同相位的其他布局 MOD 按玩家排序执行。窗口出现时记录位置、尺寸、最大尺寸和父级裁剪状态，布局关闭时恢复。
+    - 宿主按路径读取活动 `GUISheet` 的实际几何。宽屏停用时仍可读写原生 UI，事件报告当前根窗口的尺寸，补偿为零。窗口和事件代号过期后，写入会失败。
     - 常驻 `minimap.xml` / `portrait.xml` 使用左右边缘锚点；标题 `MainWindow`、`loadWindow`、`moviePreviewWindow`、`picturePreviewWindow`、`PictureViewWindow` 与 `olInfo` 按既有九宫格部件扩展边框，内容区保持居中；`MoviePlayWindow` 使用同一状态管理机制扩展播放边框。游戏内人物、物品、装备、仙术、锻造、任务、系统七页共用 `sysToolBar`、`frameToolbar`、`decorator` 与 `gameInfo` 外框 profile。野外 `SaveWindow` 铺宽背景 `dise`，右下 `youxia` 连同关闭按钮右侧锚定，存档列表和底部分页保持居中原比例；华容道 `puzzleWindow` 仅铺宽背景 `Bg` 并解除其父级裁剪，同级 `Frame` 及其棋盘、题目、倒计时、关闭按钮保持居中原比例，继续共用原版绘制与命中坐标；`loading` 铺宽背景并补偿子节点位移以保持进度组居中；战斗主 HUD、角色状态栏、行动盘、三类选择窗、通用目标选择窗和结算页各自使用独立 profile。行动条小头像由战斗更新逻辑动态定位，不能和静态条框分开锚定，因此整组保持原位；结算 `PanelRole0..3` 也不进入静态 profile，由原版入场动画从共同起点展开为四列。帮助、制作人员和世界地图等整张/复合贴图 profile 明确保留原比例。项目早期手改 `ui_ab` 只用于比对历史效果，不作为官方布局证据。需要跨出 800×600 父窗口的元素会临时解除父级裁剪，连接条在提高最大宽度后再调用 `setWindowSize`
   - `bink_video_hooks.cpp`
     - `BinkPlayer_UpdateAndRender` seam
@@ -314,4 +315,4 @@
 
 ## VR 模块
 
-vr_math 负责可测试的姿态与投影；vr_comfort / vr_story_camera 负责剧情瞬移视点与空间面板锚点；vr_eye_target 缓存按 SteamVR 推荐尺寸创建的双眼目标并协商 MSAA；vr_session 管理 OpenVR 生命周期、输入所有权与 overlay；vr_texture_bridge 管理兼容传输，vr_gpu_bridge 管理 D3D9On12 GPU 直传和 fence，vr_frame_pacing 解除仅 VR 会话内的 60 Hz 门槛；vr_runtime 组织世界双眼渲染、HUD、桌面恢复与退出。游戏逻辑只推进一次，VR 资源只在渲染线程释放。详见 [VR 架构与证据](vr.md)。
+vr_math 负责可测试的姿态与投影；vr_comfort / vr_story_camera 负责剧情瞬移视点与空间面板锚点；vr_eye_target 缓存按 SteamVR 推荐尺寸创建的双眼目标并协商 MSAA；vr_session 管理 OpenVR 生命周期、输入所有权与 overlay；vr_texture_bridge 管理兼容传输，vr_gpu_bridge 管理 D3D9On12 GPU 直传和 fence，vr_frame_pacing 解除仅 VR 会话内的 60 Hz 门槛；宽屏之外，SteamVR MOD 内的 render_engine 组织世界双眼渲染、HUD、桌面恢复与退出。游戏逻辑只推进一次，VR 资源只在渲染线程释放。详见 [VR 架构与证据](vr.md)。

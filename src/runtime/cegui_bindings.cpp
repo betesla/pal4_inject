@@ -320,6 +320,9 @@ bool TryGetCeguiBindings(CeguiBindings* out, std::string* error) {
     cached.window_get_window_max_size =
         reinterpret_cast<CeguiBindings::WindowGetWindowMaxSizeFn>(proc);
 
+    cached.window_get_window_size = reinterpret_cast<CeguiBindings::WindowGetWindowSizeFn>(
+        GetProcAddress(module, "?getWindowSize@Window@CEGUI@@QBE?AVUVector2@2@XZ"));
+
     if (!ResolveBinding(module, "?setWindowMaxSize@Window@CEGUI@@QAEXABVUVector2@2@@Z", &proc, error)) {
         return false;
     }

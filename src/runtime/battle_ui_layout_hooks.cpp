@@ -1,6 +1,5 @@
 #include "battle_ui_layout_hooks.h"
 
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -10,7 +9,7 @@
 #include <windows.h>
 
 #include "pal4inject/ida_addresses.h"
-#include "pal4inject/ui_coordinate_space.h"
+#include "feature_providers.h"
 #include "runtime_state.h"
 
 namespace pal4::inject {
@@ -22,19 +21,10 @@ using RenderTextAndImageFn = void (__thiscall*)(void*, int);
 
 constexpr std::ptrdiff_t kRenderObjectPositionXOffset = 0x1C;
 constexpr std::ptrdiff_t kRenderObjectPositionYOffset = 0x20;
-constexpr std::uint32_t kCombatResultDefaultImageVtable = 0x844450;
-constexpr std::uint32_t kCombatWorldTextVtable = 0x842698;
-constexpr std::uint32_t kCombatFailIconVtable = 0x844460;
-constexpr std::uint32_t kCombatWorldImageVtable = 0x844470;
-
 SetProperties4C2550Fn g_original_combat_console_set_image_position = nullptr;
 UiShowCombatHintFn g_original_combat_console_set_image_position_2 = nullptr;
 UiShowCombatHintFn g_original_ui_show_combat_result = nullptr;
 RenderTextAndImageFn g_original_render_text_and_image = nullptr;
-
-bool IsRendererWidescreenFixEnabled(const HookMode mode) noexcept {
-    return mode != HookMode::observe_only && mode != HookMode::mirror_compare;
-}
 
 std::uintptr_t MainModuleBase() {
     auto& state = GetRuntimeState();
@@ -54,47 +44,10 @@ void* ResolveRuntimeData(const std::uint32_t ida_ea) {
     return reinterpret_cast<void*>(ida::ResolveRuntimeAddress(base, ida_ea));
 }
 
-std::uintptr_t ResolveRuntimeAddress(const std::uint32_t ida_ea) {
-    const auto base = MainModuleBase();
-    return base == 0 ? 0 : ida::ResolveRuntimeAddress(base, ida_ea);
-}
-
 int* ReadGameConfigPointer() {
     auto* config_ptr_address =
         static_cast<int**>(ResolveRuntimeData(ida::kGameConfigGlobal));
     return config_ptr_address ? *config_ptr_address : nullptr;
-}
-
-bool TryBuildActiveUiPlan(UiViewportPlan* out) {
-    if (!out) {
-        return false;
-    }
-
-    const int* const config = ReadGameConfigPointer();
-    if (!config) {
-        return false;
-    }
-
-    const auto plan = BuildActiveUiViewportPlan(config[0], config[1]);
-    if (!plan.apply || plan.use_original_variant) {
-        return false;
-    }
-
-    if (!IsRendererWidescreenFixEnabled(
-            GetRuntimeState().GetHookMode(HookId::cegui_renderer_constructor_2))) {
-        return false;
-    }
-
-    *out = plan;
-    return true;
-}
-
-bool IsTransformableUiCoordinate(const float value) noexcept {
-    return std::isfinite(value) && std::fabs(value) <= 5000.0F;
-}
-
-bool IsApprox(const float lhs, const float rhs) noexcept {
-    return std::fabs(lhs - rhs) < 0.01F;
 }
 
 float* FloatField(void* const object, const std::ptrdiff_t offset) {
@@ -104,93 +57,37 @@ float* FloatField(void* const object, const std::ptrdiff_t offset) {
     return reinterpret_cast<float*>(static_cast<unsigned char*>(object) + offset);
 }
 
-enum class RenderTextAndImageSpace {
-    none = 0,
-    legacy_battle_overlay,
-    active_ui_logical,
-};
-
-RenderTextAndImageSpace ClassifyRenderTextAndImageObject(void* const object) {
-    if (!object) {
-        return RenderTextAndImageSpace::none;
-    }
-
-    const auto vtable = *reinterpret_cast<std::uintptr_t*>(object);
-    if (vtable == ResolveRuntimeAddress(kCombatWorldTextVtable) ||
-        vtable == ResolveRuntimeAddress(kCombatWorldImageVtable)) {
-        return RenderTextAndImageSpace::legacy_battle_overlay;
-    }
-    if (vtable == ResolveRuntimeAddress(kCombatFailIconVtable)) {
-        return RenderTextAndImageSpace::active_ui_logical;
-    }
-
-    if (vtable == ResolveRuntimeAddress(kCombatResultDefaultImageVtable)) {
-        const float* const x = FloatField(object, kRenderObjectPositionXOffset);
-        const float* const y = FloatField(object, kRenderObjectPositionYOffset);
-        if (x && y && IsApprox(*x, 400.0F) && IsApprox(*y, 280.0F)) {
-            return RenderTextAndImageSpace::active_ui_logical;
-        }
-    }
-    return RenderTextAndImageSpace::none;
-}
-
 struct RenderTextAndImagePatchState {
     bool applied = false;
     float original_x = 0.0F;
     float original_y = 0.0F;
-    float patched_x = 0.0F;
-    float patched_y = 0.0F;
 };
 
-bool ApplyRenderTextAndImageViewportTransform(
-    void* const object,
-    const UiViewportPlan& plan,
-    RenderTextAndImagePatchState* const patch_state) {
-    if (!object || !patch_state) {
-        return false;
+void ApplyRenderTextAndImageViewportTransform(void* object, RenderTextAndImagePatchState& patch) {
+    const auto* const provider = WidescreenProvider();
+    const auto renderer_mode = GetRuntimeState().GetHookMode(HookId::cegui_renderer_constructor_2);
+    if (!provider || !object || renderer_mode == HookMode::observe_only || renderer_mode == HookMode::mirror_compare) {
+        return;
     }
-    const auto space = ClassifyRenderTextAndImageObject(object);
-    if (space == RenderTextAndImageSpace::none) {
-        return false;
-    }
+    const auto* const config = ReadGameConfigPointer();
+    const auto image_base = MainModuleBase();
+    const auto vtable = *reinterpret_cast<const std::uintptr_t*>(object);
+    if (!config || !image_base || vtable < image_base) return;
+    const auto vtable_rva = static_cast<std::uint32_t>(vtable - image_base);
+    if (!provider->battle_overlay_candidate(vtable_rva)) return;
 
     float* const x = FloatField(object, kRenderObjectPositionXOffset);
     float* const y = FloatField(object, kRenderObjectPositionYOffset);
-    if (!x || !y) {
-        return false;
+    patch.original_x = *x;
+    patch.original_y = *y;
+    float target_x = *x;
+    float target_y = *y;
+    if (provider->battle_overlay_position(config[0], config[1],
+            vtable_rva, *x, *y, &target_x, &target_y)) {
+        *x = target_x;
+        *y = target_y;
+        patch.applied = true;
     }
-
-    patch_state->original_x = *x;
-    patch_state->original_y = *y;
-    patch_state->patched_x = *x;
-    patch_state->patched_y = *y;
-
-    if (!IsTransformableUiCoordinate(*x) || !IsTransformableUiCoordinate(*y)) {
-        return false;
-    }
-
-    const bool transformed =
-        space == RenderTextAndImageSpace::legacy_battle_overlay
-            ? BattleOverlayLogicalToPhysical(
-                plan,
-                *x,
-                *y,
-                &patch_state->patched_x,
-                &patch_state->patched_y)
-            : CombatResultOverlayLogicalToUiLogical(
-                plan,
-                *x,
-                *y,
-                &patch_state->patched_x,
-                &patch_state->patched_y);
-    if (!transformed) {
-        return false;
-    }
-
-    *x = patch_state->patched_x;
-    *y = patch_state->patched_y;
-    patch_state->applied = true;
-    return true;
 }
 
 void RestoreRenderTextAndImageViewportTransform(
@@ -297,12 +194,9 @@ void __fastcall Hook_RenderTextAndImage(
     }
 
     const HookMode mode = state.GetHookMode(HookId::render_text_and_image);
-    UiViewportPlan plan{};
     RenderTextAndImagePatchState patch_state{};
-    if (mode != HookMode::observe_only &&
-        mode != HookMode::mirror_compare &&
-        TryBuildActiveUiPlan(&plan)) {
-        ApplyRenderTextAndImageViewportTransform(self, plan, &patch_state);
+    if (mode != HookMode::observe_only && mode != HookMode::mirror_compare) {
+        ApplyRenderTextAndImageViewportTransform(self, patch_state);
     }
 
     g_original_render_text_and_image(self, arg1);

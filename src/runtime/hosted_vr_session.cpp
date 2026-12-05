@@ -1,5 +1,5 @@
 #include "hosted_vr_session.h"
-#include "feature_providers.h"
+#include "../official/legacy_features.h"
 
 #include <cstring>
 
@@ -17,8 +17,7 @@ HostedVrSession::~HostedVrSession() { Shutdown(); }
 
 bool HostedVrSession::Initialize(const std::filesystem::path& api_path, std::string* error) {
     if (Ready()) return true;
-    const auto* provider = SteamVrProvider();
-    if (!provider) return SetResult(0, "SteamVR MOD session provider is unavailable", error);
+    const auto* provider = &LegacySteamVrImplementation();
     const auto session = provider->create();
     if (!session) return SetResult(0, "SteamVR session allocation failed", error);
     char message[1024]{};

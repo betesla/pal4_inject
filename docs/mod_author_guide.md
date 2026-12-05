@@ -47,9 +47,36 @@ python tools/p4mod.py inspect ./my-mod.p4mod.zip
 
 SDK 头文件是 `include/pal4mods/host.h`。Win32 x86 DLL 使用 `__cdecl`，通过 `.def` 导出未修饰的 `pal4_mod_register_v1`，验证 ABI 与结构大小后注册回调。成功返回 1。回调在游戏安全阶段由宿主调用。按键前置回调返回非零表示消费此按键，设置前置回调返回非零表示拒绝，渲染和帧通知仅提供观察时机。消息和设置值都是 UTF-8，回调参数在返回后失效。
 
+宿主在每个事件阶段按「已安装 MOD」列表从上往下调用，同一 MOD 中按订阅顺序调用。按键被前置回调消费时，后续监听与游戏处理停止。设置事件只发给该字段所属的 MOD，前置回调拒绝或抛出异常时保留原值。其他回调异常会写入宿主日志，该 MOD 保持注册，监听顺序继续。玩家调整 MOD 顺序或启停后，下次启动游戏生效。
+
+有序阶段包括 `PAL4_MOD_EVENT_BOOTSTRAP` 的 `PAL4_MOD_BEFORE`，在原版游戏启动时派发一次。UI 或输入相关工作可放到 `PAL4_MOD_EVENT_SESSION_READY` 的 `PAL4_MOD_AFTER`，它在游戏线程的第一次输入处理前派发一次。`PAL4_MOD_EVENT_UI_LAYOUT` 的 `BEFORE` 和 `AFTER` 在同一游戏 UI 线程依次执行，每个阶段独立按玩家排序。需要按玩家排序衔接其他布局时，订阅相同阶段。使用 `include/pal4mods/ui_layout.h` 中的事件数据和几何接口，窗口与几何访问限当次回调。读取 `event->payload` 前检查 `event->struct_size >= PAL4_MOD_EVENT_V1_PAYLOAD_SIZE`。接受早期宿主的原有事件时，用 `PAL4_MOD_EVENT_V1_BASE_SIZE` 检查旧字段。
+
+要查询另一 MOD 是否进入本次会话，先检查 `host->struct_size >= PAL4_MOD_HOST_V1_ACTIVE_SIZE` 以及 `host->is_mod_active`，再传入完整 MOD ID。注册期间结果尚未确定，查询返回 0。从启动回调开始，返回 1 表示内容 MOD 已被接纳或原生 MOD 已成功注册。禁用、被冲突排除、版本不兼容、加载或注册失败、安全模式下未加载的 MOD 均返回 0。查询是这一局启动时的快照，管理器后续改动不会改变当前结果。
+
+如原生 MOD 依赖额外的宿主引擎入口，在签名清单的 `required_hooks` 数组中填写宿主钩子名称，例如 `["gi_talk", "audio_system_play_music"]`。管理器会拒绝未知或重复的名称。宿主汇总成功注册 MOD 的声明，再安装相应引擎入口。这个字段只请求宿主现有的入口，事件订阅仍需调用 `subscribe`。使用基础帧、按键、配置或 UI 布局事件时，可以省略此字段。内容包直接使用宿主的资源覆盖。
+
 面板声明支持多个组，每组写 `title` 和 `fields`。字段使用固定的 `id`，并声明 `label`、`type`、`default` 和可选的 `help`。类型包括 `bool`、`int`、`float`、`slider`、`enum`、`text`、`keybind`。滑条用 `min`、`max` 和 `step`，枚举 `options` 由 `value` 与 `label` 组成。可用 `examples/panel/mod.json` 作示例。
 
 默认在下次启动时应用设置。标记 `"live": true` 的字段可由运行中的 MOD 接收。先在设置前置回调验证新值，接受后在后置回调应用。字段 ID 是存档式偏好的键，升级时保留同一字段的兼容值。把超出 SDK 能力的修改点反馈给宿主维护方，使用宿主仲裁注册和独占声明，确保与其他 MOD 共存。
+
+## 反馈与赞助入口
+
+在 `mod.json` 顶层按需声明 `feedback` 和 `sponsor`。每个对象可组合使用 `url`（HTTPS 链接）、`description`（说明文字）和 `image`（包内图片）。管理器在「已安装 → 操作」提供入口。两项都配置时，在同一窗口显示反馈和赞助。仅配置赞助时，按钮显示「赞助」。
+
+```json
+{
+  "feedback": {
+    "url": "https://example.org/my-mod/issues",
+    "description": "请附上 MOD 版本和复现步骤"
+  },
+  "sponsor": {
+    "description": "扫码支持作者",
+    "image": "assets/sponsor.png"
+  }
+}
+```
+
+把图片放在打包目录的 `files/assets/` 中，按包内相对路径填写 `image`。支持 PNG、JPG 和 JPEG，每张最多 2 MiB，宽高各不超过 2048 像素。`pack` 把声明图片的大小和 SHA-256 加入文件清单。管理器在用户打开窗口时从已安装的版本读取并校验图片。用 `mod <PAL4.exe> inspect <ZIP>` 或 `list --json` 检查声明，导入后从「已安装」验证图片和链接展示。
 
 ## 更新源、签名与回滚
 

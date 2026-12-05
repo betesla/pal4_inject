@@ -1,6 +1,7 @@
 #include "mod_session.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -13,21 +14,24 @@
 #include "../mods/game_profile.h"
 #include "../mods/panel.h"
 #include "../mods/store.h"
-#include "media_observation_hooks.h"
-#include "four_party_combat.h"
 #include "feature_providers.h"
+#include "legacy_mod_adapters.h"
 #include "mod_overlay.h"
 #include "pal4inject/loose_file_overlay.h"
 #include "pal4inject/hook_inventory.h"
 #include "pal4inject/host_display_settings.h"
 #include "pal4inject/runtime_paths.h"
 #include "pal4mods/host.h"
-#include "runtime_preferences.h"
 #include "runtime_state.h"
 
 namespace pal4::inject {
 namespace fs = std::filesystem;
 namespace {
+
+// The published Win32 v1 prefixes are used by already-built plugins.
+static_assert(sizeof(void*) != 4 || PAL4_MOD_HOST_V1_BASE_SIZE == 28);
+static_assert(sizeof(void*) != 4 || PAL4_MOD_HOST_V1_FEATURE_SIZE == 32);
+static_assert(sizeof(void*) != 4 || PAL4_MOD_EVENT_V1_BASE_SIZE == 28);
 
 struct Listener {
     std::uint32_t event;
@@ -36,8 +40,11 @@ struct Listener {
     void* userdata;
 };
 
+struct ModSession;
+
 struct NativePlugin {
     mods::Installed* mod = nullptr;
+    ModSession* session = nullptr;
     Pal4ModHostV1 host{};
     HMODULE library = nullptr;
     bool registering = true;
@@ -56,24 +63,16 @@ struct ModSession {
     std::vector<std::unique_ptr<NativePlugin>> native;
     std::set<std::string, std::less<>> features;
     std::set<std::string> claims;
+    std::set<HookId> required_hooks;
     std::map<std::wstring, fs::path, std::less<>> resources;
+    std::set<std::string_view, std::less<>> active_ids;
+    std::atomic<bool> activation_complete{false};
+    std::atomic<bool> bootstrap_dispatched{false};
+    std::atomic<DWORD> input_thread{0};
     bool safe = false;
 };
 
 ModSession* g_session = nullptr;
-
-template<class T>
-T Setting(const mods::Installed& mod, const char* key, T fallback) {
-    const auto entry = mod.settings.find(key);
-    if (entry == mod.settings.end()) {
-        return fallback;
-    }
-    try {
-        return entry->get<T>();
-    } catch (const nlohmann::json::exception&) {
-        return fallback;
-    }
-}
 
 fs::path PathFromUtf8(std::string_view text) {
     return fs::path(std::u8string(text.begin(), text.end()));
@@ -120,11 +119,17 @@ std::int32_t PAL4_MOD_CALL Claim(void* data, const char* capability) {
     return 1;
 }
 
+bool SupportsEventPhase(std::uint32_t event, std::uint32_t phase) {
+    if (event == PAL4_MOD_EVENT_SESSION_READY) return phase == PAL4_MOD_AFTER;
+    if (event == PAL4_MOD_EVENT_BOOTSTRAP) return phase == PAL4_MOD_BEFORE;
+    return event >= PAL4_MOD_EVENT_FRAME && event <= PAL4_MOD_EVENT_UI_LAYOUT &&
+           (phase == PAL4_MOD_BEFORE || phase == PAL4_MOD_AFTER);
+}
+
 std::int32_t PAL4_MOD_CALL Subscribe(void* data, std::uint32_t event, std::uint32_t phase,
                                     Pal4ModCallbackV1 callback, void* userdata) {
     auto& plugin = *static_cast<NativePlugin*>(data);
-    if (!plugin.registering || !callback || event < PAL4_MOD_EVENT_FRAME ||
-        event > PAL4_MOD_EVENT_RENDER || (phase != PAL4_MOD_BEFORE && phase != PAL4_MOD_AFTER) ||
+    if (!plugin.registering || !callback || !SupportsEventPhase(event, phase) ||
         plugin.listeners.size() >= 128) {
         return 0;
     }
@@ -149,7 +154,15 @@ std::uint32_t PAL4_MOD_CALL GetSetting(void* data, const char* key, char* buffer
     return bytes;
 }
 
+std::int32_t PAL4_MOD_CALL IsModActive(void* data, const char* id) {
+    const auto& session = *static_cast<const NativePlugin*>(data)->session;
+    return id && session.activation_complete.load(std::memory_order_acquire) &&
+           session.active_ids.contains(id);
+}
+
 bool Dispatch(const Pal4ModEventV1& event, std::string_view target = {}) {
+    // The loader appends successful registrations in Store::Active order.
+    // Keep the same player priority for each event phase.
     for (const auto& plugin : g_session->native) {
         if (!target.empty() && plugin->mod->manifest.id != target) {
             continue;
@@ -178,7 +191,7 @@ bool ApplySetting(std::string_view id, std::string_view key, const nlohmann::jso
     try {
         auto mod = std::find_if(g_session->mods.begin(), g_session->mods.end(),
             [id](const auto& candidate) { return candidate.manifest.id == id; });
-        if (mod == g_session->mods.end() ||
+        if (!g_session->active_ids.contains(id) || mod == g_session->mods.end() ||
             !mods::ValidatePanelValue(mod->manifest.panel, key, value, error)) {
             return false;
         }
@@ -192,33 +205,20 @@ bool ApplySetting(std::string_view id, std::string_view key, const nlohmann::jso
         const std::string key_text(key);
         const std::string json = value.dump();
         Pal4ModEventV1 event{sizeof(Pal4ModEventV1), PAL4_MOD_EVENT_SETTING, PAL4_MOD_BEFORE,
-                             0, 0, key_text.c_str(), json.c_str()};
+                             0, 0, key_text.c_str(), json.c_str(), nullptr};
         if (live && Dispatch(event, id)) {
             error = "The MOD rejected this setting.";
             return false;
         }
-        const bool changing_party = live && mod->manifest.feature == "four_party" && key == "use_four_party";
-        const bool old_party = GetRuntimeState().FourPartyCombatEnabled();
-        if (changing_party && !ChangeFourPartyCombatMode(value.get<bool>())) {
-            error = "The current game build rejected the four-party change.";
-            return false;
-        }
+        LegacyModSettingChange legacy_change(mod->manifest, key);
+        if (live && !legacy_change.Prepare(value, error)) return false;
         next[key_text] = value;
-        try {
-            store.WriteSettings(id, next);
-        } catch (...) {
-            if (changing_party) ChangeFourPartyCombatMode(old_party);
-            throw;
-        }
+        store.WriteSettings(id, next);
         if (!live) {
             return true;
         }
         mod->settings[key_text] = value;
-        if (mod->manifest.feature == "dialogue_volume" && key == "volume") {
-            ApplyGiTalkVolumePreference(value.get<float>() / 100.0F, false, false);
-            std::string playback_issue;
-            RefreshActiveGiTalkVoiceVolume(&playback_issue);
-        }
+        legacy_change.Commit(value);
         event.phase = PAL4_MOD_AFTER;
         Dispatch(event, id);
         return true;
@@ -249,9 +249,10 @@ bool LoadNative(mods::Installed& mod, std::uint32_t feature_id) {
     }
     auto plugin = std::make_unique<NativePlugin>();
     plugin->mod = &mod;
+    plugin->session = g_session;
     plugin->library = dll;
     plugin->host = {sizeof(Pal4ModHostV1), PAL4_MOD_ABI_VERSION, plugin.get(),
-        &PluginLog, &Claim, &Subscribe, &GetSetting, &OfferFeature};
+        &PluginLog, &Claim, &Subscribe, &GetSetting, &OfferFeature, &IsModActive};
     const auto registration = reinterpret_cast<Pal4ModRegisterV1>(GetProcAddress(dll, PAL4_MOD_REGISTER_V1));
     bool ok = false;
     try {
@@ -307,6 +308,18 @@ bool StartModSession(HMODULE system_d3d9) noexcept {
         for (auto& mod : g_session->mods) {
             const bool official = mod.manifest.kind == "official";
             const auto feature_id = official ? FeatureInterfaceId(mod.manifest.feature) : 0;
+            std::span<const HookId> required;
+            if (mod.manifest.required_hooks) {
+                required = *mod.manifest.required_hooks;
+            } else if (official) {
+                const auto legacy = LegacyOfficialHooks(mod.manifest.feature);
+                if (!legacy) {
+                    Log("mod_registration_failed id=" + mod.manifest.id + " version=" +
+                        mod.manifest.version + " reason=package_upgrade_required");
+                    continue;
+                }
+                required = *legacy;
+            }
             mod.settings = mods::ResolvePanelValues(mod.manifest.panel, mod.settings);
             if (!mod.manifest.entry.empty() && !LoadNative(mod, feature_id)) {
                 continue;
@@ -314,6 +327,7 @@ bool StartModSession(HMODULE system_d3d9) noexcept {
             if (official) {
                 g_session->features.insert(mod.manifest.feature);
             }
+            g_session->required_hooks.insert(required.begin(), required.end());
             for (const auto& file : mod.manifest.files) {
                 if (file.path.starts_with("gamedata/")) {
                     const auto path = PathFromUtf8(file.path);
@@ -321,10 +335,17 @@ bool StartModSession(HMODULE system_d3d9) noexcept {
                 }
             }
             entries.push_back({mod.manifest.id, mod.manifest.name, mod.manifest.panel, mod.settings});
+            g_session->active_ids.insert(mod.manifest.id);
         }
         ConfigureModOverlay(std::move(entries), &ApplySetting);
+        g_session->activation_complete.store(true, std::memory_order_release);
         return true;
     } catch (...) {
+        if (g_session) {
+            // Registration can have installed native hooks. Keep successful
+            // plugins and publish the portion of the order that completed.
+            g_session->activation_complete.store(true, std::memory_order_release);
+        }
         return g_session != nullptr;
     }
 }
@@ -339,7 +360,7 @@ bool ModFeatureEnabled(std::string_view feature) noexcept {
 fs::path ActiveModDirectory(std::string_view feature) {
     if (g_session) {
         for (const auto& mod : g_session->mods) {
-            if (mod.manifest.feature == feature) {
+            if (mod.manifest.feature == feature && g_session->active_ids.contains(mod.manifest.id)) {
                 return mod.directory;
             }
         }
@@ -347,12 +368,35 @@ fs::path ActiveModDirectory(std::string_view feature) {
     return {};
 }
 
-bool DispatchModEvent(std::uint32_t id, std::uint32_t phase, std::int32_t code, std::int32_t value) noexcept {
-    if (!g_session) {
+bool ModSessionHasListeners(std::uint32_t id) noexcept {
+    if (!g_session || !g_session->activation_complete.load(std::memory_order_acquire)) return false;
+    return std::any_of(g_session->native.begin(), g_session->native.end(), [id](const auto& plugin) {
+        return std::any_of(plugin->listeners.begin(), plugin->listeners.end(),
+            [id](const Listener& listener) { return listener.event == id; });
+    });
+}
+
+bool DispatchModEvent(std::uint32_t id, std::uint32_t phase, std::int32_t code, std::int32_t value,
+                      const void* payload) noexcept {
+    if (!g_session || !g_session->activation_complete.load(std::memory_order_acquire) ||
+        id == PAL4_MOD_EVENT_SESSION_READY || !SupportsEventPhase(id, phase)) {
         return false;
     }
     try {
-        return Dispatch({sizeof(Pal4ModEventV1), id, phase, code, value, nullptr, nullptr});
+        if (id == PAL4_MOD_EVENT_BOOTSTRAP &&
+            g_session->bootstrap_dispatched.exchange(true, std::memory_order_relaxed)) return false;
+
+        if (id == PAL4_MOD_EVENT_FRAME && phase == PAL4_MOD_BEFORE) {
+            DWORD unbound = 0;
+            if (g_session->input_thread.compare_exchange_strong(unbound, GetCurrentThreadId())) {
+                Dispatch({sizeof(Pal4ModEventV1), PAL4_MOD_EVENT_SESSION_READY,
+                          PAL4_MOD_AFTER, 0, 0, nullptr, nullptr, nullptr});
+            }
+        }
+        if (id == PAL4_MOD_EVENT_UI_LAYOUT &&
+            (!payload || g_session->input_thread.load() != GetCurrentThreadId())) return false;
+
+        return Dispatch({sizeof(Pal4ModEventV1), id, phase, code, value, nullptr, nullptr, payload});
     } catch (...) {
         return false;
     }
@@ -377,24 +421,20 @@ std::optional<fs::path> ResolveModResource(std::string_view resource, bool text_
     return found == g_session->resources.end() ? std::nullopt : std::optional<fs::path>(found->second);
 }
 
-bool SaveModFeatureSetting(std::string_view feature, std::string_view key, std::int32_t value,
-                           std::string& error) {
-    if (!g_session) {
+bool SaveModSetting(std::string_view id, std::string_view key, std::string_view value_json,
+                    std::string& error) {
+    if (!g_session || !g_session->active_ids.contains(id)) {
+        error = "The MOD is not active.";
         return false;
     }
-    for (const auto& mod : g_session->mods) {
-        if (mod.manifest.feature == feature) {
-            const nlohmann::json setting = feature == "four_party"
-                ? nlohmann::json(value != 0) : nlohmann::json(value);
-            if (!ApplySetting(mod.manifest.id, key, setting, error)) {
-                return false;
-            }
-            RefreshModOverlaySetting(mod.manifest.id, key, setting);
-            return true;
-        }
+    const auto value = nlohmann::json::parse(value_json, nullptr, false);
+    if (value.is_discarded()) {
+        error = "The MOD setting is not valid JSON.";
+        return false;
     }
-    error = "The MOD is not active.";
-    return false;
+    if (!ApplySetting(id, key, value, error)) return false;
+    RefreshModOverlaySetting(id, key, value);
+    return true;
 }
 
 void PrepareModPreferences(InjectPersistedSettings& settings) {
@@ -402,43 +442,12 @@ void PrepareModPreferences(InjectPersistedSettings& settings) {
         return;
     }
     settings = {};
-    settings.gamepad_enabled = ModFeatureEnabled("gamepad");
+    settings.gamepad_enabled = GamepadProvider() != nullptr;
     settings.borderless_window = g_session->display.borderless;
     settings.borderless_monitor = g_session->display.monitor;
-    settings.four_party_combat = ModFeatureEnabled("four_party");
-    settings.vr.enabled = ModFeatureEnabled("steamvr");
+    settings.vr.enabled = SteamVrProvider() != nullptr;
     for (const auto& mod : g_session->mods) {
-        const auto& feature = mod.manifest.feature;
-        if (!ModFeatureEnabled(feature)) continue;
-        if (feature == "four_party") {
-            settings.four_party_combat = Setting(mod, "use_four_party", true);
-        } else if (feature == "dialogue_volume") {
-            settings.gi_talk_volume = Setting(mod, "volume", 100.0F) / 100.0F;
-        } else if (feature == "gamepad") {
-            settings.gamepad_modern_controls = Setting(mod, "modern_controls", true);
-            settings.gamepad_invert_camera_x = Setting(mod, "invert_camera_x", false);
-            settings.gamepad_invert_camera_y = Setting(mod, "invert_camera_y", false);
-            settings.gamepad_preserve_free_camera = Setting(mod, "preserve_free_camera", false);
-            settings.gamepad_camera_sensitivity = Setting(mod, "camera_sensitivity", 120.0F);
-            settings.gamepad_run_threshold = Setting(mod, "run_threshold", 0.62F);
-            settings.gamepad_fast_run_threshold = Setting(mod, "fast_run_threshold", 0.88F);
-        } else if (feature == "graphics") {
-            TryParseMsaaLevel(Setting(mod, "msaa_level", std::string("off")), &settings.msaa_level);
-            TryParseBinkScalingMode(Setting(mod, "bink_scaling_mode", std::string("fit")),
-                                    &settings.bink_scaling_mode);
-        } else if (feature == "steamvr") {
-            auto& vr = settings.vr;
-            vr.render_scale = Setting(mod, "render_scale", vr.render_scale);
-            vr.units_per_meter = Setting(mod, "world_scale", vr.units_per_meter);
-            vr.msaa_samples = Setting(mod, "msaa_samples", vr.msaa_samples);
-            vr.anisotropy = Setting(mod, "anisotropy", vr.anisotropy);
-            vr.panel_distance = Setting(mod, "panel_distance", vr.panel_distance);
-            vr.panel_width = Setting(mod, "panel_width", vr.panel_width);
-            vr.gpu_transfer = Setting(mod, "gpu_transfer", vr.gpu_transfer);
-            vr.max_head_translation = Setting(mod, "max_head_translation", vr.max_head_translation);
-            vr.lock_story_camera = Setting(mod, "lock_story_camera", vr.lock_story_camera);
-            vr.snap_story_camera = Setting(mod, "snap_story_camera", vr.snap_story_camera);
-        }
+        if (g_session->active_ids.contains(mod.manifest.id)) PrepareLegacyModSettings(mod, settings);
     }
     for (const auto& descriptor : BuildHookInventorySkeleton()) {
         auto mode = ModSessionNeedsHook(descriptor.id) ? descriptor.mode : HookMode::observe_only;
@@ -450,58 +459,19 @@ void PrepareModPreferences(InjectPersistedSettings& settings) {
 }
 
 bool ModSessionNeedsHook(HookId id) noexcept {
-    if (!g_session) {
-        return true;
-    }
+    if (!g_session || g_session->required_hooks.contains(id)) return true;
     switch (id) {
     case HookId::process_inputs:
     case HookId::handle_ui_message:
     case HookId::vr_show_raster:
     case HookId::vr_device_release:
         return true;
-    case HookId::process_ui_event:
-        if (ModFeatureEnabled("widescreen")) return true;
-        [[fallthrough]];
-    case HookId::simulate_key_press_and_release:
-    case HookId::ui_frame_manager_set_cursor:
-    case HookId::player_control_update:
-    case HookId::main_camera_tail_follow_update:
-    case HookId::flush_main_camera_tail_yaw:
-    case HookId::set_camera_mode_script:
-        return ModFeatureEnabled("gamepad") || ModFeatureEnabled("steamvr") || ModFeatureEnabled("four_party");
-    case HookId::gi_talk:
-    case HookId::audio_system_play_music:
-        return ModFeatureEnabled("dialogue_volume");
-    case HookId::cegui_renderer_constructor_2:
-    case HookId::cegui_system_initialize:
-    case HookId::load_font_file:
-    case HookId::setup_minimap_texture:
-    case HookId::combat_console_set_image_position:
-    case HookId::combat_console_set_image_position_2:
-    case HookId::ui_show_combat_result:
-    case HookId::render_text_and_image:
-        return ModFeatureEnabled("widescreen");
-    case HookId::camera_update_matrix:
-        return ModFeatureEnabled("gamepad");
     case HookId::d3d9_set_present_parameters:
-        return ModFeatureEnabled("graphics") || g_session->display.borderless;
-    case HookId::gi_play_movie:
-    case HookId::bink_player_open_video:
-    case HookId::bink_player_update_and_render:
-        return ModFeatureEnabled("graphics");
+        return g_session->display.borderless;
     case HookId::loose_file_overlay:
     case HookId::loose_file_exists:
-        return !g_session->resources.empty();
     case HookId::loose_text_script_overlay:
-        return ModFeatureEnabled("cs_scripts") || !g_session->resources.empty();
-    case HookId::vr_world_draw:
-    case HookId::vr_ui_draw:
-    case HookId::vr_shutdown:
-    case HookId::vr_minimap_draw:
-    case HookId::vr_screen_effect_draw:
-    case HookId::vr_sampler_state:
-    case HookId::vr_camera_task_init:
-        return ModFeatureEnabled("steamvr");
+        return !g_session->resources.empty();
     default:
         return false;
     }

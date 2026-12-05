@@ -1,7 +1,12 @@
 #include "../legacy_features.h"
 
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <string_view>
+
+#include "pal4inject/cegui_font_resync.h"
+#include "pal4inject/cegui_widescreen.h"
 
 namespace pal4::inject {
 namespace {
@@ -241,11 +246,11 @@ constexpr auto kCombatRoleStateRules = std::to_array<Rule>({
     {"bottom_state_bar", "CombatRoleState/PanelRoleState", "",
      Mode::stretch_between_edges, true},
     {"role_frame_1", "CombatRoleState/ImageFrame1", "",
-     Mode::offset_by_padding_factor, true, 0.75F, 0.0F, true},
+     Mode::offset_by_padding_factor, true, 0.75F},
     {"role_frame_2", "CombatRoleState/ImageFrame2", "",
-     Mode::offset_by_padding_factor, true, 0.75F, 0.0F, true},
+     Mode::offset_by_padding_factor, true, 0.75F},
     {"role_frame_3", "CombatRoleState/ImageFrame3", "",
-     Mode::offset_by_padding_factor, true, 0.75F, 0.0F, true},
+     Mode::offset_by_padding_factor, true, 0.75F},
 });
 
 constexpr auto kCombatActionConsoleRules = std::to_array<Rule>({
@@ -376,11 +381,120 @@ std::int32_t PAL4_MOD_CALL ReadRule(std::uint32_t profile_index, std::uint32_t i
     return 1;
 }
 
+std::int32_t PAL4_MOD_CALL RendererEnabled(std::int32_t width, std::int32_t height) {
+    const auto plan = BuildActiveUiViewportPlan(width, height);
+    return plan.apply && !plan.use_original_variant;
+}
+
+std::int32_t PAL4_MOD_CALL MousePosition(std::int32_t width, std::int32_t height, float x, float y,
+    float* out_x, float* out_y) {
+    return ApplyCeguiWidescreenMouseTransform(BuildActiveUiViewportPlan(width, height), x, y, out_x, out_y);
+}
+
+bool MatchesName(std::string_view name, std::string_view suffix) {
+    return name == suffix || (name.size() > suffix.size() && name.ends_with(suffix) &&
+        name[name.size() - suffix.size() - 1] == '/');
+}
+
+struct PillarboxMarkers {
+    bool preserve = false;
+    bool system_toolbar = false;
+    bool toolbar_adapted = false;
+    bool frame_toolbar = false;
+    bool settings_button = false;
+    bool settings_window = false;
+};
+
+void PAL4_MOD_CALL MarkVisibleNode(void* data, const char* window_name) {
+    if (!data || !window_name) return;
+    auto& markers = *static_cast<PillarboxMarkers*>(data);
+    const std::string_view name(window_name);
+    Policy policy = Policy::unchanged;
+    for (const auto& profile : kProfiles) {
+        if (MatchesName(name, profile.root)) {
+            policy = profile.pillarbox;
+            break;
+        }
+    }
+    markers.preserve |= policy == Policy::preserve;
+    if (MatchesName(name, "sysToolBar/Root")) {
+        markers.system_toolbar = true;
+        markers.toolbar_adapted = policy == Policy::remove;
+    } else if (MatchesName(name, "frameToolbar/Root")) {
+        markers.frame_toolbar = true;
+    } else if (MatchesName(name, "BtnSystemSetting")) {
+        markers.settings_button = true;
+    } else if (MatchesName(name, "SettingWindow0") || MatchesName(name, "SettingWindow1")) {
+        markers.settings_window = true;
+    }
+}
+
+std::int32_t PAL4_MOD_CALL Pillarbox(std::int32_t width, std::int32_t height, Pal4WideVisitVisibleV1 visit) {
+    if (!visit || !ShouldDrawOriginalUiPillarboxMask(BuildActiveUiViewportPlan(width, height))) return 0;
+    PillarboxMarkers markers{};
+    visit(&MarkVisibleNode, &markers);
+    return ShouldDrawOriginalUiPillarboxForVisibleRoots(markers.preserve, markers.system_toolbar,
+        markers.frame_toolbar, markers.settings_button && markers.settings_window, markers.toolbar_adapted);
+}
+
+std::int32_t PAL4_MOD_CALL MinimapRect(std::int32_t width, std::int32_t height, std::int32_t out[4]) {
+    if (!out) return 0;
+    const auto placement = BuildWidescreenMinimapPlacement(width, height);
+    if (!placement.apply) return 0;
+    out[0] = placement.x;
+    out[1] = placement.y;
+    out[2] = placement.width;
+    out[3] = placement.height;
+    return 1;
+}
+
+constexpr std::uint32_t kCombatWorldText = 0x442698;
+constexpr std::uint32_t kCombatWorldImage = 0x444470;
+constexpr std::uint32_t kCombatFailIcon = 0x444460;
+constexpr std::uint32_t kCombatResultDefaultImage = 0x444450;
+
+std::int32_t PAL4_MOD_CALL BattleOverlayCandidate(std::uint32_t vtable_rva) {
+    return vtable_rva == kCombatWorldText || vtable_rva == kCombatWorldImage ||
+        vtable_rva == kCombatFailIcon || vtable_rva == kCombatResultDefaultImage;
+}
+
+std::int32_t PAL4_MOD_CALL BattleOverlayPosition(std::int32_t width, std::int32_t height,
+    std::uint32_t vtable_rva, float x, float y, float* out_x, float* out_y) {
+    if (!RendererEnabled(width, height) || !std::isfinite(x) || !std::isfinite(y) ||
+        std::fabs(x) > 5000.0F || std::fabs(y) > 5000.0F) return 0;
+    const auto plan = BuildActiveUiViewportPlan(width, height);
+    if (vtable_rva == kCombatWorldText || vtable_rva == kCombatWorldImage) {
+        return BattleOverlayLogicalToPhysical(plan, x, y, out_x, out_y);
+    }
+    if (vtable_rva == kCombatFailIcon ||
+        (vtable_rva == kCombatResultDefaultImage && std::fabs(x - 400.0F) < 0.01F &&
+         std::fabs(y - 280.0F) < 0.01F)) {
+        return CombatResultOverlayLogicalToUiLogical(plan, x, y, out_x, out_y);
+    }
+    return 0;
+}
+
+std::int32_t PAL4_MOD_CALL FontTarget(const char* file_path, std::int32_t width, std::int32_t height,
+    Pal4WideFontTargetV1* result) {
+    if (!file_path || !result) return 0;
+    std::string_view path(file_path);
+    if (const auto slash = path.find_last_of("\\/"); slash != std::string_view::npos) path.remove_prefix(slash + 1);
+    if (const auto dot = path.find_last_of('.'); dot != std::string_view::npos) path = path.substr(0, dot);
+    const auto name = CanonicalKnownDynamicUiFontName(path);
+    if (name.empty()) return 0;
+    const auto target = BuildKnownDynamicFontResyncTarget(name, BuildActiveUiViewportPlan(width, height));
+    *result = {name.data(), target.native_width, target.native_height, target.notify_width,
+        target.notify_height, target.apply};
+    return 1;
+}
+
 }  // namespace
 
 const Pal4WidescreenV1& LegacyWidescreenImplementation() noexcept {
     static const Pal4WidescreenV1 implementation{
-        sizeof(Pal4WidescreenV1), &ProfileCount, &ReadProfile, &ReadRule};
+        sizeof(Pal4WidescreenV1), &ProfileCount, &ReadProfile, &ReadRule, 1u,
+        &RendererEnabled, &MousePosition, &Pillarbox, &MinimapRect, &BattleOverlayCandidate,
+        &BattleOverlayPosition, &FontTarget};
     return implementation;
 }
 

@@ -21,7 +21,6 @@ struct WidescreenUiWindowRule {
     bool allow_outside_parent = false;
     float horizontal_padding_factor = 0.0F;
     float widescreen_y_offset = 0.0F;
-    bool managed_by_four_party = false;
 };
 
 struct WidescreenUiProfile {
@@ -32,10 +31,6 @@ struct WidescreenUiProfile {
     std::size_t rule_count = 0;
 };
 
-const WidescreenUiProfile* GetWidescreenUiProfiles(std::size_t* count) noexcept;
 const WidescreenUiProfile* FindWidescreenUiProfileByRootName(std::string_view name) noexcept;
-bool WidescreenUiWindowNameMatches(
-    std::string_view actual,
-    std::string_view expected_leaf) noexcept;
 
 }  // namespace pal4::inject

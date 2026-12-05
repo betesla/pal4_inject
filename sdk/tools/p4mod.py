@@ -22,6 +22,7 @@ PUBLIC_MAGIC = b"ECS1"
 MAX_PACKAGE = 256 * 1024 * 1024
 MAX_PAYLOAD = 512 * 1024 * 1024
 MAX_ENTRIES = 10_000
+MAX_SUPPORT_IMAGE = 2 * 1024 * 1024
 OFFICIAL_FEATURES = {
     "widescreen", "graphics", "gamepad", "dialogue_volume",
     "cs_scripts", "steamvr", "four_party",
@@ -66,6 +67,28 @@ def safe_path(value):
                     for part in parts), f"Invalid payload path: {value!r}")
     return PurePosixPath(value)
 
+def support_images(manifest):
+    return {support["image"] for field in ("feedback", "sponsor")
+            if (support := manifest.get(field)) and support.get("image")}
+
+def validate_support(support):
+    require(isinstance(support, dict), "Feedback and sponsorship must be objects.")
+    limits = {"url": 2048, "description": 2048, "image": 800}
+    for field, limit in limits.items():
+        value = support.get(field, "")
+        require(isinstance(value, str) and "\0" not in value and len(value.encode("utf-8")) <= limit,
+                f"Invalid feedback or sponsorship field: {field}.")
+    require(any(support.get(field) for field in limits),
+            "Feedback or sponsorship requires a URL, description, or image.")
+    if (url := support.get("url")):
+        require(url.startswith("https://") and "\\" not in url and
+                not any(ord(c) <= 0x20 or ord(c) == 0x7f for c in url) and https_url(url),
+                "Feedback and sponsorship links must be HTTPS URLs.")
+    if (image := support.get("image")):
+        path = safe_path(image)
+        require(image.startswith("assets/") and path.suffix.lower() in (".png", ".jpg", ".jpeg"),
+                "Feedback and sponsorship images must be PNG or JPEG files inside assets/.")
+
 
 def validate_manifest(manifest):
     require(isinstance(manifest, dict) and manifest.get("schema") == 1, "A schema=1 MOD manifest is required.")
@@ -86,6 +109,9 @@ def validate_manifest(manifest):
             if field == "update_url":
                 require(not urlsplit(value).query and not urlsplit(value).fragment,
                         "The update URL must have a stable path without a query or fragment.")
+    for field in ("feedback", "sponsor"):
+        if field in manifest:
+            validate_support(manifest[field])
     kind = manifest["kind"]
     profiles = manifest.get("supports")
     require(isinstance(profiles, list) and 0 < len(profiles) <= 128 and
@@ -99,6 +125,12 @@ def validate_manifest(manifest):
             all(isinstance(claim, str) and MOD_ID.fullmatch(claim) and ".." not in claim
                 for claim in claims) and len(set(claims)) == len(claims),
             "Declare distinct exclusive capability IDs in claims for a native MOD.")
+    if "required_hooks" in manifest:
+        hooks = manifest["required_hooks"]
+        require(kind != "content" and isinstance(hooks, list) and len(hooks) <= 128 and
+                all(isinstance(hook, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,95}", hook)
+                    for hook in hooks) and len(set(hooks)) == len(hooks),
+                "Native and official MODs may declare distinct host hook names in required_hooks.")
     patch_ranges = manifest.get("patch_ranges", [])
     require(isinstance(patch_ranges, list) and len(patch_ranges) <= 256 and
             (kind in ("native", "official") or "patch_ranges" not in manifest),
@@ -127,17 +159,24 @@ def validate_manifest(manifest):
         require(not entry, "Content MODs cannot declare an entry DLL.")
 
 
-def validate_payload(manifest, paths):
+def validate_payload(manifest, sizes):
+    paths = set(sizes)
     entry = manifest.get("entry", "")
     if entry:
         require(entry in paths, "The entry DLL is missing from the payload.")
+    images = support_images(manifest)
+    require(images <= paths, "A feedback or sponsorship image is missing from the payload.")
+    require(all(type(sizes[path]) is int and 0 < sizes[path] <= MAX_SUPPORT_IMAGE for path in images),
+            "Feedback and sponsorship images must be within 2 MiB.")
+    require(all(not path.startswith("assets/") or path in images for path in paths),
+            "Only declared feedback and sponsorship images may be stored in assets/.")
     if manifest["kind"] == "official":
-        allowed = {entry}
+        allowed = {entry, *images}
         if manifest["feature"] == "steamvr":
             allowed.update(STEAMVR_SUPPORT)
         if manifest["feature"] == "cs_scripts":
             allowed.update(path for path in paths if is_cs_script(path))
-        require(set(paths) <= allowed, "Official package contains files outside the locations allowed for its feature.")
+        require(paths <= allowed, "Official package contains files outside the locations allowed for its feature.")
 
 
 def is_cs_script(path):
@@ -253,7 +292,7 @@ def collect_payload(root, kind):
         relative = path.relative_to(root).as_posix()
         parts = safe_path(relative).parts
         directory = parts[0]
-        require(len(parts) > 1 and (directory == "gamedata" or
+        require(len(parts) > 1 and (directory in ("gamedata", "assets") or
                                    (kind in ("native", "official") and directory == "bin")),
                 f"Unexpected payload location: {relative}")
         require(relative.lower() not in folded, f"Duplicate Windows path: {relative}")
@@ -269,12 +308,13 @@ def create_package(manifest, payload_root, output, private_key=None):
     validate_manifest(manifest)
     kind = manifest["kind"]
     paths = collect_payload(payload_root, kind)
-    validate_payload(manifest, paths)
+    sizes = {name: path.stat().st_size for name, path in paths.items()}
+    validate_payload(manifest, sizes)
     if kind in ("native", "official"):
         require(private_key is not None, "A MOD containing an entry DLL requires a signing key.")
         validate_x86_dll(paths[manifest["entry"]])
     manifest["files"] = [
-        {"path": name, "size": path.stat().st_size, "sha256": sha256_file(path)} for name, path in paths.items()
+        {"path": name, "size": sizes[name], "sha256": sha256_file(path)} for name, path in paths.items()
     ]
     manifest.pop("public_key", None)
     if private_key:
@@ -317,7 +357,7 @@ def inspect_package(path):
         manifest = json.loads(raw)
         validate_manifest(manifest)
         key = manifest.get("public_key")
-        validate_payload(manifest, {entry["path"] for entry in manifest["files"]})
+        validate_payload(manifest, {entry["path"]: entry["size"] for entry in manifest["files"]})
         require(key or manifest["kind"] == "content", "ZIP contains an unsigned entry DLL.")
         if key:
             require(archive.getinfo("mod.sig").file_size == 64, "Invalid P-256 signature size.")

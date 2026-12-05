@@ -1,5 +1,6 @@
 #include "launcher_mods_page.h"
 #include "bundled_mods.h"
+#include "imgui_host.h"
 #include "pal4inject/runtime_paths.h"
 
 #include <algorithm>
@@ -41,6 +42,7 @@ using pal4::mods::AuthorApproval;
 using pal4::mods::CatalogEntry;
 using pal4::mods::Installed;
 using pal4::mods::Manifest;
+using pal4::mods::ModSupport;
 using pal4::mods::Store;
 using pal4::mods::Update;
 using Clock = std::chrono::steady_clock;
@@ -63,6 +65,7 @@ enum class BootModKind {
     loaded,
     load_failed,
     registration_failed,
+    package_upgrade_required,
     conflict,
 };
 
@@ -125,6 +128,18 @@ struct ModSettingsWindow {
     pal4::mods::PanelState panel;
 };
 
+struct ModSupportSection {
+    ModSupport action;
+    ImGuiImage image;
+};
+
+struct ModSupportWindow {
+    std::string title;
+    std::string name;
+    std::optional<ModSupportSection> feedback;
+    std::optional<ModSupportSection> sponsor;
+};
+
 struct ModsPage {
     std::filesystem::path executable;
     std::optional<GameFile> game;
@@ -140,6 +155,7 @@ struct ModsPage {
     std::string message;
     std::string edit_id;
     std::optional<ModSettingsWindow> settings_window;
+    std::optional<ModSupportWindow> support_window;
     std::array<char, 2048> author_url{};
     std::array<char, 2048> catalog_url{};
     std::array<char, 2048> edit_update_url{};
@@ -147,6 +163,11 @@ struct ModsPage {
     Clock::time_point poll_status_after{};
     HostStatus status;
 };
+
+ModsPage& ModPageState() {
+    static ModsPage page;
+    return page;
+}
 
 std::filesystem::path BrowseFile(const wchar_t* filter) {
     std::array<wchar_t, 32768> selected{};
@@ -185,7 +206,7 @@ void DrawAuthor(const std::string& name, const std::string& homepage) {
     }
 }
 
-bool ConfirmTrustPrompt(const std::string& prompt) {
+bool ConfirmModAction(const std::string& prompt, const wchar_t* title) {
     const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, prompt.data(),
                                          static_cast<int>(prompt.size()), nullptr, 0);
     if (size <= 0) return false;
@@ -194,7 +215,7 @@ bool ConfirmTrustPrompt(const std::string& prompt) {
                              wide.data(), size)) {
         return false;
     }
-    return MessageBoxW(GetActiveWindow(), wide.c_str(), L"确认 MOD 作者",
+    return MessageBoxW(GetActiveWindow(), wide.c_str(), title,
                        MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES;
 }
 
@@ -307,7 +328,7 @@ void CollectJob(ModsPage& page, const std::filesystem::path& target) {
     if (result.recheck_updates) page.check_after = Clock::now();
     page.message = std::move(result.message);
     if (result.review) {
-        if (ConfirmTrustPrompt(result.review->prompt)) {
+        if (ConfirmModAction(result.review->prompt, L"确认 MOD 作者")) {
             Perform(page, std::move(result.review->install), result.review->success, true);
         } else {
             page.message = "已取消安装";
@@ -366,7 +387,9 @@ void RecordBootMod(BootReport& report, const std::string_view line) {
             return;
         }
         const auto version = LogField(line, "version=");
-        outcome.kind = kind;
+        outcome.kind = kind == BootModKind::registration_failed &&
+            LogField(line, "reason=") == "package_upgrade_required"
+            ? BootModKind::package_upgrade_required : kind;
         if (!version.empty()) outcome.version = version;
         return;
     }
@@ -477,6 +500,7 @@ std::string ModBootStatus(const ModsPage& page, const Manifest& manifest) {
     case BootModKind::loaded: return "DLL 已注册";
     case BootModKind::load_failed: return "DLL 加载失败";
     case BootModKind::registration_failed: return "DLL 注册失败";
+    case BootModKind::package_upgrade_required: return "请更新此 MOD";
     case BootModKind::conflict: return "入口冲突";
     }
     return "本次会话无记录";
@@ -822,13 +846,97 @@ void DrawModSettingsWindow(ModsPage& page) {
     if (!open || !ImGui::IsPopupOpen(window.title.c_str())) page.settings_window.reset();
 }
 
+void OpenModSupport(ModsPage& page, const Installed& row) {
+    const Store store(page.executable.parent_path());
+    const auto load_section = [&](const std::optional<ModSupport>& action) -> std::optional<ModSupportSection> {
+        if (!action) return std::nullopt;
+        ModSupportSection section{*action, {}};
+        if (!action->image.empty()) {
+            try {
+                section.image = LoadModSupportImage(
+                    store.ReadSupportImage(row.manifest.id, row.manifest.version, action->image));
+            } catch (const std::exception&) {
+                // Keep the author's text and links available when an image is damaged.
+            }
+        }
+        return section;
+    };
+    const char* title = row.manifest.feedback ? (row.manifest.sponsor ? "MOD 反馈与赞助" : "MOD 反馈") : "MOD 赞助";
+    page.support_window = ModSupportWindow{std::string(title) + "###installed_mod_support", row.manifest.name,
+        load_section(row.manifest.feedback), load_section(row.manifest.sponsor)};
+    ImGui::OpenPopup(page.support_window->title.c_str());
+}
+
+void DrawSupportSection(const char* title, const char* link_label, const ModSupportSection& section) {
+    ImGui::SeparatorText(title);
+    if (!section.action.description.empty()) {
+        ImGui::TextWrapped("%s", section.action.description.c_str());
+    }
+    if (!section.action.url.empty()) {
+        ImGui::TextLinkOpenURL(link_label, section.action.url.c_str());
+    }
+    if (section.image.texture) {
+        const float width = static_cast<float>(section.image.width);
+        const float height = static_cast<float>(section.image.height);
+        const float display_width = (std::min)(232.0F, ImGui::GetContentRegionAvail().x);
+        if (display_width > 0.0F) {
+            const float scale = (std::min)(display_width / width, 214.0F / height);
+            ImGui::Image(section.image.texture.get(), {width * scale, height * scale});
+        }
+    } else if (!section.action.image.empty()) {
+        ImGui::TextDisabled("无法显示此图片。");
+    }
+}
+
+void DrawModSupportWindow(ModsPage& page) {
+    if (!page.support_window) return;
+    auto& window = *page.support_window;
+    const auto viewport = ImGui::GetMainViewport();
+    const bool has_image = (window.feedback && window.feedback->image.texture) ||
+        (window.sponsor && window.sponsor->image.texture);
+    ImGui::SetNextWindowSize({(std::min)(490.0F, viewport->WorkSize.x * 0.92F),
+                              (std::min)(has_image ? 510.0F : 280.0F, viewport->WorkSize.y * 0.88F)},
+                             ImGuiCond_Appearing);
+    bool open = true;
+    if (ImGui::BeginPopupModal(window.title.c_str(), &open)) {
+        ImGui::TextWrapped("%s", window.name.c_str());
+        if (ImGui::BeginChild("support_details", {0, -ImGui::GetFrameHeightWithSpacing()}, ImGuiChildFlags_Borders)) {
+            if (window.feedback) DrawSupportSection("反馈", "打开反馈链接", *window.feedback);
+            if (window.sponsor) DrawSupportSection("赞助", "打开赞助链接", *window.sponsor);
+        }
+        ImGui::EndChild();
+        if (ImGui::Button("关闭")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        // The current frame still uses these textures after CloseCurrentPopup().
+    } else if (!open || !ImGui::IsPopupOpen(window.title.c_str())) {
+        page.support_window.reset();
+    }
+}
+
+void RequestUninstall(ModsPage& page, const Installed& row) {
+    if (!ConfirmModAction("卸载「" + row.manifest.name + "」？\n\n将删除该 MOD 的安装版本，保留设置。",
+                          L"确认卸载 MOD")) return;
+    BeginJob(page, JobKind::operation, "正在卸载 MOD…",
+        [id = row.manifest.id, profile = page.game->profile](Store& store) {
+            store.Uninstall(id);
+            JobResult result;
+            result.local = ReadLocalMods(store, profile);
+            result.erase_update = id;
+            result.message = "MOD 已卸载，设置已保留。";
+            return result;
+        });
+}
+
 void DrawInstalled(ModsPage& page) {
     std::optional<std::pair<std::string, bool>> change;
     std::optional<std::pair<std::string, int>> move;
     const Installed* settings_target = nullptr;
+    const Installed* support_target = nullptr;
+    const Installed* uninstall_target = nullptr;
     if (page.installed.empty()) {
         ImGui::TextDisabled("还没有安装 MOD");
         DrawModSettingsWindow(page);
+        DrawModSupportWindow(page);
         return;
     }
     if (ImGui::BeginTable("installed_mods", 7, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
@@ -838,7 +946,7 @@ void DrawInstalled(ModsPage& page) {
             (page.updates.empty() ? 0.0F : style.ItemInnerSpacing.x + update_button_size);
         ImGui::TableSetupColumn("MOD", ImGuiTableColumnFlags_WidthStretch, 1.5F);
         ImGui::TableSetupColumn("版本", ImGuiTableColumnFlags_WidthFixed, version_width);
-        ImGui::TableSetupColumn("设置", ImGuiTableColumnFlags_WidthFixed);
+        ImGui::TableSetupColumn("操作", ImGuiTableColumnFlags_WidthFixed);
         ImGui::TableSetupColumn("作者", ImGuiTableColumnFlags_WidthStretch, 1.0F);
         ImGui::TableSetupColumn("下次启动");
         ImGui::TableSetupColumn("上次启动");
@@ -877,11 +985,17 @@ void DrawInstalled(ModsPage& page) {
                 ImGui::SetItemTooltip("更新到 %s", update->second.version.c_str());
             }
             ImGui::TableSetColumnIndex(2);
+            ImGui::BeginDisabled(page.job.valid());
             if (row.error.empty() && !mod.panel.empty()) {
-                ImGui::BeginDisabled(page.job.valid() && page.job_kind == JobKind::settings);
                 if (ImGui::SmallButton("设置")) settings_target = &row;
-                ImGui::EndDisabled();
+                ImGui::SameLine();
             }
+            if (row.error.empty() && (mod.feedback || mod.sponsor)) {
+                if (ImGui::SmallButton(mod.feedback ? "反馈" : "赞助")) support_target = &row;
+                ImGui::SameLine();
+            }
+            if (ImGui::SmallButton("卸载")) uninstall_target = &row;
+            ImGui::EndDisabled();
             ImGui::TableSetColumnIndex(3);
             DrawAuthor(mod.author, mod.homepage);
             ImGui::TableSetColumnIndex(4);
@@ -911,7 +1025,10 @@ void DrawInstalled(ModsPage& page) {
         ImGui::EndTable();
     }
     if (settings_target) OpenModSettings(page, *settings_target);
+    if (support_target) OpenModSupport(page, *support_target);
+    if (uninstall_target) RequestUninstall(page, *uninstall_target);
     DrawModSettingsWindow(page);
+    DrawModSupportWindow(page);
     if (change) {
         Perform(page, [request = std::move(*change)](Store& store) {
             store.SetEnabled(request.first, request.second);
@@ -955,8 +1072,12 @@ void DrawResources(ModsPage& page) {
 
 }  // namespace
 
+void ReleaseModSupportWindow() {
+    ModPageState().support_window.reset();
+}
+
 void DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog) {
-    static ModsPage page;
+    auto& page = ModPageState();
     try {
         CollectJob(page, game_exe);
         DrawGlobalModsToggle(page, game_exe);

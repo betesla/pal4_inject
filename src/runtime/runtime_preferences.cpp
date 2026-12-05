@@ -1,3 +1,4 @@
+#include "graphics_settings.h"
 #include "runtime_preferences.h"
 #include "mod_session.h"
 #include "vr_runtime.h"
@@ -85,7 +86,7 @@ void ApplyHookModePreference(
         const auto requested_level =
             (mode == HookMode::observe_only || mode == HookMode::mirror_compare)
             ? MsaaLevel::off
-            : state.GetMsaaLevel();
+            : EffectiveMsaaLevel();
         if (!ApplyRequestedMsaaLevel(requested_level, &error) &&
             state.MainModuleBase() != 0) {
             RecordPersistenceError(error);

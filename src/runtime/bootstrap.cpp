@@ -1,5 +1,5 @@
 #include "bootstrap.h"
-#include "feature_providers.h"
+#include <pal4mods/host.h>
 
 #include <filesystem>
 #include <string>
@@ -139,11 +139,7 @@ DWORD WINAPI RuntimeBootstrapThread(LPVOID) {
     AppendBootstrapLog("bootstrap_names_configured");
     if (IsModSession()) {
         RecordModPhase("bootstrap_enter");
-        if (const auto* cs = CsProvider()) {
-            std::uint32_t actual{};
-            const bool ok = cs->select_text_mode(state.MainModuleBase(), &actual) != 0;
-            RecordModPhase(ok ? "cs_mode_selected" : "cs_mode_registration_failed");
-        }
+        DispatchModEvent(PAL4_MOD_EVENT_BOOTSTRAP, PAL4_MOD_BEFORE);
     } else {
         VerifyInheritedScriptMode(state);
     }

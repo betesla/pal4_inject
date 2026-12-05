@@ -776,6 +776,7 @@ bool RunLauncherUi(
         kLauncherImages,
         &DrawLauncherFrame,
         &view,
+        &ReleaseModSupportWindow,
         error);
 }
 

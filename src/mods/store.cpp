@@ -5,6 +5,7 @@
 
 #include "../launcher/update_client.h"
 #include "../launcher/update_installer.h"
+#include "pal4inject/hook_inventory.h"
 #include "pal4inject/runtime_paths.h"
 
 #include <algorithm>
@@ -29,6 +30,7 @@ using Json = nlohmann::json;
 constexpr std::uint64_t kMaxPackage = 256ULL * 1024 * 1024;
 constexpr std::uint64_t kMaxExpanded = 512ULL * 1024 * 1024;
 constexpr std::size_t kMaxDocument = 2 * 1024 * 1024;
+constexpr std::size_t kMaxSupportImage = 2 * 1024 * 1024;
 constexpr std::size_t kMaxEntries = 10000;
 constexpr std::size_t kMaxPatchRanges = 256;
 constexpr std::uint64_t kX86AddressSpace = 1ULL << 32;
@@ -117,6 +119,35 @@ std::string Field(const Json& object, const char* key, std::size_t max, bool req
     Require(result.size() <= max && result.find('\0') == std::string::npos &&
         (!required || !result.empty()), "MOD 清单字段缺失或过长。");
     return result;
+}
+
+std::optional<ModSupport> ParseSupport(const Json& document, const char* field) {
+    const auto item = document.find(field);
+    if (item == document.end()) return std::nullopt;
+    Require(item->is_object(), "反馈和赞助字段必须为对象。");
+    ModSupport support{Field(*item, "url", 2048), Field(*item, "description", 2048),
+        Field(*item, "image", 800)};
+    Require(!support.url.empty() || !support.description.empty() || !support.image.empty(),
+        "反馈和赞助须包含链接、说明或图片。");
+    if (!support.url.empty()) {
+        Require(updater::IsHttpsUrl(support.url) && support.url.find('\\') == std::string::npos &&
+            std::none_of(support.url.begin(), support.url.end(), [](unsigned char c) {
+                return c <= 0x20 || c == 0x7f;
+            }), "反馈和赞助链接必须是有效的 HTTPS 网址。");
+    }
+    if (!support.image.empty()) {
+        SafeRelative(support.image);
+        const auto extension = Fold(fs::path(updater::Wide(support.image)).extension().wstring());
+        Require(support.image.starts_with("assets/") &&
+            (extension == L".PNG" || extension == L".JPG" || extension == L".JPEG"),
+            "反馈和赞助图片须为包内 assets/ 下的 PNG 或 JPEG 文件。");
+    }
+    return support;
+}
+
+bool DeclaresSupportImage(const Manifest& manifest, std::string_view path) {
+    return !path.empty() && ((manifest.feedback && manifest.feedback->image == path) ||
+        (manifest.sponsor && manifest.sponsor->image == path));
 }
 
 std::vector<std::string> StringFields(const Json& object, const char* key) {
@@ -282,14 +313,23 @@ struct Algorithm {
     ~Algorithm() { if (value) BCryptCloseAlgorithmProvider(value, 0); }
 };
 
+std::optional<std::array<UCHAR, 32>> HashBytes(std::string_view bytes) {
+    Algorithm sha;
+    std::array<UCHAR, 32> digest{};
+    if (BCryptOpenAlgorithmProvider(&sha.value, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0 ||
+        BCryptHash(sha.value, nullptr, 0, reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())),
+            static_cast<ULONG>(bytes.size()), digest.data(), static_cast<ULONG>(digest.size())) < 0) {
+        return std::nullopt;
+    }
+    return digest;
+}
+
 bool VerifySignature(std::string_view key, std::string_view document, std::string_view signature) {
     if (!ValidHex(key, 128) || signature.size() != 64 || document.size() > kMaxDocument) return false;
-    Algorithm sha, ecdsa;
-    if (BCryptOpenAlgorithmProvider(&sha.value, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0 ||
+    auto digest = HashBytes(document);
+    Algorithm ecdsa;
+    if (!digest ||
         BCryptOpenAlgorithmProvider(&ecdsa.value, BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0) < 0) return false;
-    std::array<UCHAR, 32> digest{};
-    if (BCryptHash(sha.value, nullptr, 0, reinterpret_cast<PUCHAR>(const_cast<char*>(document.data())),
-        static_cast<ULONG>(document.size()), digest.data(), static_cast<ULONG>(digest.size())) < 0) return false;
     struct KeyBlob {
         BCRYPT_ECCKEY_BLOB header{BCRYPT_ECDSA_PUBLIC_P256_MAGIC, 32};
         std::array<UCHAR, 64> data{};
@@ -303,7 +343,7 @@ bool VerifySignature(std::string_view key, std::string_view document, std::strin
     } public_key;
     if (BCryptImportKeyPair(ecdsa.value, nullptr, BCRYPT_ECCPUBLIC_BLOB, &public_key.value,
         reinterpret_cast<PUCHAR>(&blob), sizeof(blob), 0) < 0) return false;
-    return BCryptVerifySignature(public_key.value, nullptr, digest.data(), static_cast<ULONG>(digest.size()),
+    return BCryptVerifySignature(public_key.value, nullptr, digest->data(), static_cast<ULONG>(digest->size()),
         reinterpret_cast<PUCHAR>(const_cast<char*>(signature.data())), static_cast<ULONG>(signature.size()), 0) >= 0;
 }
 
@@ -365,6 +405,8 @@ Manifest ParseManifest(std::string_view input) {
     manifest.entry = Field(doc, "entry", 800);
     manifest.public_key = Field(doc, "public_key", 128);
     manifest.update_url = Field(doc, "update_url", 2048);
+    manifest.feedback = ParseSupport(doc, "feedback");
+    manifest.sponsor = ParseSupport(doc, "sponsor");
     manifest.default_enabled = doc.value("default_enabled", false);
     manifest.panel = doc.value("panel", Json::array());
     manifest.supports = StringFields(doc, "supports");
@@ -399,6 +441,16 @@ Manifest ParseManifest(std::string_view input) {
     } else {
         Require(manifest.kind == "content" && manifest.feature.empty() && manifest.entry.empty() &&
             !manifest.id.starts_with(kOfficialPrefix), "MOD 类型或 ID 无效。");
+    }
+    if (doc.contains("required_hooks")) {
+        Require(manifest.kind != "content", "内容 MOD 无需声明宿主钩子。");
+        auto& required = manifest.required_hooks.emplace();
+        for (const auto& name : StringFields(doc, "required_hooks")) {
+            pal4::inject::HookId hook;
+            Require(pal4::inject::TryParseHookId(name, &hook) && pal4::inject::IsBootstrapHook(hook),
+                    "MOD 声明了当前宿主不支持的启动钩子。");
+            required.push_back(hook);
+        }
     }
     if (doc.contains("patch_ranges")) {
         const auto& ranges = doc.at("patch_ranges");
@@ -439,9 +491,12 @@ Manifest ParseManifest(std::string_view input) {
             file.path.find('/', cs_directory.size()) == std::string::npos && ext == L".CS";
         const bool resources = manifest.kind != "official" && file.path.starts_with("gamedata/");
         const bool official_entry = manifest.kind == "official" && file.path == manifest.entry;
-        Require(resources || official_entry || openvr_file || cs_file ||
+        const bool support_image = DeclaresSupportImage(manifest, file.path);
+        Require(resources || official_entry || openvr_file || cs_file || support_image ||
             (manifest.kind == "native" && file.path.starts_with("bin/")),
-            "MOD 文件须位于 gamedata/ 或原生 MOD 的 bin/。");
+            "MOD 文件须位于 gamedata/、原生 MOD 的 bin/，或为声明的 assets/ 图片。");
+        Require(!support_image || (file.size > 0 && file.size <= kMaxSupportImage),
+            "反馈和赞助图片须在 2 MiB 以内。");
         if (file.path.starts_with("gamedata/")) {
             Require(ext != L".DLL" && ext != L".EXE" && ext != L".BAT" && ext != L".CMD" &&
                 ext != L".COM" && ext != L".PS1" && ext != L".MSI", "资源路径不能包含程序文件。");
@@ -453,6 +508,13 @@ Manifest ParseManifest(std::string_view input) {
         manifest.files.push_back(std::move(file));
     }
     Require(entry_found, "MOD 清单未声明入口 DLL。");
+    for (const auto* support : {&manifest.feedback, &manifest.sponsor}) {
+        if (*support && !(*support)->image.empty()) {
+            Require(std::any_of(manifest.files.begin(), manifest.files.end(), [&](const File& file) {
+                return file.path == (*support)->image;
+            }), "反馈或赞助图片未列入 MOD 文件清单。");
+        }
+    }
     return manifest;
 }
 
@@ -511,11 +573,13 @@ try {
             if ($isDir -or $name.Contains('/') -or
                 ($name -notmatch '\.zip$' -and $name -ne 'bundle.json')) { throw 'Unexpected bundle entry' }
         } elseif ($name -cne 'mod.json' -and $name -cne 'mod.sig' -and
-            $name -cne 'gamedata' -and $name -cne 'bin' -and
+            $name -cne 'gamedata' -and $name -cne 'bin' -and $name -cne 'assets' -and
             !$name.StartsWith('gamedata/',[StringComparison]::Ordinal) -and
-            !$name.StartsWith('bin/',[StringComparison]::Ordinal)) { throw 'Unexpected package entry' }
+            !$name.StartsWith('bin/',[StringComparison]::Ordinal) -and
+            !$name.StartsWith('assets/',[StringComparison]::Ordinal)) { throw 'Unexpected package entry' }
         $limit = if ($name -ceq 'mod.json' -or $name -ceq 'bundle.json') { 2097152 }
-            elseif ($name -ceq 'mod.sig') { 64 } else { 536870912 }
+            elseif ($name -ceq 'mod.sig') { 64 }
+            elseif ($name.StartsWith('assets/',[StringComparison]::Ordinal)) { 2097152 } else { 536870912 }
         if ($entry.Length -lt 0 -or $entry.Length -gt $limit -or $total -gt (536870912 - $entry.Length)) {
             throw 'Expanded ZIP limit'
         }
@@ -921,6 +985,27 @@ void Store::Uninstall(std::string_view id, bool purge_settings) {
         }
         throw;
     }
+}
+
+std::string Store::ReadSupportImage(std::string_view id, std::string_view version, std::string_view path) const {
+    const auto state = LoadState(game_root_, root_);
+    const auto mod = ReadInstalled(game_root_, root_, state, std::string(id), false);
+    Require(mod.error.empty() && mod.manifest.version == version, "MOD 版本已变化或无法读取。");
+    Require(DeclaresSupportImage(mod.manifest, path), "MOD 未声明这张图片。");
+    const auto file = std::find_if(mod.manifest.files.begin(), mod.manifest.files.end(), [&](const File& item) {
+        return item.path == path;
+    });
+    Require(file != mod.manifest.files.end(), "MOD 文件清单缺少这张图片。");
+    const auto target = mod.directory / fs::path(updater::Wide(file->path));
+    CheckPath(game_root_, target);
+    auto bytes = Read(target, kMaxSupportImage);
+    const auto digest = HashBytes(bytes);
+    Require(digest && bytes.size() == file->size, "MOD 图片校验失败。");
+    for (std::size_t i = 0; i < digest->size(); ++i) {
+        Require((*digest)[i] == HexValue(file->sha256[2 * i]) * 16 + HexValue(file->sha256[2 * i + 1]),
+            "MOD 图片校验失败。");
+    }
+    return bytes;
 }
 
 Json Store::ReadSettings(std::string_view id) const {

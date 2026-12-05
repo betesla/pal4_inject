@@ -1,11 +1,16 @@
 #include "vr_story_camera.h"
 #include "pal4inject/ida_addresses.h"
-#include "runtime_state.h"
+#include "render_adapter.h"
 #include "vr_runtime.h"
 #include <cmath>
 #include <cstring>
 
 namespace pal4::inject {
+namespace vr_engine {
+extern const RenderHostV1* host;
+bool StoryCutsEnabled();
+void QueueStoryShot(void*, const vrmath::RwMatrix&);
+}
 namespace {
 using InitFn = char(__thiscall *)(void *);
 InitFn original_init{};
@@ -18,9 +23,9 @@ char __fastcall HookInit(void *self, void *) {
     if (!original_init)
         return 0;
     const char result = original_init(self);
-    if (!result || !VrStoryCutsEnabled())
+    if (!result || !vr_engine::StoryCutsEnabled())
         return result;
-    GetRuntimeState().IncrementHookCall(HookId::vr_camera_task_init);
+    vr_engine::host->hook_called(HookId::vr_camera_task_init);
     const auto *task = static_cast<unsigned char *>(self);
     const auto *camera = Read<unsigned char *>(task, 72);
     const auto *record = Read<unsigned char *>(task, 76);
@@ -53,7 +58,7 @@ char __fastcall HookInit(void *self, void *) {
             return result;
         using RotateFn = void *(__cdecl *)(void *, const void *, float, int);
         const auto rotate = reinterpret_cast<RotateFn>(
-            ida::ResolveRuntimeAddress(GetRuntimeState().MainModuleBase(), ida::kVrRwMatrixRotate));
+            ida::ResolveRuntimeAddress(vr_engine::host->image_base, ida::kVrRwMatrixRotate));
         const vrmath::Vec3 x{1, 0, 0}, y{0, 1, 0}, z{0, 0, 1};
         shot.flags = 0x20003;
         rotate(&shot, &x, pitch, 0);
@@ -68,7 +73,7 @@ char __fastcall HookInit(void *self, void *) {
     } else {
         return result; // Unknown record kind: retain the current comfortable view.
     }
-    QueueVrStoryShot(rw_camera, shot);
+    vr_engine::QueueStoryShot(rw_camera, shot);
     return result; // Never modify the native elapsed/duration/complete fields.
 }
 } // namespace

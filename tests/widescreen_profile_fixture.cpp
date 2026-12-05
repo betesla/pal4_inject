@@ -1,4 +1,4 @@
-#include "widescreen_ui_profiles.h"
+#include "widescreen_profile_fixture.h"
 
 #include <cmath>
 #include <deque>
@@ -54,16 +54,13 @@ std::unique_ptr<const ProfileView> ReadProfiles(const Pal4WidescreenV1& provider
             }
             rules.push_back({view->CopyName(rule.debug_name), view->CopyName(rule.window_name),
                 view->CopyName(rule.fallback_window), static_cast<Mode>(rule.horizontal_mode),
-                rule.allow_outside_parent != 0, rule.horizontal_padding_factor, rule.widescreen_y_offset,
-                rule.managed_by_four_party != 0});
+                rule.allow_outside_parent != 0, rule.horizontal_padding_factor, rule.widescreen_y_offset});
         }
         view->profiles.push_back({view->CopyName(item.id), view->CopyName(item.root),
             static_cast<Policy>(item.pillarbox), rules.data(), rules.size()});
     }
     return view;
 }
-
-}  // namespace
 
 bool WidescreenUiWindowNameMatches(
     const std::string_view actual,
@@ -85,8 +82,7 @@ const WidescreenUiProfile* GetWidescreenUiProfiles(std::size_t* const count) noe
         return nullptr;
     }
     try {
-        // The provider is selected at startup. HUD state uses the address of
-        // each rule as its key, so this read-only snapshot stays in place.
+        // Keep the test snapshot stable while assertions inspect its views.
         static const auto profiles = ReadProfiles(*provider);
         if (!profiles || profiles->profiles.empty()) {
             return nullptr;
@@ -99,6 +95,8 @@ const WidescreenUiProfile* GetWidescreenUiProfiles(std::size_t* const count) noe
         return nullptr;
     }
 }
+
+}  // namespace
 
 const WidescreenUiProfile* FindWidescreenUiProfileByRootName(
     const std::string_view name) noexcept {

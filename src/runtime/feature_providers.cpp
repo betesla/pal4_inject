@@ -64,14 +64,16 @@ bool IsFeatureInterfaceValid(std::uint32_t id, const void* table, std::uint32_t 
     }
     case PAL4_FEATURE_WIDESCREEN_V1: {
         const auto* api = AsInterface<Pal4WidescreenV1>(table, size);
-        return !widescreen && api && api->profile_count && api->profile && api->rule;
+        return !widescreen && api && api->profile_count && api->profile && api->rule &&
+            api->layout_event_version == 1u && api->renderer_enabled && api->mouse_position && api->pillarbox &&
+            api->minimap_rect && api->battle_overlay_candidate && api->battle_overlay_position && api->font_target;
     }
     case PAL4_FEATURE_STEAMVR_V1: {
         const auto* api = AsInterface<Pal4SteamVrV1>(table, size);
         return !steamvr && api && api->create && api->release && api->initialize &&
             api->wait_frame && api->submit && api->show_panel && api->hide_panel &&
             api->clear_frame && api->recommended_size && api->input_available &&
-            api->frame_stats && api->relative_head && api->eye_to_head && api->projection_raw;
+            api->frame_stats && api->relative_head && api->eye_to_head && api->projection_raw && api->render_adapter;
     }
     default:
         return false;

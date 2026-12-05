@@ -584,9 +584,9 @@ int HandleClick(
         *error = "snapshot root rect is invalid";
         return 1;
     }
-    if (dispatch_mode == pal4::inject::UiInputDispatchMode::os_queue) {
-        TryGetTargetClientSize(options, &projection_width, &projection_height);
-    }
+    // Wide layouts can have negative logical X. Both dispatch modes must
+    // project against the actual client, not the original 800-wide GUI sheet.
+    TryGetTargetClientSize(options, &projection_width, &projection_height);
 
     ProtocolCommand state_command{};
     state_command.kind = ProtocolCommandKind::read_ui_state;
@@ -659,9 +659,9 @@ int HandleClickPath(
         *error = "snapshot root rect is invalid";
         return 1;
     }
-    if (dispatch_mode == pal4::inject::UiInputDispatchMode::os_queue) {
-        TryGetTargetClientSize(options, &projection_width, &projection_height);
-    }
+    // Wide layouts can have negative logical X. Both dispatch modes must
+    // project against the actual client, not the original 800-wide GUI sheet.
+    TryGetTargetClientSize(options, &projection_width, &projection_height);
     ProtocolCommand state_command{};
     state_command.kind = ProtocolCommandKind::read_ui_state;
     ProtocolResponse state_response{};

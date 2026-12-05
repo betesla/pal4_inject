@@ -15,6 +15,10 @@ namespace pal4::inject::update {
 class Transport;
 }
 
+namespace pal4::inject {
+enum class HookId : std::uint8_t;
+}
+
 namespace pal4::mods {
 
 struct File {
@@ -27,6 +31,12 @@ struct PatchRange {
     std::string build;
     std::uint32_t rva = 0;
     std::uint32_t size = 0;
+};
+
+struct ModSupport {
+    std::string url;
+    std::string description;
+    std::string image;
 };
 
 struct Manifest {
@@ -45,7 +55,10 @@ struct Manifest {
     std::vector<std::string> conflicts;
     std::vector<std::string> claims;
     std::vector<PatchRange> patch_ranges;
+    std::optional<std::vector<pal4::inject::HookId>> required_hooks;
     std::vector<File> files;
+    std::optional<ModSupport> feedback;
+    std::optional<ModSupport> sponsor;
     nlohmann::json panel = nlohmann::json::array();
     bool default_enabled = false;
 };
@@ -105,6 +118,7 @@ public:
     void Move(std::string_view id, int offset);
     void Rollback(std::string_view id);
     void Uninstall(std::string_view id, bool purge_settings = false);
+    std::string ReadSupportImage(std::string_view id, std::string_view version, std::string_view path) const;
     nlohmann::json ReadSettings(std::string_view id) const;
     void WriteSettings(std::string_view id, const nlohmann::json& settings, bool merge = false);
     std::string PinnedKey(std::string_view id) const;

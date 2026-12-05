@@ -4,6 +4,7 @@
 #include <iomanip>
 #include <sstream>
 #include <string>
+#include <string_view>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -12,7 +13,7 @@
 
 #include "cegui_bindings.h"
 #include "hook_logging.h"
-#include "pal4inject/cegui_font_resync.h"
+#include "feature_providers.h"
 #include "pal4inject/ida_addresses.h"
 #include "runtime_state.h"
 
@@ -59,18 +60,6 @@ int* ReadGameConfigPointer() {
     return config_ptr_address ? *config_ptr_address : nullptr;
 }
 
-std::string_view ExtractPathStem(std::string_view path) noexcept {
-    const auto slash = path.find_last_of("\\/");
-    if (slash != std::string_view::npos) {
-        path.remove_prefix(slash + 1);
-    }
-    const auto dot = path.find_last_of('.');
-    if (dot != std::string_view::npos) {
-        path = path.substr(0, dot);
-    }
-    return path;
-}
-
 std::string FormatFloatCompact(const float value) {
     const float rounded = std::round(value);
     if (std::fabs(value - rounded) < 0.001F) {
@@ -91,7 +80,7 @@ std::string BuildFontSummary(
     const std::string_view file_name,
     const HookMode mode,
     const std::string_view action,
-    const CeguiDynamicFontResyncTarget* target = nullptr,
+    const Pal4WideFontTargetV1* target = nullptr,
     const std::string_view detail = {}) {
     std::ostringstream out;
     out
@@ -138,28 +127,8 @@ bool BuildCeguiAnsiString(
     return true;
 }
 
-}  // namespace
-
-bool ApplyKnownDynamicFontResync(
-    const std::string_view short_name,
-    const CeguiWidescreenPlan& plan,
-    std::string* error) {
-    const auto canonical_name = CanonicalKnownDynamicUiFontName(short_name);
-    if (canonical_name.empty()) {
-        if (error) {
-            *error = "font is not part of the known dynamic UI set";
-        }
-        return false;
-    }
-
-    const auto target = BuildKnownDynamicFontResyncTarget(canonical_name, plan);
-    if (!target.apply) {
-        if (error) {
-            *error = "font resync is not needed for the current render plan";
-        }
-        return false;
-    }
-
+bool ApplyFontResync(const Pal4WideFontTargetV1& target, std::string* error) {
+    const std::string_view canonical_name(target.name);
     CeguiBindings bindings{};
     if (!TryGetCeguiBindings(&bindings, error)) {
         return false;
@@ -236,11 +205,12 @@ int __cdecl Hook_LoadFontFile(char* file_name) {
     const int result = g_original_load_font_file(file_name);
     const std::string_view file_name_view =
         file_name ? std::string_view(file_name) : std::string_view("<null>");
-    const auto known_font_name =
-        CanonicalKnownDynamicUiFontName(ExtractPathStem(file_name_view));
-    if (known_font_name.empty()) {
-        return result;
-    }
+    const auto* const provider = WidescreenProvider();
+    if (!provider) return result;
+    const int* config = ReadGameConfigPointer();
+    Pal4WideFontTargetV1 target{};
+    if (!provider->font_target(file_name, config ? config[0] : 0, config ? config[1] : 0, &target)) return result;
+    const std::string_view known_font_name(target.name);
 
     const HookMode mode = state.GetHookMode(HookId::load_font_file);
     if (!result) {
@@ -254,7 +224,6 @@ int __cdecl Hook_LoadFontFile(char* file_name) {
         return result;
     }
 
-    const int* config = ReadGameConfigPointer();
     if (!config) {
         const std::string error = "g_GameConfig pointer is null during font resync";
         const std::string summary = BuildFontSummary(
@@ -269,9 +238,6 @@ int __cdecl Hook_LoadFontFile(char* file_name) {
         return result;
     }
 
-    const auto plan = BuildActiveUiViewportPlan(config[0], config[1]);
-    GetRuntimeState().SetActiveUiProfile(plan.profile);
-    const auto target = BuildKnownDynamicFontResyncTarget(known_font_name, plan);
     if (mode == HookMode::observe_only || mode == HookMode::mirror_compare) {
         state.ClearHookError(HookId::load_font_file);
         const std::string summary = BuildFontSummary(
@@ -299,7 +265,7 @@ int __cdecl Hook_LoadFontFile(char* file_name) {
     }
 
     std::string error;
-    const bool ok = ApplyKnownDynamicFontResync(known_font_name, plan, &error);
+    const bool ok = ApplyFontResync(target, &error);
     if (!ok) {
         state.SetHookError(HookId::load_font_file, error);
         state.SetLastError(error);
@@ -318,6 +284,8 @@ int __cdecl Hook_LoadFontFile(char* file_name) {
     LogFontEvent(summary);
     return result;
 }
+
+}  // namespace
 
 void* GetCeguiFontReplacementForHook(const HookId id) {
     switch (id) {

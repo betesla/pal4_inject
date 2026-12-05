@@ -45,6 +45,10 @@ SDK_ENTRIES = (
     ("PAL4_MOD_EVENT_KEY", "输入与手柄", "游戏按键处理", "key 键盘 快捷键 按键"),
     ("PAL4_MOD_EVENT_SETTING", "配置", "声明式 MOD 面板设置变更", "setting 参数 实时配置"),
     ("PAL4_MOD_EVENT_RENDER", "渲染", "渲染通知", "render 图形 绘制"),
+    ("PAL4_MOD_EVENT_BOOTSTRAP", "启动", "游戏启动时的一次性回调", "bootstrap 启动 初始化"),
+    ("PAL4_MOD_EVENT_SESSION_READY", "启动", "输入线程上的首次就绪通知", "ready 会话 游戏线程 首帧"),
+    ("PAL4_MOD_EVENT_UI_LAYOUT", "界面", "游戏线程上的 UI 布局读写回调", "ui layout 布局 坐标 宽屏 HUD"),
+    ("Pal4ModHostV1.is_mod_active", "兼容", "查询进入本次会话的 MOD ID", "active mod 查询 模组 共存 加载"),
 )
 
 

@@ -1,4 +1,5 @@
 #include <pal4mods/official_vr.h>
+#include "render_adapter.h"
 
 #include "../../runtime/vr_session.h"
 
@@ -123,9 +124,9 @@ void PAL4_MOD_CALL ProjectionRaw(const Pal4SteamVrSession* session, int32_t eye,
 } // namespace
 
 const Pal4SteamVrV1& LegacySteamVrImplementation() noexcept {
-    static constexpr Pal4SteamVrV1 api{sizeof(Pal4SteamVrV1), Create, Release, Initialize,
+    static const Pal4SteamVrV1 api{sizeof(Pal4SteamVrV1), Create, Release, Initialize,
         WaitFrame, Submit, ShowPanel, HidePanel, ClearFrame, RecommendedSize, InputAvailable,
-        FrameStats, RelativeHead, EyeToHead, ProjectionRaw};
+        FrameStats, RelativeHead, EyeToHead, ProjectionRaw, &OfficialVrRenderAdapter()};
     return api;
 }
 

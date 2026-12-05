@@ -21,6 +21,7 @@
 #include "update_client.h"
 #include "update_installer.h"
 #include "pal4inject/runtime_paths.h"
+#include "pal4inject/types.h"
 #include "pal4inject_build_info.h"
 
 namespace pal4::inject::launcher {
@@ -50,12 +51,28 @@ Json ManifestJson(const mods::Manifest& mod) {
     for (const auto& patch : mod.patch_ranges) {
         ranges.push_back({{"build", patch.build}, {"rva", patch.rva}, {"size", patch.size}});
     }
-    return {{"id", mod.id}, {"name", mod.name}, {"version", mod.version},
+    Json result = {{"id", mod.id}, {"name", mod.name}, {"version", mod.version},
         {"author", mod.author}, {"description", mod.description}, {"homepage", mod.homepage},
         {"kind", mod.kind}, {"feature", mod.feature}, {"entry", mod.entry},
         {"public_key", mod.public_key}, {"update_url", mod.update_url}, {"supports", mod.supports},
         {"conflicts", mod.conflicts}, {"claims", mod.claims}, {"patch_ranges", ranges},
         {"files", files}, {"panel", mod.panel}, {"default_enabled", mod.default_enabled}};
+    if (mod.required_hooks) {
+        auto hooks = Json::array();
+        for (const auto hook : *mod.required_hooks) hooks.push_back(ToString(hook));
+        result["required_hooks"] = std::move(hooks);
+    }
+    const auto add_support = [&](const char* key, const std::optional<mods::ModSupport>& support) {
+        if (!support) return;
+        Json data = Json::object();
+        if (!support->url.empty()) data["url"] = support->url;
+        if (!support->description.empty()) data["description"] = support->description;
+        if (!support->image.empty()) data["image"] = support->image;
+        result[key] = std::move(data);
+    };
+    add_support("feedback", mod.feedback);
+    add_support("sponsor", mod.sponsor);
+    return result;
 }
 
 Json CatalogJson(const mods::CatalogEntry& item) {

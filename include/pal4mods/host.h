@@ -22,7 +22,13 @@ enum Pal4ModEventId {
     PAL4_MOD_EVENT_FRAME = 1,
     PAL4_MOD_EVENT_KEY = 2,
     PAL4_MOD_EVENT_SETTING = 3,
-    PAL4_MOD_EVENT_RENDER = 4
+    PAL4_MOD_EVENT_RENDER = 4,
+    // Both phases on the game's input/UI thread; payload in ui_layout.h.
+    PAL4_MOD_EVENT_UI_LAYOUT = 5,
+    // AFTER once, on the game's input thread before the first FRAME event.
+    PAL4_MOD_EVENT_SESSION_READY = 6,
+    // BEFORE once, on synchronous host startup after MOD activation.
+    PAL4_MOD_EVENT_BOOTSTRAP = 7
 };
 
 enum Pal4ModPhase {
@@ -38,11 +44,18 @@ typedef struct Pal4ModEventV1 {
     int32_t value;
     const char* key;
     const char* json;
+    // Optional event-specific data. Check struct_size before reading it.
+    const void* payload;
 } Pal4ModEventV1;
 
-// Payload strings are UTF-8 and remain valid until the callback returns.
+#define PAL4_MOD_EVENT_V1_BASE_SIZE offsetof(Pal4ModEventV1, payload)
+#define PAL4_MOD_EVENT_V1_PAYLOAD_SIZE (PAL4_MOD_EVENT_V1_BASE_SIZE + sizeof(void*))
+
+// Strings and payload data are borrowed for the duration of the callback.
+// Strings use UTF-8. Listeners for each phase run in the player's MOD order
+// and then in registration order within each MOD.
 // A nonzero return consumes a before-key event or rejects a before-setting
-// event. Frame and render events are observational.
+// event. Other events ignore the return value.
 typedef int32_t (PAL4_MOD_CALL *Pal4ModCallbackV1)(
     void* userdata, const Pal4ModEventV1* event);
 
@@ -63,9 +76,15 @@ typedef struct Pal4ModHostV1 {
     // Check struct_size before dereferencing this member.
     int32_t (PAL4_MOD_CALL *offer_feature)(void* context, uint32_t interface_id,
                                          const void* table, uint32_t size);
+    // Optional v1 extension. A session snapshot, available starting at
+    // PAL4_MOD_EVENT_BOOTSTRAP. Returns 0 during registration and for IDs
+    // not admitted to this session, including disabled or failed MODs.
+    int32_t (PAL4_MOD_CALL *is_mod_active)(void* context, const char* id);
 } Pal4ModHostV1;
 
 #define PAL4_MOD_HOST_V1_BASE_SIZE offsetof(Pal4ModHostV1, offer_feature)
+#define PAL4_MOD_HOST_V1_FEATURE_SIZE offsetof(Pal4ModHostV1, is_mod_active)
+#define PAL4_MOD_HOST_V1_ACTIVE_SIZE (PAL4_MOD_HOST_V1_FEATURE_SIZE + sizeof(((Pal4ModHostV1*)0)->is_mod_active))
 
 // Export exactly pal4_mod_register_v1. Return 1 after successful registration.
 // The table and context remain valid for the game session.

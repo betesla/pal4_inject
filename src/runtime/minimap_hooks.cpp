@@ -9,7 +9,7 @@
 #include <windows.h>
 
 #include "hook_logging.h"
-#include "pal4inject/cegui_widescreen.h"
+#include "feature_providers.h"
 #include "pal4inject/ida_addresses.h"
 #include "runtime_state.h"
 
@@ -33,16 +33,16 @@ int* ReadGameConfigPointer() {
 void LogMinimapLayoutEvent(
     const int width,
     const int height,
-    const WidescreenMinimapPlacement& placement) {
+    const std::int32_t (&placement)[4]) {
     std::ostringstream out;
     out
         << "hook=setup_minimap_texture"
         << " width=" << width
         << " height=" << height
-        << " x=" << placement.x
-        << " y=" << placement.y
-        << " w=" << placement.width
-        << " h=" << placement.height;
+        << " x=" << placement[0]
+        << " y=" << placement[1]
+        << " w=" << placement[2]
+        << " h=" << placement[3];
     AppendHookEventLog(HookId::setup_minimap_texture, out.str());
 }
 
@@ -76,16 +76,17 @@ void __fastcall Hook_SetupMinimapTexture(
         return;
     }
 
-    if (const int* config = ReadGameConfigPointer()) {
-        const auto placement = BuildWidescreenMinimapPlacement(config[0], config[1]);
-        if (placement.apply) {
+    const auto* const provider = WidescreenProvider();
+    if (const int* config = provider ? ReadGameConfigPointer() : nullptr) {
+        std::int32_t placement[4]{};
+        if (provider->minimap_rect(config[0], config[1], placement)) {
             LogMinimapLayoutEvent(config[0], config[1], placement);
             g_original_setup_minimap_texture(
                 self,
-                placement.x,
-                placement.y,
-                placement.width,
-                placement.height);
+                placement[0],
+                placement[1],
+                placement[2],
+                placement[3]);
             return;
         }
     }

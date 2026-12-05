@@ -14,8 +14,6 @@ bool HandleVrHotkey(unsigned message, std::uintptr_t key, std::intptr_t flags);
 bool VrEnabled();
 bool IsVrHook(HookId id);
 void ToggleVrUi();
-bool VrStoryCutsEnabled();
-void QueueVrStoryShot(void *camera, const vrmath::RwMatrix &shot);
 bool VrGamepadInputAllowed();
 bool DispatchVrKeyboardInput(std::uint32_t key, bool key_up);
 void *GetVrReplacementForHook(HookId id);

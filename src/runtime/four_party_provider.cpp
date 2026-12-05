@@ -23,7 +23,7 @@ int32_t PAL4_MOD_CALL Enabled() {
 int32_t PAL4_MOD_CALL SaveEnabled(int32_t value) {
     std::string error;
     if (IsModSession()) {
-        if (SaveModFeatureSetting("four_party", "use_four_party", value, error)) return 1;
+        if (SaveModSetting("pal4plus.four_party", "use_four_party", value ? "true" : "false", error)) return 1;
     } else {
         const bool previous = GetRuntimeState().FourPartyCombatEnabled();
         if (ChangeFourPartyCombatMode(value != 0)) {

@@ -2,13 +2,16 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <string>
 
 #include <Windows.h>
 
 #include <pal4inject/dialogue_voice_volume.h>
+#include <pal4mods/dialogue_settings.h>
 
 namespace pal4::inject {
 namespace {
@@ -120,6 +123,39 @@ bool ApplyGiTalkVolumeToSample(
 
 std::atomic<std::uint32_t> g_volume_percent{100};
 std::atomic<ULONGLONG> g_shown_tick{0};
+std::atomic<float> g_configured_gain{1.0F};
+std::mutex g_voice_mutex;
+void* g_voice_audio = nullptr;
+std::uint32_t g_voice_sample = 0;
+
+float PAL4_MOD_CALL CurrentGain() {
+    return g_configured_gain.load(std::memory_order_relaxed);
+}
+
+bool ParseGain(const char* text, float& gain) {
+    if (!text) return false;
+    float percent = 0.0F;
+    const auto* end = text + std::strlen(text);
+    const auto parsed = std::from_chars(text, end, percent);
+    if (parsed.ec != std::errc{} || parsed.ptr != end ||
+        !std::isfinite(percent) || percent < 0.0F || percent > 300.0F) return false;
+    gain = percent / 100.0F;
+    return true;
+}
+
+int32_t PAL4_MOD_CALL OnSetting(void*, const Pal4ModEventV1* event) {
+    float gain = 0.0F;
+    if (!event || event->struct_size < PAL4_MOD_EVENT_V1_BASE_SIZE || !event->key ||
+        std::strcmp(event->key, "volume") != 0 || !ParseGain(event->json, gain)) return 0;
+    g_configured_gain.store(gain, std::memory_order_relaxed);
+    std::lock_guard lock(g_voice_mutex);
+    if (g_voice_audio && g_voice_sample &&
+        !ApplyGiTalkVolumeToSample(g_voice_audio, g_voice_sample, gain, nullptr)) {
+        g_voice_audio = nullptr;
+        g_voice_sample = 0;
+    }
+    return 0;
+}
 
 void PAL4_MOD_CALL ShowOsd(const float volume) noexcept {
     const auto percent = static_cast<std::uint32_t>(
@@ -150,7 +186,10 @@ int32_t PAL4_MOD_CALL SnapshotOsd(float* volume, float* out_opacity) noexcept {
 
 int32_t PAL4_MOD_CALL ApplyGain(void* audio, uint32_t sample, float gain, char* error, uint32_t capacity) {
     std::string summary;
+    std::lock_guard lock(g_voice_mutex);
     const bool applied = audio && sample != 0 && ApplyGiTalkVolumeToSample(audio, sample, gain, &summary);
+    g_voice_audio = applied ? audio : nullptr;
+    g_voice_sample = applied ? sample : 0;
     if (error && capacity) {
         const auto count = (std::min)(static_cast<size_t>(capacity - 1), summary.size());
         std::memcpy(error, summary.data(), count);
@@ -171,12 +210,21 @@ int32_t PAL4_MOD_CALL KeyStep(uint32_t message, uint32_t key, int32_t auto_repea
 
 }  // namespace
 
+bool RegisterDialogueSettings(const Pal4ModHostV1* host) {
+    char value[64]{};
+    const auto size = host->get_setting(host->context, "volume", value, sizeof(value));
+    float gain = 1.0F;
+    if (size && size <= sizeof(value)) ParseGain(value, gain);
+    g_configured_gain.store(gain, std::memory_order_relaxed);
+    return host->subscribe(host->context, PAL4_MOD_EVENT_SETTING, PAL4_MOD_AFTER, OnSetting, nullptr) == 1;
+}
+
 const Pal4DialogueVolumeV1& LegacyDialogueImplementation() {
-    static const Pal4DialogueVolumeV1 implementation{
-        sizeof(Pal4DialogueVolumeV1), &ApplyGain, &IsVoice, &KeyStep, &StepGiTalkVolume,
-        &ShowOsd, &SnapshotOsd,
+    static const Pal4DialogueSettingsV1 implementation{
+        {sizeof(Pal4DialogueSettingsV1), &ApplyGain, &IsVoice, &KeyStep, &StepGiTalkVolume,
+         &ShowOsd, &SnapshotOsd}, &CurrentGain,
     };
-    return implementation;
+    return implementation.base;
 }
 
 }  // namespace pal4::inject

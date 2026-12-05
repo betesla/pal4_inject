@@ -6,9 +6,11 @@
 #include <string_view>
 
 #include "feature_providers.h"
+#include "graphics_settings.h"
 #include "hook_logging.h"
 #include "pal4inject/aspect_ratio_layout.h"
 #include "pal4inject/ida_addresses.h"
+#include "pal4mods/graphics_video.h"
 #include "runtime_state.h"
 
 namespace pal4::inject {
@@ -28,6 +30,35 @@ using DrawTexturedRectangleFn = void (__cdecl*)(
     std::uint32_t,
     std::uint32_t,
     std::uint32_t);
+
+struct VideoCallContext {
+    void* player;
+    int render_context;
+    BinkUpdateVideoFn update;
+    BinkPlayerCloseVideoFn close;
+    DrawTexturedRectangleFn draw;
+};
+
+std::int32_t PAL4_MOD_CALL UpdateVideo(void* context) {
+    auto& call = *static_cast<VideoCallContext*>(context);
+    return call.update(reinterpret_cast<float*>(static_cast<unsigned char*>(call.player) + 4));
+}
+
+void PAL4_MOD_CALL DrawVideo(void* context, const std::int32_t rect[4]) {
+    auto& call = *static_cast<VideoCallContext*>(context);
+    void* texture = *reinterpret_cast<void**>(static_cast<unsigned char*>(call.player) + 24);
+    call.draw(call.render_context, rect[0], rect[1], rect[2], rect[3], texture, 255, 255, 255, 255);
+}
+
+std::int32_t PAL4_MOD_CALL HasVideoTexture(void* context) {
+    const auto& call = *static_cast<VideoCallContext*>(context);
+    return *reinterpret_cast<void**>(static_cast<unsigned char*>(call.player) + 24) != nullptr;
+}
+
+void PAL4_MOD_CALL CloseVideo(void* context) {
+    auto& call = *static_cast<VideoCallContext*>(context);
+    call.close(reinterpret_cast<int>(call.player));
+}
 
 BinkPlayerUpdateAndRenderFn g_original_bink_player_update_and_render = nullptr;
 std::uint32_t g_active_bink_handle = 0;
@@ -183,7 +214,7 @@ void __fastcall Hook_BinkPlayer_UpdateAndRender(
     int screen_height = 0;
     int video_width = 0;
     int video_height = 0;
-    const BinkScalingMode scaling_mode = state.GetBinkScalingMode();
+    const BinkScalingMode scaling_mode = EffectiveBinkScalingMode();
     std::string error;
     if (!TryBuildVideoRect(
             self,
@@ -204,51 +235,43 @@ void __fastcall Hook_BinkPlayer_UpdateAndRender(
     }
 
     auto* const player_bytes = static_cast<unsigned char*>(self);
-    if (player_bytes[0] == 0) {
-        if (g_active_bink_handle != 0) {
-            AppendCriticalHookEventLog(
-                "media=bink event=finished reason=player_inactive");
-            g_active_bink_handle = 0;
-        }
-        state.ClearHookError(HookId::bink_player_update_and_render);
-        return;
-    }
-
-    if (bink_update_video(reinterpret_cast<float*>(player_bytes + 4))) {
-        const auto handle = *reinterpret_cast<const std::uint32_t*>(player_bytes + 4);
-        void* const texture = *reinterpret_cast<void**>(player_bytes + 24);
-        draw_textured_rectangle(
-            render_context,
-            rect.x,
-            rect.y,
-            rect.width,
-            rect.height,
-            texture,
-            255,
-            255,
-            255,
-            255);
-        if (handle != g_active_bink_handle) {
-            g_active_bink_handle = handle;
-            LogVideoRect(
-                HookId::bink_player_update_and_render,
-                scaling_mode,
-                screen_width,
-                screen_height,
-                video_width,
-                video_height,
-                rect);
+    VideoCallContext call{self, render_context, bink_update_video,
+                          bink_player_close_video, draw_textured_rectangle};
+    const Pal4VideoOperationsV1 operations{sizeof(operations), &call, &UpdateVideo, &DrawVideo, &CloseVideo, &HasVideoTexture};
+    const std::int32_t coords[4]{rect.x, rect.y, rect.width, rect.height};
+    const auto* graphics = GraphicsProvider();
+    int outcome = -1;
+    if (graphics->struct_size >= sizeof(Pal4GraphicsVideoV1)) {
+        const auto* extended = reinterpret_cast<const Pal4GraphicsVideoV1*>(graphics);
+        if (extended->render_video) {
+            outcome = extended->render_video(&operations, player_bytes[0] != 0, coords);
         }
     } else {
-        if (g_active_bink_handle != 0) {
-            AppendCriticalHookEventLog(
-                "media=bink event=finished reason=end_of_stream");
-            g_active_bink_handle = 0;
+        // Old V1 providers only supply the rectangle. Preserve their behavior.
+        if (!player_bytes[0]) outcome = PAL4_VIDEO_INACTIVE;
+        else if (UpdateVideo(&call)) { DrawVideo(&call, coords); outcome = PAL4_VIDEO_DRAWN; }
+        else {
+            if (*reinterpret_cast<void**>(player_bytes + 24)) CloseVideo(&call);
+            outcome = PAL4_VIDEO_ENDED;
         }
-        void* const texture = *reinterpret_cast<void**>(player_bytes + 24);
-        if (texture) {
-            bink_player_close_video(reinterpret_cast<int>(self));
+    }
+    if (outcome < PAL4_VIDEO_INACTIVE || outcome > PAL4_VIDEO_ENDED) {
+        FallbackToOriginal(HookId::bink_player_update_and_render, mode, self,
+                           render_context, "video execution provider failed");
+        return;
+    }
+    if (outcome == PAL4_VIDEO_DRAWN) {
+        const auto handle = *reinterpret_cast<const std::uint32_t*>(player_bytes + 4);
+        if (handle != g_active_bink_handle) {
+            g_active_bink_handle = handle;
+            LogVideoRect(HookId::bink_player_update_and_render, scaling_mode,
+                screen_width, screen_height, video_width, video_height, rect);
         }
+    } else if (g_active_bink_handle != 0) {
+        AppendCriticalHookEventLog(outcome == PAL4_VIDEO_INACTIVE
+            ? "media=bink event=finished reason=player_inactive"
+            : "media=bink event=finished reason=end_of_stream");
+        g_active_bink_handle = 0;
     }
 
     state.ClearHookError(HookId::bink_player_update_and_render);

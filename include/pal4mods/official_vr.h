@@ -53,6 +53,8 @@ typedef struct Pal4SteamVrV1 {
         Pal4SteamVrPoseV1* pose);
     void (PAL4_MOD_CALL *eye_to_head)(const Pal4SteamVrSession* session, int32_t eye, Pal4SteamVrPoseV1* pose);
     void (PAL4_MOD_CALL *projection_raw)(const Pal4SteamVrSession* session, int32_t eye, float out_lrtb[4]);
+    // Optional private renderer extension; earlier hosts ignore this tail.
+    const void* render_adapter;
 } Pal4SteamVrV1;
 
 #endif

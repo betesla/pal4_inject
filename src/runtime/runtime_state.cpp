@@ -1,12 +1,24 @@
 #include "runtime_state.h"
 
+#include "feature_providers.h"
+#include "mod_session.h"
 #include "pal4inject/dialogue_voice_volume.h"
+#include "pal4mods/dialogue_settings.h"
 
 #include <algorithm>
 #include <chrono>
 
 namespace pal4::inject {
 namespace {
+
+std::optional<float> DialogueGainFromProvider() {
+    if (!IsModSession()) return std::nullopt;
+    const auto* base = DialogueVolumeProvider();
+    if (!base || base->struct_size < sizeof(Pal4DialogueSettingsV1)) return std::nullopt;
+    const auto* extension = reinterpret_cast<const Pal4DialogueSettingsV1*>(base);
+    if (!extension->current_gain) return std::nullopt;
+    return extension->current_gain();
+}
 
 HookMode DefaultPreferredActiveMode(const HookDescriptor& descriptor) {
     if (descriptor.mode != HookMode::observe_only) {
@@ -230,7 +242,7 @@ void RuntimeState::SetGiTalkVolume(const float volume) {
 
 float RuntimeState::GetGiTalkVolume() const {
     std::scoped_lock lock(mutex_);
-    return gi_talk_volume_;
+    return DialogueGainFromProvider().value_or(gi_talk_volume_);
 }
 
 void RuntimeState::SetGiTalkVolumeApplied(
@@ -515,7 +527,7 @@ RuntimeSnapshot RuntimeState::BuildSnapshotUnlocked(const std::uint32_t current_
     snapshot.main_module_base = main_module_base_;
     snapshot.msaa_level = msaa_level_;
     snapshot.bink_scaling_mode = bink_scaling_mode_;
-    snapshot.gi_talk_volume = gi_talk_volume_;
+    snapshot.gi_talk_volume = DialogueGainFromProvider().value_or(gi_talk_volume_);
     snapshot.gi_talk_volume_applied = gi_talk_volume_applied_;
     snapshot.gi_talk_volume_summary = gi_talk_volume_summary_;
     snapshot.gamepad_enabled = gamepad_enabled_;

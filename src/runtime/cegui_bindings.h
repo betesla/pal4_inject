@@ -57,6 +57,7 @@ struct CeguiBindings {
     using WindowGetWindowPositionFn = const CeguiUVector2* (__thiscall*)(void*);
     using WindowSetWindowPositionFn = void (__thiscall*)(void*, const CeguiUVector2&);
     using WindowGetWindowMaxSizeFn = const CeguiUVector2* (__thiscall*)(const void*);
+    using WindowGetWindowSizeFn = CeguiUVector2* (__thiscall*)(const void*, CeguiUVector2*);
     using WindowSetWindowMaxSizeFn = void (__thiscall*)(void*, const CeguiUVector2&);
     using WindowSetWindowSizeFn = void (__thiscall*)(void*, const CeguiUVector2&);
     using WindowIsClippedByParentFn = bool (__thiscall*)(const void*);
@@ -113,6 +114,7 @@ struct CeguiBindings {
     WindowGetWindowPositionFn window_get_window_position = nullptr;
     WindowSetWindowPositionFn window_set_window_position = nullptr;
     WindowGetWindowMaxSizeFn window_get_window_max_size = nullptr;
+    WindowGetWindowSizeFn window_get_window_size = nullptr;
     WindowSetWindowMaxSizeFn window_set_window_max_size = nullptr;
     WindowSetWindowSizeFn window_set_window_size = nullptr;
     WindowIsClippedByParentFn window_is_clipped_by_parent = nullptr;

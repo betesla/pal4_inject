@@ -30,13 +30,12 @@
 #include "gamepad_runtime.h"
 #include "gamepad_control_hooks.h"
 #include "media_observation_hooks.h"
-#include "hud_layout_fixups.h"
+#include "ui_layout_runtime.h"
 #include "hook_logging.h"
 #include "loose_file_hooks.h"
 #include "minimap_hooks.h"
 #include "process_failure_hooks.h"
 #include "movement_collision_observation_hooks.h"
-#include "pal4inject/cegui_widescreen.h"
 #include "pal4inject/dialogue_voice_volume.h"
 #include "pal4inject/ida_addresses.h"
 #include "pal4inject/input_logic.h"
@@ -450,6 +449,16 @@ ProcessUiDispatchResult DispatchInjectedUiPlan(
         return result;
     }
     case UiInjectedAction::mouse_move: {
+        const auto* const provider = WidescreenProvider();
+        const auto* const config = provider ? ReadGameConfigPointer() : nullptr;
+        const auto renderer_mode = GetRuntimeState().GetHookMode(HookId::cegui_renderer_constructor_2);
+        float x = 0.0F;
+        float y = 0.0F;
+        if (!config || renderer_mode == HookMode::observe_only || renderer_mode == HookMode::mirror_compare ||
+            !provider->mouse_position(config[0], config[1], static_cast<float>(LOWORD(lparam)),
+                                      static_cast<float>(HIWORD(lparam)), &x, &y)) {
+            return CallOriginalProcessUiEvent(self, hwnd, msg, wparam, lparam);
+        }
         const auto enable_mouse_capture = ResolveRuntimeFunction<EnableMouseCaptureFn>(
             ida::kEnableMouseCapture);
         if (!enable_mouse_capture || !bindings.inject_mouse_position) {
@@ -464,27 +473,7 @@ ProcessUiDispatchResult DispatchInjectedUiPlan(
         }
 
         enable_mouse_capture(static_cast<unsigned char*>(self));
-        float raw_coords[2]{
-            static_cast<float>(LOWORD(lparam)),
-            static_cast<float>(HIWORD(lparam)),
-        };
-        float transformed[2]{};
-        bool have_transformed = false;
-        if (const int* config = ReadGameConfigPointer()) {
-            const auto viewport_plan = BuildActiveUiViewportPlan(config[0], config[1]);
-            GetRuntimeState().SetActiveUiProfile(viewport_plan.profile);
-            have_transformed = PhysicalToUiLogical(
-                viewport_plan,
-                raw_coords[0],
-                raw_coords[1],
-                &transformed[0],
-                &transformed[1]);
-        }
-        if (!have_transformed) {
-            transformed[0] = raw_coords[0];
-            transformed[1] = raw_coords[1];
-        }
-        result.handled = bindings.inject_mouse_position(system, transformed[0], transformed[1]);
+        result.handled = bindings.inject_mouse_position(system, x, y);
         return result;
     }
     case UiInjectedAction::renderer_size_changed:
@@ -749,8 +738,8 @@ bool HandleGiTalkVolumeHotkeyMessage(
             ApplyGiTalkVolumePreference(requested, true, true);
         } else {
             std::string error;
-            if (!SaveModFeatureSetting("dialogue_volume", "volume",
-                                       static_cast<std::int32_t>(std::lround(requested * 100.0F)), error)) {
+            if (!SaveModSetting("pal4plus.dialogue_volume", "volume",
+                                std::to_string(std::lround(requested * 100.0F)), error)) {
                 state.SetLastError(error);
                 return true;
             }
@@ -970,7 +959,7 @@ int __cdecl Hook_ProcessInputs() {
     struct FrameAfter {
         ~FrameAfter() { DispatchModEvent(PAL4_MOD_EVENT_FRAME, PAL4_MOD_AFTER); }
     } notify;
-    RefreshWidescreenUiLayoutProfiles();
+    DispatchGameUiLayout();
     LogLowLevelObserveOnlyHook(HookId::process_inputs, nullptr);
     const auto mode = state.GetHookMode(HookId::process_inputs);
     if (!state.GamepadEnabled() || mode == HookMode::observe_only ||

@@ -61,7 +61,7 @@
 #include "hook_manager.h"
 #include "loose_file_load_log.h"
 #include "runtime_state.h"
-#include "widescreen_ui_profiles.h"
+#include "widescreen_profile_fixture.h"
 #include "x86_trampoline.h"
 #include "pal4inject_build_info.h"
 
@@ -2335,9 +2335,9 @@ void TestFourPartyStatusCardLayout() {
     }
     const auto* profile = FindWidescreenUiProfileByRootName("CombatRoleState/Root");
     assert(profile && profile->rule_count == 4);
-    assert(!profile->rules[0].managed_by_four_party);
+    assert(profile->rules[0].horizontal_mode == WidescreenUiHorizontalMode::stretch_between_edges);
     for (std::size_t index = 1; index < profile->rule_count; ++index) {
-        assert(profile->rules[index].managed_by_four_party);
+        assert(profile->rules[index].horizontal_mode == WidescreenUiHorizontalMode::offset_by_padding_factor);
     }
 }
 
