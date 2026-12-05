@@ -3,11 +3,11 @@
 namespace pal4::inject::launcher {
 
 inline constexpr char kAuthorSkillUrl[] =
-    "https://raw.githubusercontent.com/betesla/pal4_inject/v0.3.2/sdk/skills/pal4-mod-author/SKILL.md";
+    "https://raw.githubusercontent.com/betesla/pal4_inject/v0.3.3/sdk/skills/pal4-mod-author/SKILL.md";
 inline constexpr char kAuthorSdkUrl[] =
-    "https://github.com/betesla/pal4_inject/releases/download/v0.3.2/PAL4Plus_MOD_SDK_v0.3.2.zip";
+    "https://github.com/betesla/pal4_inject/releases/download/v0.3.3/PAL4Plus_MOD_SDK_v0.3.3.zip";
 inline constexpr char kAuthorReferenceUrl[] =
-    "https://github.com/betesla/pal4_inject/releases/download/v0.3.2/PAL4Plus-Reference-Source.zip";
+    "https://github.com/betesla/pal4_inject/releases/download/v0.3.3/PAL4Plus-Reference-Source.zip";
 
 inline constexpr char kSupportGroupUrl[] = "https://qm.qq.com/q/VwnkNQn6A6";
 inline constexpr char kSupportGroupNumber[] = "722274897";
