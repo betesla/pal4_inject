@@ -6,6 +6,8 @@
 
 在管理器侧栏打开「MOD 开发」，点击「复制给 AI」可一次复制 Skill、SDK 和参考源码的地址。本地验收可以用命令行检查、导入、启用、设置和卸载测试包。 [命令行手册](mod_cli.md)
 
+获取 0.3.5 作者 SDK：[GitHub 发行页](https://github.com/betesla/pal4_inject/releases/tag/v0.3.5) · [Gitee 同版发行页](https://gitee.com/betesla/pal4_inject/releases/tag/v0.3.5)。官方 MOD 示例实现和单项构建位于[独立 MOD 仓库](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)；其中的官方私有桥接不等同于 SDK 对第三方作者提供的公共接口。
+
 | 需求 | 包类型 | 工程入口 |
 | --- | --- | --- |
 | 资源替换、内容覆盖 | `content` | 按游戏资源路径放进 `files/gamedata/` |

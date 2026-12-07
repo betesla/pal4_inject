@@ -1,12 +1,12 @@
-# PAL4Plus 0.3.4 MOD 宿主
+# PAL4Plus 0.3.5 MOD 宿主
 
 ## 安装
 
-1. 将 `PAL4Plus_Standard_Host_v0.3.4_win32.zip` 解压到独立目录，启动其中的 `PAL4Mods.exe`。宿主包不包含游戏数据；实际游戏目录须已有原版资源（`gamedata`）。
+1. 将 `PAL4Plus_Standard_Host_v0.3.5_win32.zip` 解压到独立目录，启动其中的 `PAL4Mods.exe`。宿主包不包含游戏数据；实际游戏目录须已有原版资源（`gamedata`）。
 2. 在「MOD 管理」点击「选择游戏目录」，选择实际游戏目录。缺少 `PAL4.exe` 时管理器会从宿主包补入经过指纹验证的 RW 1.1 程序；已有同指纹的文件直接沿用，已有不同指纹则提示并保留，不会改写 `launch.exe`。首次识别到受支持的游戏时，管理器自动准备随包附带的官方 MOD，默认启用宽屏与 HUD、SDL 手柄，其余 MOD 可按需启用。已有游戏配置、MOD 开关和设置会保留。
 3. 用游戏原有入口启动，游戏内按 F8 打开 MOD 设置。开关、配置、排序和更新按 MOD 保存。「MOD 管理」顶部的「启用 MOD」控制下次启动是否加载 MOD。关闭总开关时，列表的勾选框会变灰并保留原状。
 
-使用 `PAL4Plus_Pure_Host_v0.3.4_win32.zip` 可获得独立的纯宿主包。其他作者的单项 MOD 可以在「MOD 管理 → 其他来源」中使用「本地导入」或「网络安装」，也可从官方目录安装。
+使用 `PAL4Plus_Pure_Host_v0.3.5_win32.zip` 可获得独立的纯宿主包。其他作者的单项 MOD 可以在「MOD 管理 → 其他来源」中使用「本地导入」或「网络安装」，也可从官方目录安装。
 
 启用 MOD 时管理器会自动部署 D3D9 宿主。游戏目录已有第三方 `d3d9.dll` 时，管理器会显示冲突并保留现有文件，本次启用操作不会生效。仅安装为停用状态的 MOD 时，宿主会在之后启用 MOD 时部署。
 
@@ -17,6 +17,8 @@
 SteamVR 和 CS 默认关闭。「CS 文本脚本」自带原版 RW 1.1 使用的 37 个文本脚本。勾选后，下次启动会切换到 CS 模式并从该 MOD 的 `gamedata/editData/script/` 读取。停用后重新启动会继续使用游戏原有脚本。 [CS 脚本来源](https://github.com/betesla/pal4_descripts/tree/cbfd97d37eb768715091ccf0abd761cc4422f4bc) · [北风7P 主页](https://space.bilibili.com/109801988)
 
 旧版四人出战由一行琉璃制作，现已移出当前官方目录和标准宿主预装。升级时保留已安装的旧版 MOD。如需移除，退出游戏后在「MOD 管理 → 已安装」单独卸载。 [一行琉璃主页](https://space.bilibili.com/524991397)
+
+ShiZi-OuO 维护的第三方「四人出战」仍可从当前官方目录选择安装，下载和更新由作者提供；不要与旧版同时启用。 [作者仓库](https://github.com/ShiZi-OuO/pal4-mods)
 
 ## 管理器设置
 
@@ -42,7 +44,7 @@ SDL 手柄支持热插拔，并包含镜头俯仰扩展与防翻转保护。探�
 
 先完成 Win32 Release 构建和测试。打包工具需要包含重建台账和已审核参考源码的 `pal4_rewrite` checkout。
 
-宿主仓库不构建或签发 MOD。六个官方 MOD 的实现、版本、测试和单项签包工具均在 [MOD 仓库](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)。宿主仅消费批准的已签名安装包，标准版会把它们原样装入，纯宿主版不装入。
+标准包预装宽屏与 HUD 1.3.3，其他五项均为 1.3.0。宿主仓库不构建或签发 MOD。六个官方 MOD 的实现、版本、测试和单项签包工具均在 [MOD 仓库](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)。宿主仅消费批准的已签名安装包，标准版会把它们原样装入，纯宿主版不装入。
 
 ```powershell
 pwsh -NoProfile -File ./scripts/package-mod-host.ps1 -BuildDirectory ./build -GameExe I:/Games/original/PAL4.exe -Destination ./out -ReferenceRoot H:/PAL4/pal4_rewrite -OfficialPackages ./published-mod-packages
@@ -52,18 +54,18 @@ pwsh -NoProfile -File ./scripts/package-mod-host.ps1 -BuildDirectory ./build -Ga
 
 ### 维护官方 MOD 目录
 
-官方作者递增单项版本并签名后，先向 MOD 仓库的 `host-v2` 分支上传新 ZIP、更新清单及签名，核对可下载性、大小和 SHA-256 后再更新官方目录。 [当前官方目录](https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog-v2.json) · [发布分支](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)
+官方作者递增单项版本并签名后，先用 MOD 仓库的 Release 发布签名 ZIP，在 `host-v2` 分支更新清单及签名；校验匿名下载、大小和 SHA-256 后再更新官方目录。 [当前官方目录](https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog-v2.json) · [发布分支](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)
 
 其他作者可用 `sdk/tools/p4mod.py feed` 为自己的单项 ZIP 生成更新清单。签名包与更新清单使用同一密钥。
 
 | 产物 | 用途 |
 | --- | --- |
-| `PAL4Plus_Standard_Host_v0.3.4_win32.zip` | 已核验的 RW 1.1 PAL4.exe、管理器、D3D9 代理、运行时、诊断 CLI 和六个官方 MOD |
-| `PAL4Plus_Pure_Host_v0.3.4_win32.zip` | 已核验的 RW 1.1 PAL4.exe、独立管理器、D3D9 代理、运行时和诊断 CLI |
-| `PAL4Plus_MOD_SDK_v0.3.4.zip` | C ABI、模板、示例、作者 Skill、函数索引、打包与签名工具 |
+| `PAL4Plus_Standard_Host_v0.3.5_win32.zip` | 已核验的 RW 1.1 PAL4.exe、管理器、D3D9 代理、运行时、诊断 CLI 和六个官方 MOD |
+| `PAL4Plus_Pure_Host_v0.3.5_win32.zip` | 已核验的 RW 1.1 PAL4.exe、独立管理器、D3D9 代理、运行时和诊断 CLI |
+| `PAL4Plus_MOD_SDK_v0.3.5.zip` | C ABI、模板、示例、作者 Skill、函数索引、打包与签名工具 |
 | `mods/*.p4mod.zip` | 独立的官方 MOD 包 |
 | `PAL4Plus-Reference-Source.zip` | 带原有许可的离线重建参考源码 |
-| `PAL4Plus_Host_v0.3.4_win32.zip` | 旧管理器自动更新专用包（不含游戏 EXE，不用于首次安装） |
+| `PAL4Plus_Host_v0.3.5_win32.zip` | 旧管理器自动更新专用包（不含游戏 EXE，不用于首次安装） |
 | `host-update/update.json` | 独立宿主更新清单 |
 
 分发宿主时上传宿主 ZIP 和清单。分发 MOD 时由作者发布单项包与更新清单，原生包还需发布清单签名。作者发布步骤见 [MOD 作者手册](mod_author_guide.md)。建议先在独立目标目录验证包和发行版启动路径，再发布正式版本。
