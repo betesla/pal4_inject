@@ -3,8 +3,7 @@
 #include <pal4inject/types.h>
 #include <pal4inject/vr_settings.h>
 
-// Private, versioned Win32 adapter shared by the official engine and legacy
-// developer runtime. No CRT objects or owning pointers cross the DLL boundary.
+// Private Win32 bridge shared by the host and the independently built MOD. No CRT objects or owning pointers cross the DLL boundary.
 namespace pal4::inject {
 struct RenderHostV1 {
     std::uint32_t size;
@@ -35,5 +34,4 @@ struct VrRenderAdapter {
     void (*set_original)(HookId, void*);
     void (*status)(ReportField, void*);
 };
-const VrRenderAdapter& OfficialVrRenderAdapter();
 } // namespace pal4::inject

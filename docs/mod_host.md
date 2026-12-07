@@ -42,18 +42,13 @@ SDL 手柄支持热插拔，并包含镜头俯仰扩展与防翻转保护。探�
 
 先完成 Win32 Release 构建和测试。打包工具需要包含重建台账和已审核参考源码的 `pal4_rewrite` checkout。
 
-官方 MOD 独立编译的适配器在 `mods/official.json` 声明 `native_output`，按 `pal4mod_<feature>.dll` 命名。本地开发包可把 `-OfficialKey` 设为开发私钥文件路径，或设置环境变量 `PAL4PLUS_OFFICIAL_KEY_FILE`。官方 MOD 各自维护版本，更新单项时递增该 MOD 的版本并使用现有作者密钥签名。
+宿主仓库不构建或签发 MOD。六个官方 MOD 的实现、版本、测试和单项签包工具均在 [MOD 仓库](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)。宿主仅消费批准的已签名安装包，标准版会把它们原样装入，纯宿主版不装入。
 
 ```powershell
-python -X utf8 ./sdk/tools/p4mod.py keygen "$env:LOCALAPPDATA/PAL4Plus-local-test.p4key"
-pwsh -NoProfile -File ./scripts/package-mod-host.ps1 -BuildDirectory ./build -GameExe I:/Games/original/PAL4.exe -Destination ./out -Version 0.3.4 -ReferenceRoot H:/PAL4/pal4_rewrite -OfficialKey "$env:LOCALAPPDATA/PAL4Plus-local-test.p4key" -CsScriptsArchive ./pal4_descripts-cbfd97d37eb768715091ccf0abd761cc4422f4bc.zip
+pwsh -NoProfile -File ./scripts/package-mod-host.ps1 -BuildDirectory ./build -GameExe I:/Games/original/PAL4.exe -Destination ./out -ReferenceRoot H:/PAL4/pal4_rewrite -OfficialPackages ./published-mod-packages
 ```
 
-从源码构建官方套装时，先下载 `mods/official.json` 中锁定提交的源码 ZIP。打包器检验 SHA-256，再按原始编码复制游戏脚本。样例、API 头文件和工具索引可从源仓库查阅。 [脚本源码 ZIP](https://codeload.github.com/betesla/pal4_descripts/zip/cbfd97d37eb768715091ccf0abd761cc4422f4bc)
-
-打包工具检查所有已声明的 DLL 和私钥，把适配器放进对应单项 ZIP 的 `bin/<feature>.dll`，并附上公钥和 P-256 签名。玩家导入含新签名公钥的包时需确认指纹。
-
-只更新宿主时，通过 `-OfficialPackages <已发布的单项 MOD 包目录>` 传入现有已签名的 ZIP。打包工具按 `mods/official.json` 选择六个现有 `1.3.0` 包，校验后原样集成进标准宿主。
+`mods/official.json` 是标准宿主的推荐套餐锁定清单，不是 MOD 的构建配置。只修 MOD 时在 MOD 仓库发布即可；更新下一版标准安装包预装内容时，再推进锁定版本。
 
 ### 维护官方 MOD 目录
 

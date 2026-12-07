@@ -2,6 +2,7 @@
 // Private, same-build bridge between the official gamepad DLL and host.
 // It exposes game operations, never owns or copies host runtime state.
 #include "pal4mods/gamepad_routing.h"
+#include "pal4mods/gamepad_motion.h"
 #include "gamepad_runtime.h"
 #include "cegui_bindings.h"
 #include "input_hooks.h"
@@ -69,5 +70,6 @@ struct GamepadRuntimeExtension {
     void (*refresh_cursor)();
     bool (*suppress_cursor)();
     bool (*settings)(GamepadOwnedSettings*);
+    const Pal4GamepadMotionPolicyV1* motion;
 };
 }

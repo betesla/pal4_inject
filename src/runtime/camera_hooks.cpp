@@ -12,7 +12,7 @@
 #include "feature_providers.h"
 #include "hook_logging.h"
 #include "gamepad_control_hooks.h"
-#include "pal4inject/camera_pitch_guard.h"
+#include "pal4inject/angle_math.h"
 #include "runtime_state.h"
 
 namespace pal4::inject {

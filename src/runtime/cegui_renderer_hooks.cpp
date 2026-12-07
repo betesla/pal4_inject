@@ -20,7 +20,7 @@
 #include "dialogue_voice_osd.h"
 #include "hook_logging.h"
 #include "input_hooks.h"
-#include "pal4inject/cegui_widescreen.h"
+#include "pal4inject/ui_coordinate_space.h"
 #include "pal4inject/dialogue_voice_volume.h"
 #include "pal4inject/ida_addresses.h"
 #include "runtime_state.h"
@@ -45,7 +45,7 @@ struct CeguiRenderRectCopy {
 };
 
 struct PatchedRendererState {
-    CeguiWidescreenPlan plan{};
+    UiViewportPlan plan{};
     std::array<std::uintptr_t, 40> synthetic_vtable{};
     void** original_vtable = nullptr;
     float original_scale_x = 1.0F;
@@ -831,7 +831,7 @@ CeguiRenderRectCopy* __fastcall Hook_CeguiRendererGetRenderRectWide(
 
 bool InstallPatchedRenderer(
     void* renderer,
-    const CeguiWidescreenPlan& plan,
+    const UiViewportPlan& plan,
     std::string* error) {
     if (!renderer) {
         if (error) {
@@ -875,7 +875,7 @@ bool InstallPatchedRenderer(
 
 void LogWidescreenPatchApplied(
     const void* renderer,
-    const CeguiWidescreenPlan& plan) {
+    const UiViewportPlan& plan) {
     std::ostringstream out;
     out
         << "hook=cegui_renderer_ctor_2"
@@ -891,7 +891,7 @@ void LogWidescreenPatchApplied(
 
 void LogWidescreenPatchSkipped(
     const void* renderer,
-    const CeguiWidescreenPlan& plan,
+    const UiViewportPlan& plan,
     const std::string_view reason) {
     std::ostringstream out;
     out

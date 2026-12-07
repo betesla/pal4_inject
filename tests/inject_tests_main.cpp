@@ -1,8 +1,6 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
-#include "../src/runtime/feature_providers.h"
-#include "../src/official/legacy_features.h"
 
 #include <cassert>
 #include <array>
@@ -41,13 +39,8 @@
 #include "pal4inject/launcher.h"
 #include "pal4inject/loose_file_overlay.h"
 #include "pal4inject/main_menu_branding.h"
-#include "pal4inject/camera_pitch_guard.h"
-#include "pal4inject/cegui_font_resync.h"
-#include "pal4inject/cegui_widescreen.h"
-#include "pal4inject/widescreen_ui_layout.h"
 #include "pal4inject/ui_coordinate_space.h"
 #include "pal4inject/ui_input_plan.h"
-#include "pal4inject/camera_unlock_patch.h"
 #include "pal4inject/bug_report.h"
 #include "pal4inject/crash_capture.h"
 #include "pal4inject/memory_debug.h"
@@ -57,11 +50,9 @@
 #include "pal4inject/ui_snapshot.h"
 #include "memory_debug_runtime.h"
 #include "gamepad_control_hooks.h"
-#include "four_party_hud.h"
 #include "hook_manager.h"
 #include "loose_file_load_log.h"
 #include "runtime_state.h"
-#include "widescreen_profile_fixture.h"
 #include "x86_trampoline.h"
 #include "pal4inject_build_info.h"
 
@@ -1483,36 +1474,42 @@ void TestInjectSettingsRoundTrip() {
     assert(error.find("invalid gamepad_fast_run_threshold") != std::string::npos);
 }
 
-void TestFieldSaveMenuLayoutAndInput() {
+void TestLegacyVrSettings() {
     using namespace pal4::inject;
-    const auto* profile = FindWidescreenUiProfileByRootName("desktop/SaveWindow/Root");
-    assert(profile && profile->pillarbox_policy == WidescreenUiPillarboxPolicy::remove);
-    assert(profile->rule_count == 2);
-    const WidescreenUiWindowRule* background = nullptr;
-    const WidescreenUiWindowRule* corner = nullptr;
-    for (std::size_t index = 0; index < profile->rule_count; ++index) {
-        const auto& rule = profile->rules[index];
-        if (rule.window_name == "SaveWindow/dise") background = &rule;
-        if (rule.window_name == "SaveWindow/youxia") corner = &rule;
-        assert(rule.allow_outside_parent);
-    }
-    assert(background && corner);
-    // Extend the background to both physical screen edges, leaving the list
-    // and page buttons at their native proportions. Restore original 4:3 bounds.
-    for (const auto width : {1440, 1920, 2560}) {
-        const auto viewport = BuildCeguiWidescreenPlan(width, 1080);
-        const auto backdrop = BuildWidescreenUiWindowPlan(
-            viewport, background->horizontal_mode, 0.0F, 800.0F);
-        assert(std::fabs(backdrop.x * viewport.uniform_scale +
-                         viewport.horizontal_bias_pixels) < 0.01F);
-        assert(std::fabs((backdrop.x + backdrop.width) * viewport.uniform_scale +
-                         viewport.horizontal_bias_pixels - width) < 0.01F);
-        const auto close_corner = BuildWidescreenUiWindowPlan(
-            viewport, corner->horizontal_mode, 736.0F, 64.0F);
-        assert(close_corner.width == 64.0F && !close_corner.set_width);
-        assert(std::fabs((close_corner.x + close_corner.width) * viewport.uniform_scale +
-                         viewport.horizontal_bias_pixels - width) < 0.01F);
-    }
+    const auto Near = [](float actual, float expected) { return std::fabs(actual - expected) < 0.0001F; };
+    InjectPersistedSettings original;
+    original.vr = {true, 123.5F, 0.25F, 1.8F, 2.6F};
+    original.vr.render_scale = 0.75F;
+    original.vr.msaa_samples = 8;
+    original.vr.anisotropy = 4;
+    original.vr.lock_story_camera = false;
+    original.vr.snap_story_camera = false;
+    original.vr.gpu_transfer = true;
+    std::string error;
+    InjectPersistedSettings parsed;
+    assert(ParseInjectPersistedSettings(FormatInjectPersistedSettings(original), &parsed, &error));
+    assert(parsed.vr.enabled && Near(parsed.vr.units_per_meter, 123.5F) &&
+           Near(parsed.vr.max_head_translation, 0.25F));
+    assert(Near(parsed.vr.panel_distance, 1.8F) && Near(parsed.vr.panel_width, 2.6F));
+    assert(Near(parsed.vr.render_scale, 0.75F) && parsed.vr.msaa_samples == 8 &&
+           parsed.vr.anisotropy == 4 && !parsed.vr.lock_story_camera &&
+           !parsed.vr.snap_story_camera && parsed.vr.gpu_transfer);
+    assert(ParseInjectPersistedSettings("version=11\n", &parsed, &error) && !parsed.vr.enabled);
+    assert(parsed.vr.lock_story_camera && parsed.vr.snap_story_camera &&
+           parsed.vr.msaa_samples == 4 && parsed.vr.anisotropy == 16 &&
+           Near(parsed.vr.units_per_meter, 50));
+    for (const char *invalid :
+         {"vr_enabled=yes", "vr_units_per_meter=nan", "vr_units_per_meter=0", "vr_panel_width=20",
+          "vr_max_head_translation=-1", "vr_panel_distance=inf", "vr_panel_distance=2abc",
+          "vr_render_scale=0", "vr_render_scale=nan", "vr_render_scale=1.6", "vr_msaa_samples=3",
+          "vr_msaa_samples=4abc", "vr_anisotropy=0", "vr_anisotropy=32", "vr_lock_story_camera=yes",
+          "vr_snap_story_camera=2", "vr_gpu_transfer=2"})
+        assert(
+            !ParseInjectPersistedSettings(std::string("version=11\n") + invalid, &parsed, &error));
+}
+
+void TestFieldSaveMenuInput() {
+    using namespace pal4::inject;
     const auto context = ResolveGamepadInputContext(true, false, true);
     assert(context == GamepadInputContext::menu);
     assert(SelectGamepadDpadNavigationMode(context, false, true, false) ==
@@ -2233,63 +2230,6 @@ void TestLauncherNaming() {
     std::filesystem::remove(direct_exe);
 }
 
-void TestCameraPitchUnlockPatchMetadata() {
-    const auto& gamepad = pal4::inject::LegacyGamepadImplementation();
-    assert(gamepad.read && gamepad.install_camera_pitch && gamepad.clamp_camera_pitch);
-    assert(gamepad.clamp_camera_pitch(90.0F) == pal4::inject::kCameraPitchLimitDegrees);
-    char error[128]{};
-    assert(!gamepad.install_camera_pitch(0, error, sizeof(error)));
-    assert(std::strlen(error) > 0);
-
-    assert(pal4::inject::g_camera_pitch_limit_negative == -pal4::inject::kCameraPitchLimitDegrees);
-    assert(pal4::inject::g_camera_pitch_limit_positive == pal4::inject::kCameraPitchLimitDegrees);
-    assert(pal4::inject::g_camera_pitch_limit_positive < 90.0F);
-    assert(pal4::inject::g_camera_pitch_limit_negative > -90.0F);
-
-    const auto patches = pal4::inject::BuildCameraPitchUnlockPatches();
-    assert(patches.size() == 4);
-    assert(patches[0].instruction_ea == 0x424C1A);
-    assert(patches[0].expected_opcode_bytes[0] == 0xD8);
-    assert(patches[0].expected_opcode_bytes[1] == 0x15);
-    assert(patches[0].expected_operand_ea == 0x842690);
-    assert(patches[0].replacement_operand == reinterpret_cast<std::uintptr_t>(&pal4::inject::g_camera_pitch_limit_negative));
-    assert(patches[1].instruction_ea == 0x424C91);
-    assert(patches[1].expected_operand_ea == 0x841E5C);
-    assert(patches[1].replacement_operand == reinterpret_cast<std::uintptr_t>(&pal4::inject::g_camera_pitch_limit_positive));
-    assert(patches[2].instruction_ea == 0x424CB5);
-    assert(patches[2].replacement_operand == reinterpret_cast<std::uintptr_t>(&pal4::inject::g_camera_pitch_limit_positive));
-    assert(patches[3].instruction_ea == 0x424CC7);
-    assert(patches[3].replacement_operand == reinterpret_cast<std::uintptr_t>(&pal4::inject::g_camera_pitch_limit_positive));
-
-    const auto scale_patches = pal4::inject::BuildCameraInputScalePatches();
-    assert(scale_patches.size() == 1);
-    assert(scale_patches[0].instruction_ea == 0x424BFF);
-    assert(scale_patches[0].expected_bytes[0] == 0xD8);
-    assert(scale_patches[0].expected_bytes[1] == 0x4E);
-    assert(scale_patches[0].expected_bytes[2] == 0x30);
-    assert(scale_patches[0].replacement_displacement == 0x34);
-}
-
-void TestCameraPitchGuardMath() {
-    assert(pal4::inject::NormalizeAngle360(0.0F) == 0.0F);
-    assert(pal4::inject::NormalizeAngle360(360.0F) == 0.0F);
-    assert(pal4::inject::NormalizeAngle360(-10.0F) == 350.0F);
-    assert(pal4::inject::NormalizeAngle360(725.0F) == 5.0F);
-
-    assert(pal4::inject::IsSafeCameraPitchAngle(0.0F));
-    assert(pal4::inject::IsSafeCameraPitchAngle(89.0F));
-    assert(!pal4::inject::IsSafeCameraPitchAngle(90.0F));
-    assert(!pal4::inject::IsSafeCameraPitchAngle(180.0F));
-    assert(!pal4::inject::IsSafeCameraPitchAngle(270.0F));
-    assert(pal4::inject::IsSafeCameraPitchAngle(271.0F));
-    assert(pal4::inject::IsSafeCameraPitchAngle(350.0F));
-
-    assert(pal4::inject::ClampCameraPitchAngle(45.0F) == 45.0F);
-    assert(pal4::inject::ClampCameraPitchAngle(120.0F) == 89.0F);
-    assert(pal4::inject::ClampCameraPitchAngle(260.0F) == 271.0F);
-    assert(pal4::inject::ClampCameraPitchAngle(-100.0F) == 271.0F);
-}
-
 void TestCameraYawGuardScope() {
     pal4::inject::CameraYawGuard guard;
     float gameplay_camera[32]{};
@@ -2310,498 +2250,6 @@ void TestCameraYawGuardScope() {
 
     guard.Arm(nullptr, 90.0F);
     assert(!guard.Apply(gameplay_camera));
-}
-
-void TestFourPartyStatusCardLayout() {
-    using namespace pal4::inject;
-    for (const auto [width, height] : std::array{
-             std::pair{800, 600}, std::pair{1280, 800}, std::pair{1920, 1080}, std::pair{3440, 1440}}) {
-        const auto plan = BuildActiveUiViewportPlan(width, height);
-        const auto panel = BuildWidescreenUiWindowPlan(
-            plan, WidescreenUiHorizontalMode::stretch_between_edges, 0.0F, 800.0F);
-        const float available_width = panel.set_width ? panel.width : 800.0F;
-        const auto cards = BuildFourPartyStatusCardOffsets(available_width);
-        const float step = cards[1] - cards[0];
-        assert(cards[0] >= -0.001F);
-        assert(step > 197.0F);
-        assert(std::fabs(cards[2] - cards[1] - step) < 0.001F);
-        assert(std::fabs(cards[3] - cards[2] - step) < 0.001F);
-        assert(std::fabs(available_width - cards[3] - kFourPartyStatusCardWidth - cards[0]) < 0.001F);
-        const float left = panel.set_x ? panel.x : 0.0F;
-        assert(std::fabs(left + (cards[0] + cards[3] + kFourPartyStatusCardWidth) * 0.5F - 400.0F) < 0.001F);
-        if (width == 1920) {
-            assert(cards[0] > 87.0F && cards[0] < 88.0F);
-        }
-    }
-    const auto* profile = FindWidescreenUiProfileByRootName("CombatRoleState/Root");
-    assert(profile && profile->rule_count == 4);
-    assert(profile->rules[0].horizontal_mode == WidescreenUiHorizontalMode::stretch_between_edges);
-    for (std::size_t index = 1; index < profile->rule_count; ++index) {
-        assert(profile->rules[index].horizontal_mode == WidescreenUiHorizontalMode::offset_by_padding_factor);
-    }
-}
-
-void TestCeguiWidescreenPlanMath() {
-    assert(std::string(pal4::inject::ToString(pal4::inject::UiProfile::centered_800x600)) == "centered_800x600");
-    assert(std::string(pal4::inject::ToString(pal4::inject::UiProfile::widescreen_1067x600)) == "widescreen_1067x600");
-    assert(!pal4::inject::IsWideAspectResolution(800, 600));
-    assert(!pal4::inject::IsWideAspectResolution(1024, 768));
-    assert(!pal4::inject::IsWideAspectResolution(1280, 1024));
-    assert(pal4::inject::IsWideAspectResolution(1280, 800));
-    assert(pal4::inject::IsWideAspectResolution(1920, 1080));
-    assert(pal4::inject::IsWideAspectResolution(3440, 1440));
-    assert(pal4::inject::UsesOriginalWideRendererVariant(1280, 800));
-    assert(!pal4::inject::UsesOriginalWideRendererVariant(1920, 1080));
-
-    const auto plan_1280_800 = pal4::inject::BuildCeguiWidescreenPlan(1280, 800);
-    assert(plan_1280_800.apply);
-    assert(plan_1280_800.use_original_variant);
-    assert(plan_1280_800.uniform_scale > 1.3333F && plan_1280_800.uniform_scale < 1.3334F);
-    assert(plan_1280_800.horizontal_bias_pixels > 106.66F && plan_1280_800.horizontal_bias_pixels < 106.67F);
-    assert(plan_1280_800.logical_horizontal_padding > 79.99F && plan_1280_800.logical_horizontal_padding < 80.01F);
-    assert(!pal4::inject::ShouldDrawOriginalUiPillarboxMask(plan_1280_800));
-
-    const auto plan_1920_1080 = pal4::inject::BuildCeguiWidescreenPlan(1920, 1080);
-    assert(plan_1920_1080.apply);
-    assert(!plan_1920_1080.use_original_variant);
-    assert(plan_1920_1080.uniform_scale == 1.8F);
-    assert(plan_1920_1080.horizontal_bias_pixels == 240.0F);
-    assert(plan_1920_1080.logical_horizontal_padding > 133.33F && plan_1920_1080.logical_horizontal_padding < 133.34F);
-    assert(plan_1920_1080.render_rect_left > -133.34F && plan_1920_1080.render_rect_left < -133.33F);
-    assert(plan_1920_1080.render_rect_right > 933.33F && plan_1920_1080.render_rect_right < 933.34F);
-    assert(pal4::inject::ShouldDrawOriginalUiPillarboxMask(plan_1920_1080));
-    const float movie_frame_width =
-        pal4::inject::ComputeWidescreenEdgeToEdgeLogicalWidth(
-            plan_1920_1080,
-            800.0F);
-    assert(movie_frame_width > 1066.66F && movie_frame_width < 1066.67F);
-    const float main_menu_top_center_x = pal4::inject::ComputeWidescreenHudLogicalX(
-        plan_1920_1080,
-        72.0F,
-        pal4::inject::WidescreenHudAnchor::left_edge);
-    const float main_menu_top_center_width =
-        pal4::inject::ComputeWidescreenEdgeToEdgeLogicalWidth(
-            plan_1920_1080,
-            462.0F);
-    const float main_menu_top_right_x = pal4::inject::ComputeWidescreenHudLogicalX(
-        plan_1920_1080,
-        534.0F,
-        pal4::inject::WidescreenHudAnchor::right_edge);
-    assert(main_menu_top_center_x > -61.34F && main_menu_top_center_x < -61.33F);
-    assert(main_menu_top_center_width > 728.66F && main_menu_top_center_width < 728.67F);
-    assert(std::fabs(
-        main_menu_top_center_x + main_menu_top_center_width - main_menu_top_right_x) <
-        0.01F);
-    const auto main_menu_top_center_plan =
-        pal4::inject::BuildWidescreenUiWindowPlan(
-            plan_1920_1080,
-            pal4::inject::WidescreenUiHorizontalMode::stretch_between_edges,
-            72.0F,
-            462.0F);
-    assert(main_menu_top_center_plan.set_x);
-    assert(main_menu_top_center_plan.set_width);
-    assert(std::fabs(main_menu_top_center_plan.x - main_menu_top_center_x) < 0.01F);
-    assert(std::fabs(main_menu_top_center_plan.width - main_menu_top_center_width) < 0.01F);
-    const auto centered_dialog_plan = pal4::inject::BuildWidescreenUiWindowPlan(
-        plan_1920_1080,
-        pal4::inject::WidescreenUiHorizontalMode::preserve,
-        200.0F,
-        400.0F);
-    assert(!centered_dialog_plan.set_x);
-    assert(!centered_dialog_plan.set_width);
-    assert(centered_dialog_plan.x == 200.0F);
-    const auto padded_offset_plan = pal4::inject::BuildWidescreenUiWindowPlan(
-        plan_1920_1080,
-        pal4::inject::WidescreenUiHorizontalMode::offset_by_padding_factor,
-        251.0F,
-        298.0F,
-        1.0F,
-        509.0F,
-        -70.0F);
-    assert(padded_offset_plan.set_x);
-    assert(padded_offset_plan.set_y);
-    assert(!padded_offset_plan.set_width);
-    assert(padded_offset_plan.x > 384.33F && padded_offset_plan.x < 384.34F);
-    assert(padded_offset_plan.y == 439.0F);
-    const auto load_top_center_plan = pal4::inject::BuildWidescreenUiWindowPlan(
-        plan_1920_1080,
-        pal4::inject::WidescreenUiHorizontalMode::stretch_between_edges,
-        82.0F,
-        318.0F);
-    const auto load_top_right_plan = pal4::inject::BuildWidescreenUiWindowPlan(
-        plan_1920_1080,
-        pal4::inject::WidescreenUiHorizontalMode::right_edge,
-        400.0F,
-        400.0F);
-    assert(load_top_center_plan.set_x);
-    assert(load_top_center_plan.set_width);
-    assert(load_top_right_plan.set_x);
-    assert(!load_top_right_plan.set_width);
-    assert(std::fabs(
-        load_top_center_plan.x + load_top_center_plan.width - load_top_right_plan.x) <
-        0.01F);
-    const auto* picture_preview_profile =
-        pal4::inject::FindWidescreenUiProfileByRootName("picturePreviewWindow/Root");
-    assert(picture_preview_profile);
-    assert(
-        picture_preview_profile->pillarbox_policy ==
-        pal4::inject::WidescreenUiPillarboxPolicy::remove);
-    assert(picture_preview_profile->rule_count == 9);
-    const auto* world_map_profile =
-        pal4::inject::FindWidescreenUiProfileByRootName("WorldMap/Root");
-    assert(world_map_profile);
-    assert(
-        world_map_profile->pillarbox_policy ==
-        pal4::inject::WidescreenUiPillarboxPolicy::preserve);
-    assert(world_map_profile->rule_count == 0);
-    assert(centered_dialog_plan.width == 400.0F);
-    assert(
-        pal4::inject::ComputeWidescreenEdgeToEdgeLogicalWidth(
-            plan_1280_800,
-            800.0F) == 800.0F);
-    assert(!pal4::inject::ShouldDrawOriginalUiPillarboxForVisibleRoots(
-        false, false, false, false, false));
-    assert(!pal4::inject::ShouldDrawOriginalUiPillarboxForVisibleRoots(
-        false, true, false, false, false));
-    assert(!pal4::inject::ShouldDrawOriginalUiPillarboxForVisibleRoots(
-        false, false, true, false, false));
-    assert(pal4::inject::ShouldDrawOriginalUiPillarboxForVisibleRoots(
-        false, true, true, false, false));
-    assert(pal4::inject::ShouldDrawOriginalUiPillarboxForVisibleRoots(
-        true, false, false, false, false));
-    assert(pal4::inject::ShouldDrawOriginalUiPillarboxForVisibleRoots(
-        false, false, false, true, false));
-    assert(!pal4::inject::ShouldDrawOriginalUiPillarboxForVisibleRoots(
-        false, true, true, false, true));
-    assert(!pal4::inject::ShouldDrawOriginalUiPillarboxForVisibleRoots(
-        false, false, false, true, true));
-    assert(pal4::inject::ShouldDrawOriginalUiPillarboxForVisibleRoots(
-        true, true, true, false, true));
-    const auto* in_game_toolbar_profile =
-        pal4::inject::FindWidescreenUiProfileByRootName("sysToolBar/Root");
-    assert(in_game_toolbar_profile);
-    assert(
-        in_game_toolbar_profile->pillarbox_policy ==
-        pal4::inject::WidescreenUiPillarboxPolicy::remove);
-    assert(in_game_toolbar_profile->rule_count == 2);
-    struct ExpectedInGameProfile {
-        const char* trigger_window_name;
-        std::size_t rule_count;
-    };
-    constexpr auto expected_in_game_profiles = std::to_array<ExpectedInGameProfile>({
-        {"sysToolBar/Root", 2},
-        {"frameToolbar/Root", 1},
-        {"decorator/Root", 3},
-        {"gameInfo/Frame", 1},
-        {"roleStateWindow/Root", 1},
-        {"PropertyWindow/Root", 7},
-        {"EquipmentWindow/Root", 7},
-        {"magicWindow/Root", 7},
-        {"SmithWindow/Root", 4},
-        {"MissionWindow/Root", 3},
-        {"SystemSetting/Root", 6},
-    });
-    for (const auto& expected : expected_in_game_profiles) {
-        const auto* profile = pal4::inject::FindWidescreenUiProfileByRootName(
-            expected.trigger_window_name);
-        assert(profile);
-        assert(profile->rule_count == expected.rule_count);
-    }
-    struct ExpectedTransitionalProfile {
-        const char* trigger_window_name;
-        std::size_t rule_count;
-        pal4::inject::WidescreenUiPillarboxPolicy policy;
-    };
-    constexpr auto expected_transitional_profiles =
-        std::to_array<ExpectedTransitionalProfile>({
-            {"loading/Root", 4, pal4::inject::WidescreenUiPillarboxPolicy::remove},
-            {"CombatMainWindow/Root", 4,
-             pal4::inject::WidescreenUiPillarboxPolicy::unchanged},
-            {"CombatRoleState/Root", 4,
-             pal4::inject::WidescreenUiPillarboxPolicy::unchanged},
-            {"CombatActionConsoleWindow/StaticControlPanel", 1,
-             pal4::inject::WidescreenUiPillarboxPolicy::unchanged},
-            {"CombatMagicSelectWindow/Root", 1,
-             pal4::inject::WidescreenUiPillarboxPolicy::unchanged},
-            {"CombatPropertySelectWindow/Root", 1,
-             pal4::inject::WidescreenUiPillarboxPolicy::unchanged},
-            {"CombatStuntSelectWindow/Root", 1,
-             pal4::inject::WidescreenUiPillarboxPolicy::unchanged},
-            {"CombatSelectWindow/Root", 1,
-             pal4::inject::WidescreenUiPillarboxPolicy::unchanged},
-            {"CombatEndingWindow/Root", 2,
-             pal4::inject::WidescreenUiPillarboxPolicy::unchanged},
-        });
-    for (const auto& expected : expected_transitional_profiles) {
-        const auto* profile = pal4::inject::FindWidescreenUiProfileByRootName(
-            expected.trigger_window_name);
-        assert(profile);
-        assert(profile->rule_count == expected.rule_count);
-        assert(profile->pillarbox_policy == expected.policy);
-    }
-    const auto profile_has_window_rule = [](
-        const pal4::inject::WidescreenUiProfile& profile,
-        const std::string_view window_name) {
-        for (std::size_t index = 0; index < profile.rule_count; ++index) {
-            if (profile.rules[index].window_name == window_name) {
-                return true;
-            }
-        }
-        return false;
-    };
-    const auto* combat_main_profile =
-        pal4::inject::FindWidescreenUiProfileByRootName("CombatMainWindow/Root");
-    assert(combat_main_profile);
-    assert(!profile_has_window_rule(
-        *combat_main_profile, "CombatMainWindow/StaticActionSequence"));
-    assert(!profile_has_window_rule(
-        *combat_main_profile, "CombatMainWindow/StaticRole1"));
-    const auto* combat_ending_profile =
-        pal4::inject::FindWidescreenUiProfileByRootName("CombatEndingWindow/Root");
-    assert(combat_ending_profile);
-    assert(!profile_has_window_rule(
-        *combat_ending_profile, "CombatEndingWindow/PanelRole0"));
-    assert(!profile_has_window_rule(
-        *combat_ending_profile, "CombatEndingWindow/PanelRole3"));
-    const float centered_ui_x =
-        pal4::inject::ComputeCenteredUiLogicalX(plan_1920_1080, 102.0F);
-    assert(centered_ui_x > 235.33F && centered_ui_x < 235.34F);
-    const float minimap_logical_x = pal4::inject::ComputeWidescreenHudLogicalX(
-        plan_1920_1080,
-        0.0F,
-        pal4::inject::WidescreenHudAnchor::left_edge);
-    assert(minimap_logical_x < -133.3F && minimap_logical_x > -133.4F);
-    const float minimap_screen_x =
-        pal4::inject::ProjectWidescreenLogicalXToPhysicalPixels(
-            plan_1920_1080,
-            minimap_logical_x);
-    assert(minimap_screen_x > -0.001F && minimap_screen_x < 0.001F);
-
-    const float portrait_logical_x = pal4::inject::ComputeWidescreenHudLogicalX(
-        plan_1920_1080,
-        704.0F,
-        pal4::inject::WidescreenHudAnchor::right_edge);
-    assert(portrait_logical_x > 837.33F && portrait_logical_x < 837.34F);
-    const float portrait_screen_x =
-        pal4::inject::ProjectWidescreenLogicalXToPhysicalPixels(
-            plan_1920_1080,
-            portrait_logical_x);
-    assert(portrait_screen_x > 1747.19F && portrait_screen_x < 1747.21F);
-
-    float mouse_x = 0.0F;
-    float mouse_y = 0.0F;
-    assert(pal4::inject::ApplyCeguiWidescreenMouseTransform(
-        plan_1920_1080,
-        240.0F,
-        0.0F,
-        &mouse_x,
-        &mouse_y));
-    assert(mouse_x > -0.001F && mouse_x < 0.001F);
-    assert(mouse_y > -0.001F && mouse_y < 0.001F);
-
-    assert(pal4::inject::ApplyCeguiWidescreenMouseTransform(
-        plan_1920_1080,
-        1680.0F,
-        1080.0F,
-        &mouse_x,
-        &mouse_y));
-    assert(mouse_x > 799.999F && mouse_x < 800.001F);
-    assert(mouse_y > 599.999F && mouse_y < 600.001F);
-
-    assert(pal4::inject::ApplyCeguiWidescreenMouseTransform(
-        plan_1920_1080,
-        0.0F,
-        540.0F,
-        &mouse_x,
-        &mouse_y));
-    assert(mouse_x < -133.3F && mouse_x > -133.4F);
-    assert(mouse_y > 299.999F && mouse_y < 300.001F);
-
-    const auto minimap_1920_1080 = pal4::inject::BuildWidescreenMinimapPlacement(1920, 1080);
-    assert(minimap_1920_1080.apply);
-    assert(minimap_1920_1080.x == 4);
-    assert(minimap_1920_1080.y == 719);
-    assert(minimap_1920_1080.width == 311);
-    assert(minimap_1920_1080.height == 311);
-
-    const auto minimap_1280_800 = pal4::inject::BuildWidescreenMinimapPlacement(1280, 800);
-    assert(!minimap_1280_800.apply);
-
-    const auto active_plan_1920_1080 =
-        pal4::inject::BuildUiViewportPlan(
-            1920,
-            1080,
-            pal4::inject::UiProfile::centered_800x600);
-    float physical_x = 0.0F;
-    float physical_y = 0.0F;
-    assert(pal4::inject::UiLogicalToPhysical(
-        active_plan_1920_1080,
-        0.0F,
-        0.0F,
-        &physical_x,
-        &physical_y));
-    assert(physical_x == 240.0F);
-    assert(physical_y == 0.0F);
-    float logical_x = 0.0F;
-    float logical_y = 0.0F;
-    assert(pal4::inject::PhysicalToUiLogical(
-        active_plan_1920_1080,
-        240.0F,
-        0.0F,
-        &logical_x,
-        &logical_y));
-    assert(logical_x > -0.001F && logical_x < 0.001F);
-    assert(logical_y > -0.001F && logical_y < 0.001F);
-    assert(pal4::inject::FullscreenLogicalToPhysical(
-        active_plan_1920_1080,
-        133.33334F,
-        0.0F,
-        &physical_x,
-        &physical_y));
-    assert(physical_x > 239.99F && physical_x < 240.01F);
-    assert(physical_y > -0.001F && physical_y < 0.001F);
-    const auto active_plan_1280_720 =
-        pal4::inject::BuildUiViewportPlan(
-            1280,
-            720,
-            pal4::inject::UiProfile::centered_800x600);
-    assert(active_plan_1280_720.uniform_scale == 1.2F);
-    // For 16:9 (1280x720, 1920x1080, 3840x2160), a world-projected overlay at
-    // legacy logical (100, 50) represents 1/8 of screen width and 1/12 of screen height.
-    // In centered_800x600 UI logical space, x = (W/8 - (W - 800*scale)/2) / scale = 0.0,
-    // and y = 50.0, so CEGUI rendering lands back on the exact projected physical pixel.
-    assert(pal4::inject::BattleOverlayLogicalToPhysical(
-        active_plan_1280_720,
-        100.0F,
-        50.0F,
-        &physical_x,
-        &physical_y));
-    assert(physical_x > -0.01F && physical_x < 0.01F);
-    assert(physical_y > 49.99F && physical_y < 50.01F);
-
-    assert(pal4::inject::BattleOverlayLogicalToPhysical(
-        active_plan_1920_1080,
-        400.0F,
-        300.0F,
-        &physical_x,
-        &physical_y));
-    assert(physical_x > 399.99F && physical_x < 400.01F);
-    assert(physical_y > 299.99F && physical_y < 300.01F);
-
-    const auto active_plan_3840_2160 =
-        pal4::inject::BuildUiViewportPlan(
-            3840,
-            2160,
-            pal4::inject::UiProfile::centered_800x600);
-    assert(active_plan_3840_2160.uniform_scale == 3.6F);
-    assert(pal4::inject::BattleOverlayLogicalToPhysical(
-        active_plan_3840_2160,
-        700.0F,
-        50.0F,
-        &physical_x,
-        &physical_y));
-    assert(physical_x > 799.99F && physical_x < 800.01F);
-    assert(physical_y > 49.99F && physical_y < 50.01F);
-
-    assert(pal4::inject::CombatResultOverlayLogicalToUiLogical(
-        active_plan_1920_1080,
-        400.0F,
-        280.0F,
-        &logical_x,
-        &logical_y));
-    assert(logical_x > 533.32F && logical_x < 533.34F);
-    assert(logical_y > 279.99F && logical_y < 280.01F);
-    assert(pal4::inject::CombatResultOverlayLogicalToUiLogical(
-        active_plan_3840_2160,
-        400.0F,
-        280.0F,
-        &logical_x,
-        &logical_y));
-    assert(logical_x > 533.32F && logical_x < 533.34F);
-    assert(logical_y > 279.99F && logical_y < 280.01F);
-
-    const auto widescreen_plan =
-        pal4::inject::BuildUiViewportPlan(
-            1920,
-            1080,
-            pal4::inject::UiProfile::widescreen_1067x600);
-    assert(widescreen_plan.logical_width == 1067.0F);
-    assert(widescreen_plan.logical_height == 600.0F);
-    assert(widescreen_plan.physical_width > 1919.0F);
-    assert(widescreen_plan.physical_width <= 1920.0F);
-    assert(widescreen_plan.physical_height > 1079.0F);
-    assert(widescreen_plan.physical_height <= 1080.0F);
-    assert(pal4::inject::UiLogicalToPhysical(
-        widescreen_plan,
-        533.5F,
-        300.0F,
-        &physical_x,
-        &physical_y));
-    assert(physical_x > 959.0F && physical_x < 961.0F);
-    assert(physical_y > 539.0F && physical_y < 541.0F);
-    assert(pal4::inject::PhysicalToUiLogical(
-        widescreen_plan,
-        physical_x,
-        physical_y,
-        &logical_x,
-        &logical_y));
-    assert(logical_x > 533.49F && logical_x < 533.51F);
-    assert(logical_y > 299.99F && logical_y < 300.01F);
-}
-
-void TestCeguiDynamicFontResyncMath() {
-    assert(pal4::inject::IsKnownDynamicUiFont("system"));
-    assert(pal4::inject::IsKnownDynamicUiFont("SystemBold"));
-    assert(pal4::inject::IsKnownDynamicUiFont("DIALOG_SIMSUN"));
-    assert(!pal4::inject::IsKnownDynamicUiFont("unknown_font"));
-
-    assert(
-        pal4::inject::CanonicalKnownDynamicUiFontName("system") ==
-        std::string_view("system"));
-    assert(
-        pal4::inject::CanonicalKnownDynamicUiFontName("SystemBold") ==
-        std::string_view("systemBold"));
-    assert(
-        pal4::inject::CanonicalKnownDynamicUiFontName("dialog_simsun") ==
-        std::string_view("dialog_simsun"));
-
-    const auto target_1920_1080 =
-        pal4::inject::BuildKnownDynamicFontResyncTarget(
-            "system",
-            pal4::inject::BuildCeguiWidescreenPlan(1920, 1080));
-    assert(target_1920_1080.apply);
-    assert(target_1920_1080.native_width == 800.0F);
-    assert(target_1920_1080.native_height == 600.0F);
-    assert(target_1920_1080.notify_width == 1440.0F);
-    assert(target_1920_1080.notify_height == 1080.0F);
-
-    const auto target_1600_900 =
-        pal4::inject::BuildKnownDynamicFontResyncTarget(
-            "systemBold",
-            pal4::inject::BuildCeguiWidescreenPlan(1600, 900));
-    assert(target_1600_900.apply);
-    assert(target_1600_900.native_width == 800.0F);
-    assert(target_1600_900.native_height == 600.0F);
-    assert(target_1600_900.notify_width == 1200.0F);
-    assert(target_1600_900.notify_height == 900.0F);
-
-    const auto target_1024_768 =
-        pal4::inject::BuildKnownDynamicFontResyncTarget(
-            "system",
-            pal4::inject::BuildCeguiWidescreenPlan(1024, 768));
-    assert(!target_1024_768.apply);
-    assert(target_1024_768.notify_width == 800.0F);
-    assert(target_1024_768.notify_height == 600.0F);
-
-    const auto dialog_target_1920_1080 =
-        pal4::inject::BuildKnownDynamicFontResyncTarget(
-            "dialog_simsun",
-            pal4::inject::BuildCeguiWidescreenPlan(1920, 1080));
-    assert(dialog_target_1920_1080.apply);
-    assert(dialog_target_1920_1080.native_width == 800.0F);
-    assert(dialog_target_1920_1080.native_height == 600.0F);
-    assert(dialog_target_1920_1080.notify_width == 1440.0F);
-    assert(dialog_target_1920_1080.notify_height == 1080.0F);
 }
 
 void TestCrashCaptureHelpers() {
@@ -3479,8 +2927,6 @@ void MaybeRunIntegrationSmoke() {
 }  // namespace
 
 int main() {
-    pal4::inject::PublishFeatureInterface(PAL4_FEATURE_WIDESCREEN_V1,
-        &pal4::inject::LegacyWidescreenImplementation());
     ConfigureNonInteractiveCrashDialogs();
     TestResolveRuntimeAddress();
     TestMainMenuBrandingPlan();
@@ -3499,10 +2945,11 @@ int main() {
     TestInheritedScriptModeOverride();
     TestInjectFeatureCatalog();
     TestInjectSettingsRoundTrip();
+    TestLegacyVrSettings();
     TestGamepadLogic();
     TestGamepadTradeMenuNavigation();
     TestGamepadCombatSubstitution();
-    TestFieldSaveMenuLayoutAndInput();
+    TestFieldSaveMenuInput();
     TestGiTalkVoiceVolume();
     TestBorderlessWindowPlan();
     TestProtocolRoundTrip();
@@ -3514,12 +2961,7 @@ int main() {
     TestInputQueue();
     TestRuntimeEventLog();
     TestLauncherNaming();
-    TestCameraPitchUnlockPatchMetadata();
-    TestCameraPitchGuardMath();
     TestCameraYawGuardScope();
-    TestFourPartyStatusCardLayout();
-    TestCeguiWidescreenPlanMath();
-    TestCeguiDynamicFontResyncMath();
     TestCrashCaptureHelpers();
     TestBugReportHelpers();
     TestAspectRatioLayoutMath();

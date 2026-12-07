@@ -1,6 +1,5 @@
 #pragma once
 #include "pal4inject/types.h"
-#include "pal4inject/vr_math.h"
 #include "pal4inject/vr_settings.h"
 #include <map>
 #include <string>

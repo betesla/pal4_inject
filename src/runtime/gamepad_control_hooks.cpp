@@ -1,6 +1,5 @@
 #include "gamepad_control_hooks.h"
 
-#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cmath>
@@ -13,10 +12,11 @@
 #endif
 #include <windows.h>
 
+#include "feature_providers.h"
 #include "gamepad_runtime.h"
 #include "gamepad_host_bridge.h"
 #include "hook_logging.h"
-#include "pal4inject/camera_pitch_guard.h"
+#include "pal4inject/angle_math.h"
 #include "pal4inject/ida_addresses.h"
 #include "runtime_state.h"
 
@@ -55,8 +55,6 @@ constexpr std::ptrdiff_t kPlayerPositionOffset = 172;
 constexpr std::ptrdiff_t kPlayerRotationOffset = 160;
 constexpr std::ptrdiff_t kPlayerYawOffset = 164;
 constexpr std::ptrdiff_t kPlayerAnimationOffset = 368;
-constexpr float kGamepadTurnSpeedDegreesPerSecond = 360.0F;
-constexpr float kGamepadWalkTurnThresholdDegrees = 20.0F;
 constexpr std::uint32_t kMainLoopTailFollowReturnA = 0x42498F;
 constexpr std::uint32_t kMainLoopTailFollowReturnB = 0x424A4A;
 constexpr std::uint32_t kMainLoopTailYawReturnA = 0x4249A4;
@@ -133,15 +131,10 @@ void UpdateModernCamera(
         return;
     }
 
-    const auto& state = GetRuntimeState();
-    const float sensitivity = CurrentGamepadSettings().sensitivity;
-    const float safe_delta = std::isfinite(delta_seconds)
-        ? std::clamp(delta_seconds, 0.0F, 0.1F)
-        : 0.0F;
-    if (camera_active && safe_delta > 0.0F) {
-        const float yaw_direction = CurrentGamepadSettings().invert_x ? 1.0F : -1.0F;
-        g_controlled_camera_yaw = NormalizeAngle360(
-            g_controlled_camera_yaw + stick.x * sensitivity * safe_delta * yaw_direction);
+    Pal4GamepadCameraDeltaV1 delta{};
+    const bool aim = camera_active && PlanGamepadCamera(stick.x, stick.y, delta_seconds, delta);
+    if (aim) {
+        g_controlled_camera_yaw = NormalizeAngle360(g_controlled_camera_yaw + delta.yaw);
     }
 
     // PAL4's camera setters synchronously reach Camera_UpdateMatrix. Keep the
@@ -150,10 +143,9 @@ void UpdateModernCamera(
     g_camera_yaw_guard.Arm(camera, g_controlled_camera_yaw);
     set_yaw(camera, g_controlled_camera_yaw, 1);
 
-    if (camera_active && safe_delta > 0.0F) {
-        const float pitch_direction = CurrentGamepadSettings().invert_y ? 1.0F : -1.0F;
-        const float pitch = ClampCameraPitchAngle(
-            camera[16] + stick.y * sensitivity * safe_delta * pitch_direction);
+    const auto* gamepad = GamepadProvider();
+    if (gamepad && aim) {
+        const float pitch = gamepad->clamp_camera_pitch(camera[16] + delta.pitch);
         set_pitch(camera, pitch, 1);
     }
     g_camera_yaw_guard.Disarm();
@@ -307,23 +299,14 @@ int __fastcall Hook_PlayerControlUpdate(
     }
 
     const auto* const player_bytes = static_cast<const unsigned char*>(player);
-    const auto turn_tuning = BuildGamepadTurnTuning(
+    const auto tuning = PlanGamepadMovement(
         *reinterpret_cast<const float*>(player_bytes + kPlayerYawOffset),
         direction[0],
         direction[2],
-        delta_seconds,
-        kGamepadTurnSpeedDegreesPerSecond,
-        kGamepadWalkTurnThresholdDegrees);
-    direction[0] = turn_tuning.direction_x;
-    direction[2] = turn_tuning.direction_z;
-
-    auto tuning = BuildGamepadMovementTuning(
         controls.movement.magnitude,
-        CurrentGamepadSettings().run_threshold,
-        CurrentGamepadSettings().fast_run_threshold);
-    if (turn_tuning.use_walk_animation) {
-        tuning = {0, 0.4F, 1.0F};
-    }
+        delta_seconds);
+    direction[0] = tuning.direction_x;
+    direction[2] = tuning.direction_z;
     const int movement_mode = tuning.mode;
     const int current_mode = *reinterpret_cast<const int*>(
         static_cast<const unsigned char*>(self) + 40);
@@ -383,11 +366,10 @@ int __fastcall Hook_MainCameraTailFollowUpdate(
     const bool replacement_active =
         mode == HookMode::replace_with_fallback ||
         mode == HookMode::replace_strict;
-    const bool suppress = ShouldSuppressGamepadCameraAutoRecenter(
+    const bool suppress = ShouldSuppressGamepadRecenter(
         replacement_active,
         main_loop_auto_recenter_stage,
         state.GamepadEnabled(),
-        CurrentGamepadSettings().modern,
         g_camera_yaw_tracking && tracked_camera);
     if (suppress) {
         // The original routine returns zero and clears this interpolation
@@ -448,11 +430,10 @@ void __fastcall Hook_FlushMainCameraTailYaw(
     const bool replacement_active =
         mode == HookMode::replace_with_fallback ||
         mode == HookMode::replace_strict;
-    const bool suppress = ShouldSuppressGamepadCameraAutoRecenter(
+    const bool suppress = ShouldSuppressGamepadRecenter(
         replacement_active,
         main_loop_auto_recenter,
         state.GamepadEnabled(),
-        CurrentGamepadSettings().modern,
         g_camera_yaw_tracking);
     if (suppress) {
         const std::uint32_t sequence = ++g_suppressed_tail_yaw_calls;
@@ -488,8 +469,7 @@ int __cdecl Hook_SetCameraModeScript(char* const arguments) {
     // gameplay controls. Re-acquire yaw from the resulting camera pose after
     // control returns instead of restoring a pre-cutscene angle.
     ResetCameraYawTracking();
-    if (!state.GamepadEnabled() || !CurrentGamepadSettings().modern ||
-        !CurrentGamepadSettings().preserve_camera) {
+    if (!state.GamepadEnabled() || !ShouldPreserveGamepadScriptCamera()) {
         return g_original_set_camera_mode_script(arguments);
     }
 
@@ -569,7 +549,7 @@ bool CycleGamepadCameraDistance() {
         return false;
     }
     const float current = camera[18];
-    const float target = SelectNextGamepadCameraDistance(
+    const float target = PlanGamepadCameraDistance(
         current,
         mode_default);
     const int result = set_distance(camera, target, 1);

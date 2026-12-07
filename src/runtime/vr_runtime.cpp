@@ -1,6 +1,6 @@
 #include "vr_runtime.h"
 
-#include "../official/steamvr/render_adapter.h"
+#include "vr_render_bridge.h"
 #include "feature_providers.h"
 #include "input_hooks.h"
 #include "mod_overlay.h"

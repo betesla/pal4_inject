@@ -11,7 +11,7 @@
 
 #include "cegui_bindings.h"
 #include "input_hooks.h"
-#include "pal4inject/cegui_widescreen.h"
+#include "pal4inject/ui_coordinate_space.h"
 #include "pal4inject/ida_addresses.h"
 #include "runtime_state.h"
 

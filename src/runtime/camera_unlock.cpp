@@ -11,7 +11,7 @@ bool ApplyCameraPitchUnlockPatch(std::string* error) {
     auto& state = GetRuntimeState();
     const bool ok = provider->install_camera_pitch(state.MainModuleBase(), message, sizeof(message)) != 0;
     if (error) *error = message;
-    if (ok) state.AppendEventLog("camera_pitch_unlock_patch=1 range=+/-89 vertical_scale=horizontal");
+    if (ok) state.AppendEventLog("camera_pitch_unlock_patch=1");
     return ok;
 }
 

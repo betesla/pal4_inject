@@ -146,50 +146,6 @@ bool FullscreenLogicalToPhysical(
     return true;
 }
 
-bool BattleOverlayLogicalToPhysical(
-    const UiViewportPlan& plan,
-    const float logical_x,
-    const float logical_y,
-    float* const out_x,
-    float* const out_y) noexcept {
-    if (!out_x || !out_y || plan.scale_x <= 0.0F || plan.scale_y <= 0.0F ||
-        plan.width <= 0 || plan.height <= 0 ||
-        plan.logical_width <= 0.0F || plan.logical_height <= 0.0F) {
-        return false;
-    }
-
-    // Combat world-space floating text/images (kCombatWorldText / kCombatWorldImage)
-    // project 3D actor coordinates to physical screen pixels (0..width, 0..height),
-    // then ConvertUIFrameCoordinates (0x4BFDB0 -> 0x412320) scales them into the
-    // legacy 800x600 space via (800/width, 600/height). Because RenderTextAndImage
-    // draws through the CEGUI renderer (which maps UI logical coords via
-    // x * scale_x + physical_origin_x), recover the projected physical pixel first
-    // and map it into active UI logical coordinates.
-    const float projected_px =
-        logical_x * (static_cast<float>(plan.width) / plan.logical_width);
-    const float projected_py =
-        logical_y * (static_cast<float>(plan.height) / plan.logical_height);
-    return PhysicalToUiLogical(plan, projected_px, projected_py, out_x, out_y);
-}
-
-bool CombatResultOverlayLogicalToUiLogical(
-    const UiViewportPlan& plan,
-    const float logical_x,
-    const float logical_y,
-    float* const out_x,
-    float* const out_y) noexcept {
-    if (!out_x || !out_y) {
-        return false;
-    }
-
-    // These self-rendered combat result images are still drawn by the CEGUI
-    // renderer, so keep them in active UI logical space. They only need the
-    // legacy 800x600 coordinate to be recentered into the active logical rect.
-    *out_x = logical_x + plan.logical_horizontal_padding;
-    *out_y = logical_y + plan.logical_vertical_padding;
-    return true;
-}
-
 bool ProjectedScreenToUiLogical(
     const UiViewportPlan& plan,
     const float projected_x,

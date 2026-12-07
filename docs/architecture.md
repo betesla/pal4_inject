@@ -53,8 +53,8 @@
     - 公共 enum / struct string conversion
   - `hook_inventory.cpp`
     - IDA-backed hook metadata
-  - `camera_pitch_guard.cpp`
-    - second-angle 归一化与绝对安全区夹紧
+  - `include/pal4inject/angle_math.h`
+    - 游戏镜头角度归一化；俯仰范围与补丁由 SDL 手柄 MOD 实现，宿主调用其接口。
   - `cegui_font_resync.cpp`
     - 已知 dynamic UI 字体识别与目标字体分辨率计算
   - `ui_coordinate_space.cpp`
@@ -141,7 +141,7 @@
     - `SetProperties_4C2550` 保留为纯透传 hook，不再承载战斗坐标修正
     - `RenderTextAndImage` 当前只负责 battle 自绘共享 sink 的位置投影
     - `ui_showCombatHint / ui_showCombatHint2` 浮动提示窗居中修正
-  - `src/official/widescreen/` / `ui_layout_runtime.cpp`
+  - [宽屏 MOD](https://gitee.com/betesla/pal4plus-mods/tree/host-v2) / `src/runtime/ui_layout_runtime.cpp`
     - 宽屏 DLL 决定投影是否启用、哪些界面保留黑边、小地图位置、战斗自绘元素投影、鼠标坐标及动态字体缩放目标。宿主枚举可见窗口、调用引擎接口和提交绘制。
     - 宽屏 DLL 在游戏 UI 布局事件的 `AFTER` 阶段通过路径读写子窗口。与同相位的其他布局 MOD 按玩家排序执行。窗口出现时记录位置、尺寸、最大尺寸和父级裁剪状态，布局关闭时恢复。
     - 宿主按路径读取活动 `GUISheet` 的实际几何。宽屏停用时仍可读写原生 UI，事件报告当前根窗口的尺寸，补偿为零。窗口和事件代号过期后，写入会失败。

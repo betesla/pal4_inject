@@ -3,115 +3,40 @@
   "update_base_url": "https://gitee.com/betesla/pal4plus-mods/raw/host-v2/feeds/",
   "mods": [
     {
-      "id": "pal4plus.widescreen", "feature": "widescreen", "name": "宽屏与 HUD", "version": "1.3.0",
-      "native_output": "pal4mod_widescreen.dll",
-      "required_hooks": ["process_ui_event", "cegui_renderer_constructor_2", "cegui_system_initialize",
-        "load_font_file", "setup_minimap_texture", "combat_console_set_image_position",
-        "combat_console_set_image_position_2", "ui_show_combat_result", "render_text_and_image"],
-      "feedback": {"url": "https://github.com/betesla/pal4_inject/issues", "description": "反馈时请附上 MOD 名称、版本和复现步骤。"},
-      "description": "在宽屏下保持游戏界面比例，调整 HUD、小地图、战斗提示和字体布局。",
+      "id": "pal4plus.widescreen",
+      "feature": "widescreen",
+      "version": "1.3.1",
       "default_enabled": true
     },
     {
-      "id": "pal4plus.graphics", "feature": "graphics", "name": "画面设置", "version": "1.3.0",
-      "native_output": "pal4mod_graphics.dll",
-      "required_hooks": ["d3d9_set_present_parameters", "gi_play_movie",
-        "bink_player_open_video", "bink_player_update_and_render"],
-      "feedback": {"url": "https://github.com/betesla/pal4_inject/issues", "description": "反馈时请附上 MOD 名称、版本和复现步骤。"},
-      "description": "调整抗锯齿与 Bink 过场显示方式。",
-      "default_enabled": false,
-      "panel": [{"title": "显示", "fields": [
-        {"id": "msaa_level", "label": "抗锯齿 MSAA", "type": "enum", "default": "off", "options": [
-          {"value": "off", "label": "关闭"}, {"value": "2x", "label": "2×"},
-          {"value": "4x", "label": "4×"}, {"value": "8x", "label": "8×"}
-        ]},
-        {"id": "bink_scaling_mode", "label": "过场视频", "type": "enum", "default": "fit", "options": [
-          {"value": "fit", "label": "保持完整画面"}, {"value": "fill_width_crop", "label": "填满宽度"}
-        ]}
-      ]}]
-    },
-    {
-      "id": "pal4plus.gamepad", "feature": "gamepad", "name": "SDL 手柄", "version": "1.3.0",
-      "native_output": "pal4mod_gamepad.dll",
-      "required_hooks": ["process_ui_event", "simulate_key_press_and_release",
-        "ui_frame_manager_set_cursor", "player_control_update", "main_camera_tail_follow_update",
-        "flush_main_camera_tail_yaw", "set_camera_mode_script", "camera_update_matrix"],
-      "feedback": {"url": "https://github.com/betesla/pal4_inject/issues", "description": "反馈时请附上 MOD 名称、版本和复现步骤。"},
-      "description": "支持 SDL 手柄、摇杆移动、战斗导航与鼠标切换。右摇杆镜头俯仰范围更宽，接近垂直时防止翻转。",
-      "default_enabled": true,
-      "patch_ranges": [
-        {"build": "pal4_rw_11", "rva": 150527, "size": 3},
-        {"build": "pal4_rw_11", "rva": 150554, "size": 6},
-        {"build": "pal4_rw_11", "rva": 150673, "size": 6},
-        {"build": "pal4_rw_11", "rva": 150709, "size": 6},
-        {"build": "pal4_rw_11", "rva": 150727, "size": 6}
-      ],
-      "panel": [{"title": "输入与视角", "fields": [
-        {"id": "modern_controls", "label": "连续摇杆方向", "type": "bool", "default": true},
-        {"id": "invert_camera_x", "label": "反转视角 X 轴", "type": "bool", "default": false},
-        {"id": "invert_camera_y", "label": "反转视角 Y 轴", "type": "bool", "default": false},
-        {"id": "camera_sensitivity", "label": "镜头灵敏度", "type": "slider", "min": 20.0, "max": 360.0, "step": 1.0, "default": 120.0},
-        {"id": "run_threshold", "label": "跑步阈值", "type": "slider", "min": 0.05, "max": 0.95, "step": 0.01, "default": 0.62},
-        {"id": "fast_run_threshold", "label": "快跑阈值", "type": "slider", "min": 0.06, "max": 1.0, "step": 0.01, "default": 0.88},
-        {"id": "preserve_free_camera", "label": "保持自由视角", "type": "bool", "default": false}
-      ]}]
-    },
-    {
-      "id": "pal4plus.dialogue_volume", "feature": "dialogue_volume", "name": "对白音量", "version": "1.3.0",
-      "native_output": "pal4mod_dialogue_volume.dll",
-      "required_hooks": ["gi_talk", "audio_system_play_music"],
-      "feedback": {"url": "https://github.com/betesla/pal4_inject/issues", "description": "反馈时请附上 MOD 名称、版本和复现步骤。"},
-      "description": "为对白配音设置独立音量倍率。",
-      "default_enabled": false,
-      "panel": [{"title": "配音", "fields": [
-        {"id": "volume", "label": "对白音量（%）", "type": "slider", "min": 0, "max": 300, "step": 5, "default": 100, "live": true}
-      ]}]
-    },
-    {
-      "id": "pal4plus.cs_scripts", "feature": "cs_scripts", "name": "CS 文本脚本", "version": "1.3.0",
-      "native_output": "pal4mod_cs_scripts.dll",
-      "required_hooks": [],
-      "feedback": {"url": "https://github.com/betesla/pal4_inject/issues", "description": "反馈时请附上 MOD 名称、版本和复现步骤。"},
-      "description": "随包提供仙剑四剧情和系统文本脚本。启用后，下次启动游戏时切换为 CS 模式。",
-      "script_source": {
-        "repository": "https://github.com/betesla/pal4_descripts",
-        "revision": "cbfd97d37eb768715091ccf0abd761cc4422f4bc",
-        "archive_sha256": "d4ff37c05d3f4515e73f838730f95d96bf22366e49e46e8cb542742f97b7ddc7"
-      },
+      "id": "pal4plus.graphics",
+      "feature": "graphics",
+      "version": "1.3.0",
       "default_enabled": false
     },
     {
-      "id": "pal4plus.steamvr", "feature": "steamvr", "name": "SteamVR 第三人称", "version": "1.3.0",
-      "native_output": "pal4mod_steamvr.dll",
-      "required_hooks": ["process_ui_event", "simulate_key_press_and_release",
-        "ui_frame_manager_set_cursor", "player_control_update", "main_camera_tail_follow_update",
-        "flush_main_camera_tail_yaw", "set_camera_mode_script", "vr_world_draw", "vr_ui_draw",
-        "vr_shutdown", "vr_minimap_draw", "vr_screen_effect_draw", "vr_sampler_state",
-        "vr_camera_task_init"],
-      "feedback": {"url": "https://github.com/betesla/pal4_inject/issues", "description": "反馈时请附上 MOD 名称、版本和复现步骤。"},
-      "description": "探索时双眼立体与头部跟踪，菜单、战斗和过场使用虚拟大屏。",
-      "default_enabled": false,
-      "panel": [
-        {"title": "眼部渲染", "fields": [
-          {"id": "render_scale", "label": "渲染倍率", "type": "slider", "min": 0.5, "max": 1.5, "step": 0.05, "default": 1.0},
-          {"id": "msaa_samples", "label": "MSAA 采样", "type": "enum", "default": 4, "options": [
-            {"value": 0, "label": "关闭"}, {"value": 2, "label": "2×"}, {"value": 4, "label": "4×"}, {"value": 8, "label": "8×"}
-          ]},
-          {"id": "anisotropy", "label": "各向异性过滤", "type": "enum", "default": 16, "options": [
-            {"value": 1, "label": "关闭"}, {"value": 2, "label": "2×"}, {"value": 4, "label": "4×"},
-            {"value": 8, "label": "8×"}, {"value": 16, "label": "16×"}
-          ]},
-          {"id": "gpu_transfer", "label": "GPU 纹理传输", "type": "bool", "default": true}
-        ]},
-        {"title": "视角与大屏", "fields": [
-          {"id": "world_scale", "label": "每米游戏单位", "type": "slider", "min": 1.0, "max": 1000.0, "step": 1.0, "default": 50.0},
-          {"id": "max_head_translation", "label": "头部位移上限（米）", "type": "slider", "min": 0.0, "max": 2.0, "step": 0.05, "default": 0.5},
-          {"id": "panel_distance", "label": "大屏距离（米）", "type": "slider", "min": 0.5, "max": 5.0, "step": 0.1, "default": 2.0},
-          {"id": "panel_width", "label": "大屏宽度（米）", "type": "slider", "min": 0.5, "max": 6.0, "step": 0.1, "default": 2.4},
-          {"id": "lock_story_camera", "label": "锁定剧情镜头", "type": "bool", "default": true},
-          {"id": "snap_story_camera", "label": "快速切换剧情镜头", "type": "bool", "default": true}
-        ]}
-      ]
+      "id": "pal4plus.gamepad",
+      "feature": "gamepad",
+      "version": "1.3.0",
+      "default_enabled": true
+    },
+    {
+      "id": "pal4plus.dialogue_volume",
+      "feature": "dialogue_volume",
+      "version": "1.3.0",
+      "default_enabled": false
+    },
+    {
+      "id": "pal4plus.cs_scripts",
+      "feature": "cs_scripts",
+      "version": "1.3.0",
+      "default_enabled": false
+    },
+    {
+      "id": "pal4plus.steamvr",
+      "feature": "steamvr",
+      "version": "1.3.0",
+      "default_enabled": false
     }
   ]
 }

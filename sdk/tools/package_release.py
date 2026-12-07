@@ -1,25 +1,21 @@
 #!/usr/bin/env python3
-"""Build PAL4Plus host packages, individual official MODs, and the author SDK."""
+"""Build PAL4Plus host packages and the author SDK from signed MOD inputs."""
 # SPDX-License-Identifier: MIT
 import argparse
 import ctypes
 import hashlib
 from ctypes import wintypes
 import json
-import os
 from pathlib import Path
 import re
 import shutil
 import sys
 from tempfile import TemporaryDirectory
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 sys.dont_write_bytecode = True
 from export_reference import ORIGINAL_SHA256, make_reference
-from p4mod import (
-    CS_SCRIPT_DIRECTORY, VERSION, create_package, inspect_package, json_bytes, public_key_from_private, sha256_file,
-    signature_for, validate_manifest, validate_x86_dll, verify_signature,
-)
+from p4mod import VERSION, inspect_package, json_bytes, sha256_file
 
 
 HOST_BINARIES = {
@@ -33,10 +29,9 @@ NOTICE_FILES = (
     ("nlohmann/json", "third_party/nlohmann/LICENSE.MIT"),
     ("SDL", "third_party/sdl/LICENSE.txt"),
 )
-CS_GAME_SCRIPTS = tuple(
-    [f"M{number:02d}.cs" for number in range(1, 21)] +
-    [f"Q{number:02d}.cs" for number in range(1, 15)] +
-    ["Music.cs", "script.cs", "worldMap.cs"]
+OFFICIAL_SIGNING_KEY = (
+    "b31e6e077eace6cd1d2460587124428a08ad6ea9929cb2640d587d93efbc163483"
+    "f0177af6da5818313bad5fbae5a68d00035575a79c9f4d6720f4adb44daa7b"
 )
 
 
@@ -132,71 +127,6 @@ def build_host(root, binaries, destination, version, notes, game_exe, official_m
     return package
 
 
-def official_manifests(root):
-    definition = json.loads((root / "mods/official.json").read_text(encoding="utf-8"))
-    if definition.get("schema") != 1:
-        raise ValueError("Unsupported official MOD catalog schema.")
-    updates = definition["update_base_url"]
-    ids = set()
-    for item in definition["mods"]:
-        manifest = {
-            "schema": 1, "kind": "official", "author": "北风7P", "homepage": "https://space.bilibili.com/109801988",
-            "supports": ["pal4_rw_11"], "conflicts": [], **item,
-        }
-        if manifest["kind"] != "official":
-            raise ValueError(f"Recommended catalog entry must be official: {manifest['id']}")
-        feature = manifest.get("feature", "")
-        from_build = manifest.pop("native_output", None)
-        if from_build != f"pal4mod_{feature}.dll":
-            raise ValueError(f"{manifest['id']} must use native_output pal4mod_{feature}.dll.")
-        manifest["entry"] = f"bin/{feature}.dll"
-        validate_manifest(manifest)
-        mod_id = manifest["id"]
-        manifest["update_url"] = f"{updates}{mod_id}/update.json"
-        if mod_id in ids:
-            raise ValueError(f"Repeated official MOD: {mod_id}")
-        ids.add(mod_id)
-        yield manifest, from_build
-
-
-def check_cs_script_archive(manifest, source_archive):
-    source = manifest["script_source"]
-    if source_archive is None or not source_archive.is_file():
-        raise ValueError("Supply --cs-scripts-archive with the pinned archive from " +
-                         f"{source['repository']}/archive/{source['revision']}.zip")
-    if sha256_file(source_archive) != source["archive_sha256"]:
-        raise ValueError("CS script archive SHA-256 does not match mods/official.json.")
-
-
-def stage_cs_scripts(manifest, source_archive, payload):
-    check_cs_script_archive(manifest, source_archive)
-    prefix = f"pal4_descripts-{manifest['script_source']['revision']}/script/"
-    destination = payload / CS_SCRIPT_DIRECTORY
-    destination.mkdir(parents=True)
-    with ZipFile(source_archive) as archive:
-        for name in CS_GAME_SCRIPTS:
-            with archive.open(prefix + name) as source, (destination / name).open("wb") as script:
-                shutil.copyfileobj(source, script)
-
-
-def prepare_official_mods(root, binaries, private_key, cs_scripts_archive=None):
-    if not private_key:
-        raise ValueError("Official adapters require --official-key or PAL4PLUS_OFFICIAL_KEY_FILE.")
-    mods = []
-    for manifest, from_build in official_manifests(root):
-        native_binary = binaries / from_build
-        if not native_binary.is_file():
-            raise ValueError(f"Configured official adapter DLL is missing: {native_binary}")
-        if manifest["feature"] == "cs_scripts":
-            check_cs_script_archive(manifest, cs_scripts_archive)
-        validate_x86_dll(native_binary)
-        mods.append((manifest, native_binary))
-    probe = b"PAL4Plus official release key preflight"
-    signing_key = public_key_from_private(private_key).hex()
-    verify_signature(probe, signature_for(probe, private_key), signing_key)
-    return mods
-
-
 def pack_default_bundle(package, packages):
     with ZipFile(package, "w", ZIP_DEFLATED) as archive:
         archive.writestr("bundle.json", json_bytes({"schema": 1, "packages": [p.name for p in packages]}))
@@ -204,47 +134,35 @@ def pack_default_bundle(package, packages):
             archive.write(path, path.name)
 
 
-def build_official_packages(root, destination, mods, private_key, cs_scripts_archive=None):
-    independent = destination / "mods"
-    independent.mkdir(exist_ok=True)
-    packages = []
-    for manifest, native_binary in mods:
-        mod_id = manifest["id"]
-        path = independent / f"{mod_id}-{manifest['version']}.p4mod.zip"
-        with TemporaryDirectory(prefix="pal4mod-payload-") as stage:
-            stage_path = Path(stage)
-            binary_dir = stage_path / "bin"
-            binary_dir.mkdir()
-            shutil.copyfile(native_binary, stage_path / manifest["entry"])
-            if manifest["feature"] == "cs_scripts":
-                stage_cs_scripts(manifest, cs_scripts_archive, stage_path)
-            elif manifest["feature"] == "steamvr":
-                shutil.copyfile(root / "third_party/openvr/bin/win32/openvr_api.dll",
-                                binary_dir / "openvr_api.dll")
-                shutil.copyfile(root / "third_party/openvr/LICENSE", binary_dir / "OPENVR_LICENSE.txt")
-            create_package(manifest, stage_path, path, private_key)
-        packages.append(path)
-    return packages
-
-
 def reuse_official_packages(root, source, destination):
+    definition = json.loads((root / "mods/official.json").read_text(encoding="utf-8"))
+    if definition.get("schema") != 1 or not definition.get("mods"):
+        raise ValueError("Unsupported or empty official MOD selection.")
     independent = destination / "mods"
-    independent.mkdir(exist_ok=True)
-    packages = []
-    for manifest, _ in official_manifests(root):
-        mod_id = manifest["id"]
-        filename = f"{mod_id}-{manifest['version']}.p4mod.zip"
+    verified = []
+    ids = set()
+    for item in definition["mods"]:
+        mod_id, version, feature = item["id"], item["version"], item["feature"]
+        if mod_id in ids:
+            raise ValueError(f"Repeated official MOD: {mod_id}")
+        ids.add(mod_id)
+        filename = f"{mod_id}-{version}.p4mod.zip"
         original = source / mod_id / filename
         if not original.is_file():
             original = source / filename
         actual = inspect_package(original)
-        if any(actual.get(key) != value for key, value in manifest.items()):
-            raise ValueError(f"The published package does not match the official MOD definition: {filename}")
-        if manifest["feature"] == "cs_scripts":
-            packaged_files = {file["path"] for file in actual["files"]}
-            if not all(CS_SCRIPT_DIRECTORY + name in packaged_files for name in CS_GAME_SCRIPTS):
-                raise ValueError(f"The published CS package is missing bundled scripts: {filename}")
-        target = independent / filename
+        expected = {
+            "id": mod_id, "version": version, "feature": feature, "kind": "official",
+            "entry": f"bin/{feature}.dll", "public_key": OFFICIAL_SIGNING_KEY,
+            "default_enabled": item["default_enabled"],
+            "update_url": f"{definition['update_base_url']}{mod_id}/update.json",
+        }
+        if any(actual.get(key) != value for key, value in expected.items()):
+            raise ValueError(f"The signed package does not match the host's MOD selection: {filename}")
+        verified.append((original, independent / filename))
+    independent.mkdir(exist_ok=True)
+    packages = []
+    for original, target in verified:
         if original.resolve() != target.resolve():
             shutil.copyfile(original, target)
         packages.append(target)
@@ -292,12 +210,8 @@ def main():
     parser.add_argument("--reference-root", type=Path, required=True)
     parser.add_argument("--build-id")
     parser.add_argument("--notes", type=Path)
-    parser.add_argument("--official-key", type=Path, default=os.environ.get("PAL4PLUS_OFFICIAL_KEY_FILE"),
-                        help="Local private P-256 key file for configured official adapter DLLs")
-    parser.add_argument("--official-packages", type=Path,
-                        help="Directory of previously published official packages to reuse byte for byte")
-    parser.add_argument("--cs-scripts-archive", type=Path,
-                        help="Pinned pal4_descripts source ZIP for building new official packages")
+    parser.add_argument("--official-packages", required=True, type=Path,
+                        help="Directory of separately built and signed official MOD packages")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     version = args.version
@@ -316,24 +230,15 @@ def main():
     missing = [path for path in HOST_BINARIES.values() if not (binaries / path).is_file()]
     if missing:
         parser.error("Build the host before packaging. Missing: " + ", ".join(missing))
-    try:
-        game_exe = verified_game_executable(args.game_exe)
-        if not args.official_packages:
-            private_key = args.official_key.read_bytes() if args.official_key else None
-            official_mods = prepare_official_mods(root, binaries, private_key, args.cs_scripts_archive)
-    except (OSError, ValueError) as error:
-        parser.error(str(error))
     destination = args.destination.resolve()
     destination.mkdir(parents=True, exist_ok=True)
     notes = args.notes.read_text(encoding="utf-8-sig") if args.notes else ""
     try:
-        if args.official_packages:
-            packages = reuse_official_packages(root, args.official_packages, destination)
-        else:
-            packages = build_official_packages(root, destination, official_mods, private_key, args.cs_scripts_archive)
+        game_exe = verified_game_executable(args.game_exe)
+        packages = reuse_official_packages(root, args.official_packages, destination)
         print(build_host(root, binaries, destination, version, notes, game_exe, packages))
         print(build_host(root, binaries, destination, version, notes, game_exe, pure_variant=True))
-    except (OSError, ValueError) as error:
+    except (BadZipFile, KeyError, OSError, ValueError) as error:
         parser.error(str(error))
     print(build_sdk(root, args.reference_root.resolve(), destination, version, args.build_id))
 

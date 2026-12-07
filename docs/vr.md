@@ -1,25 +1,12 @@
 # SteamVR 第三人称模式
 
-PAL4Plus v0.2.8 集成了此前发布的 SteamVR 第三人称预览版。探索场景使用真实双眼投影和头部姿态，可用键鼠或 SDL 支持的标准布局手柄操控。默认关闭，在启动器「其他 MOD」勾选「SteamVR 第三人称」后启动游戏。
+SteamVR 第三人称由 [MOD 仓库](https://gitee.com/betesla/pal4plus-mods/tree/host-v2) 独立构建和发布。探索场景使用真实双眼投影和头部姿态，可用键鼠或 SDL 支持的标准布局手柄操控。默认关闭，在「MOD 管理」启用后启动游戏。
 
 ## 安装与操作
 
 1. 安装头显对应的 PC 驱动，连接头显，在 SteamVR 中确认定位正常。
-2. 安装包包含启动器、运行库和 **x86** OpenVR loader，目录布局如下。
-
-   ```text
-   游戏目录/
-     PAL4.exe
-     PAL4Plus.exe
-     pal4_inject/
-       runtime.dll
-       cli.exe
-       openvr_api.dll
-       OPENVR_LICENSE.txt
-       vr_probe.exe
-   ```
-
-3. 使用窗口模式、32 位色；桌面可保留 1280×720，VR 默认独立使用 4× MSAA。在「其他 MOD」勾选「SteamVR 第三人称」，然后启动游戏并加载存档。
+2. 从「MOD 管理 → 官方目录」安装 SteamVR 第三人称。x86 OpenVR loader 与许可证随该 MOD 安装，宿主无需另装 VR 运行库。
+3. 使用窗口模式、32 位色；桌面可保留 1280×720，VR 默认独立使用 4× MSAA。启用 SteamVR MOD 后启动游戏并加载存档。
 4. 戴好头显、面向正前方按 **F9** 回正；按 **F11** 在自动模式与强制虚拟大屏之间切换。
    键盘热键需要 PAL4 窗口收到消息；VR 关闭时不占用这些键。
 5. 手柄 A 为确认 / 对话下一步，左摇杆移动，右摇杆调整游戏镜头。
@@ -33,7 +20,7 @@ PAL4Plus v0.2.8 集成了此前发布的 SteamVR 第三人称预览版。探索�
 
 SteamVR 初始化失败时保留桌面画面。连接头显后可按 F9 再尝试初始化。短暂定位丢失时清除旧 VR 画面，恢复定位后继续。
 SteamVR 主动要求应用退出时释放 VR 会话，游戏保留桌面模式；重新进入 VR 需重启游戏。
-不要与另一个 OpenVR 场景程序同时运行；`vr_probe.exe` 也属于场景程序，检测应在游戏启动前运行。
+不要与另一个 OpenVR 场景程序同时运行。`vr_probe.exe` 从 MOD 仓库构建，用于在游戏启动前检测头显；运行时把固定版本的 x86 `openvr_api.dll` 放在探针旁。
 
 ## 画面策略
 
@@ -51,7 +38,7 @@ VR 平移有上限，但没有新增头部碰撞检测：靠墙探头仍可能�
 
 ## 配置
 
-启动器提供 VR 开关。下列进阶字段可在 `pal4_inject/inject_settings.ini` 中调整，保存后重启游戏生效。缺失字段采用默认值，兼容已有 version=11 配置。
+在「MOD 管理」中打开 SteamVR MOD 自己的设置。保存需重启的选项后，下次启动生效。
 
 | 字段 | 默认值 | 合法范围 / 意义 |
 | --- | --- | --- |
@@ -142,7 +129,7 @@ cmake --build build --config Debug --parallel 6
 ctest --test-dir build -C Debug --output-on-failure
 .\build\Debug\pal4_vr_tests.exe --graphics
 .\build\Debug\pal4_vr_tests.exe --gpu
-.\build\Debug\vr_probe.exe
+.\build\Release\vr_probe.exe
 ```
 
 普通 CTest 不要求 SteamVR。可选 `--graphics` 使用真实 D3D9 / D3D11 设备，验证像素、透明度、

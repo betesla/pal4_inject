@@ -18,7 +18,7 @@ cmake --build build --config Release --parallel 8
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-`include/pal4mods` 是公共 C ABI，`src/mods` 管理 MOD 包及共享面板，`src/proxy` 负责转发系统 D3D9，`src/runtime` 提供游戏运行时。下文中的开发诊断命令按需使用。
+`include/pal4mods` 是公共 C ABI，`src/mods` 管理 MOD 包及共享面板，`src/proxy` 负责转发系统 D3D9，`src/runtime` 提供游戏运行时。下文中的开发诊断命令按需使用。 官方 MOD 的源码、测试、构建、打包在 [MOD 仓库](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)；宿主只提供桥接及包管理，不编译 MOD。
 
 ## Agent / Debug CLI
 - 连接方式：

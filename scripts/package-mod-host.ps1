@@ -7,9 +7,7 @@ param(
     [string]$ReferenceRoot,
     [string]$BuildId,
     [string]$Notes,
-    [string]$OfficialKey,
-    [string]$OfficialPackages,
-    [string]$CsScriptsArchive
+    [Parameter(Mandatory = $true)][string]$OfficialPackages
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,13 +21,11 @@ $options = @(
     '--destination', $Destination,
     '--game-exe', $GameExe,
     '--configuration', $Configuration,
-    '--reference-root', $ReferenceRoot
+    '--reference-root', $ReferenceRoot,
+    '--official-packages', $OfficialPackages
 )
 if ($Version) { $options += @('--version', $Version) }
 if ($BuildId) { $options += @('--build-id', $BuildId) }
 if ($Notes) { $options += @('--notes', $Notes) }
-if ($OfficialKey) { $options += @('--official-key', $OfficialKey) }
-if ($OfficialPackages) { $options += @('--official-packages', $OfficialPackages) }
-if ($CsScriptsArchive) { $options += @('--cs-scripts-archive', $CsScriptsArchive) }
 & python @options
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

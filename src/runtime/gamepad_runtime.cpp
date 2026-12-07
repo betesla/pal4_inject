@@ -3,6 +3,8 @@
 #include "feature_providers.h"
 #include "runtime_state.h"
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstring>
 
 namespace pal4::inject {
@@ -60,10 +62,14 @@ const GamepadHostBridge bridge{
     &TryConsumeFourPartyGamepadY, &Shell, &Navigation, &CombatNavigation, &MenuNavigation, &Standalone,
     &CombatAction, &RoleSwitch, &TradeSwitch,
 };
+constexpr std::size_t kRuntimeV1Size = offsetof(GamepadRuntimeExtension, motion);
+constexpr std::size_t kMotionFieldEnd = kRuntimeV1Size + sizeof(const Pal4GamepadMotionPolicyV1*);
+static_assert(kRuntimeV1Size == 60);
+
 const GamepadRuntimeExtension* Runtime() {
     const auto* base = GamepadProvider();
     if (!base) return nullptr;
-    if (base->struct_size < sizeof(GamepadRuntimeExtension)) {
+    if (base->struct_size < kRuntimeV1Size) {
         static bool reported = false;
         if (!reported) {
             GetRuntimeState().SetLastError("gamepad provider lacks runtime extension; update the MOD");
@@ -80,6 +86,15 @@ const GamepadRuntimeExtension* Runtime() {
         installed = api;
     }
     return api;
+}
+
+const Pal4GamepadMotionPolicyV1* Motion() {
+    const auto* api = Runtime();
+    if (!api || api->routing.base.struct_size < kMotionFieldEnd) return nullptr;
+    const auto* motion = api->motion;
+    constexpr std::size_t motion_v1_size = offsetof(Pal4GamepadMotionPolicyV1, preserve_script_camera)
+        + sizeof(decltype(Pal4GamepadMotionPolicyV1::preserve_script_camera));
+    return motion && motion->struct_size >= motion_v1_size ? motion : nullptr;
 }
 }
 GamepadOwnedSettings CurrentGamepadSettings() {
@@ -104,4 +119,58 @@ GamepadModernControlState GetGamepadModernControlState() noexcept {
 void NotifyMouseInputActivity() noexcept { if (const auto* api = Runtime()) api->mouse_activity(); }
 void RefreshGamepadCursorForClient() noexcept { if (const auto* api = Runtime()) api->refresh_cursor(); }
 bool ShouldSuppressNativeCursor() noexcept { if (const auto* api = Runtime()) return api->suppress_cursor(); return false; }
+
+Pal4GamepadMovementPlanV1 PlanGamepadMovement(
+    float yaw, float target_x, float target_z, float magnitude, float delta_seconds) {
+    if (const auto* motion = Motion(); motion && motion->movement) {
+        Pal4GamepadMovementPlanV1 plan{};
+        motion->movement(yaw, target_x, target_z, magnitude, delta_seconds, &plan);
+        return plan;
+    }
+    // Pre-extension MODs rely on the host's original movement policy.
+    const auto turn = BuildGamepadTurnTuning(yaw, target_x, target_z, delta_seconds, 360.0F, 20.0F);
+    const auto settings = CurrentGamepadSettings();
+    const auto pace = turn.use_walk_animation ? GamepadMovementTuning{0, 0.4F, 1.0F}
+        : BuildGamepadMovementTuning(magnitude, settings.run_threshold, settings.fast_run_threshold);
+    return {turn.direction_x, turn.direction_z, pace.mode, pace.speed_multiplier, pace.animation_multiplier};
+}
+
+bool PlanGamepadCamera(float stick_x, float stick_y, float delta_seconds, Pal4GamepadCameraDeltaV1& out) {
+    if (const auto* motion = Motion(); motion && motion->camera) {
+        return motion->camera(stick_x, stick_y, delta_seconds, &out) != 0;
+    }
+    if (!std::isfinite(delta_seconds) || delta_seconds <= 0.0F) return false;
+    const auto settings = CurrentGamepadSettings();
+    const float delta = (std::min)(delta_seconds, 0.1F);
+    out = {stick_x * settings.sensitivity * delta * (settings.invert_x ? 1.0F : -1.0F),
+           stick_y * settings.sensitivity * delta * (settings.invert_y ? 1.0F : -1.0F)};
+    return true;
+}
+
+float PlanGamepadCameraDistance(float current, float mode_default) {
+    if (const auto* motion = Motion(); motion && motion->distance) {
+        return motion->distance(current, mode_default);
+    }
+    return SelectNextGamepadCameraDistance(current, mode_default);
+}
+
+bool ShouldSuppressGamepadRecenter(bool replacement_active, bool auto_recenter,
+                                  bool gamepad_enabled, bool yaw_tracked) {
+    // A policy cannot modify calls classified as observation-only or belonging
+    // to a story camera. The hook owns the native call-site classification.
+    if (!replacement_active || !auto_recenter || !gamepad_enabled || !yaw_tracked) return false;
+    if (const auto* motion = Motion(); motion && motion->suppress_recenter) {
+        return motion->suppress_recenter(replacement_active, auto_recenter, gamepad_enabled, yaw_tracked) != 0;
+    }
+    return ShouldSuppressGamepadCameraAutoRecenter(
+        replacement_active, auto_recenter, gamepad_enabled, CurrentGamepadSettings().modern, yaw_tracked);
+}
+
+bool ShouldPreserveGamepadScriptCamera() {
+    if (const auto* motion = Motion(); motion && motion->preserve_script_camera) {
+        return motion->preserve_script_camera() != 0;
+    }
+    const auto settings = CurrentGamepadSettings();
+    return settings.modern && settings.preserve_camera;
+}
 }
