@@ -13,6 +13,7 @@
 #include <future>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -101,7 +102,7 @@ struct HostStatus {
 
 struct InstallReview {
     std::string prompt;
-    std::function<void(Store&)> install;
+    std::function<void(Store&, const Store::TransferProgress&)> install;
     const char* success;
 };
 
@@ -144,6 +145,17 @@ struct ModSupportWindow {
     std::optional<ModSupportSection> sponsor;
 };
 
+struct TransferStatus {
+    Store::TransferPhase phase;
+    std::uint64_t downloaded;
+    std::uint64_t total;
+};
+
+struct TransferState {
+    std::mutex mutex;
+    std::optional<TransferStatus> status;
+};
+
 struct ModsPage {
     std::filesystem::path executable;
     std::optional<GameFile> game;
@@ -155,6 +167,7 @@ struct ModsPage {
     std::optional<CatalogEntry> author_source;
     OfficialCatalog official;
     std::future<JobResult> job;
+    std::shared_ptr<TransferState> transfer;
     JobKind job_kind = JobKind::operation;
     std::string message;
     std::string edit_id;
@@ -305,6 +318,19 @@ bool BeginJob(ModsPage& page, JobKind kind, const char* progress, Action action)
 }
 
 template<class Action>
+void BeginTransferJob(ModsPage& page, const char* message, Action action) {
+    auto state = std::make_shared<TransferState>();
+    const bool started = BeginJob(page, JobKind::operation, message,
+        [state, action = std::move(action)](Store& store) {
+            return action(store, [state](Store::TransferPhase phase, std::uint64_t downloaded, std::uint64_t total) {
+                std::scoped_lock lock(state->mutex);
+                state->status = TransferStatus{phase, downloaded, total};
+            });
+        });
+    if (started) page.transfer = std::move(state);
+}
+
+template<class Action>
 void Perform(ModsPage& page, Action action, const char* success, bool recheck_updates = false) {
     BeginJob(page, JobKind::operation, "正在保存 MOD 更改…",
         [action = std::move(action), profile = page.game->profile, success, recheck_updates](Store& store) {
@@ -327,6 +353,7 @@ void CollectJob(ModsPage& page, std::filesystem::path& target) {
     } catch (const std::exception& error) {
         result.error = error.what();
     }
+    page.transfer.reset();
     if (page.executable != target) return;
     if (page.job_kind == JobKind::official_catalog) {
         if (result.catalog) page.official.entries = std::move(result.catalog);
@@ -366,7 +393,16 @@ void CollectJob(ModsPage& page, std::filesystem::path& target) {
     page.message = std::move(result.message);
     if (result.review) {
         if (ConfirmModAction(result.review->prompt, L"确认 MOD 作者")) {
-            Perform(page, std::move(result.review->install), result.review->success, true);
+            BeginTransferJob(page, "正在校验 MOD…",
+                [review = std::move(*result.review), profile = page.game->profile]
+                (Store& store, const Store::TransferProgress& progress) {
+                    review.install(store, progress);
+                    JobResult installed;
+                    installed.local = ReadLocalMods(store, profile);
+                    installed.message = review.success;
+                    installed.recheck_updates = true;
+                    return installed;
+                });
         } else {
             page.message = "已取消安装";
         }
@@ -572,7 +608,8 @@ void ImportPackage(ModsPage& page, std::filesystem::path archive) {
             if (!manifest.public_key.empty() && store.PinnedKey(manifest.id) != manifest.public_key) {
                 auto prompt = AuthorPrompt(manifest.author + " · " + manifest.name, manifest.public_key);
                 result.review = InstallReview{std::move(prompt),
-                    [archive, approval = AuthorApproval{manifest.id, manifest.public_key}](Store& target) {
+                    [archive, approval = AuthorApproval{manifest.id, manifest.public_key}]
+                    (Store& target, const Store::TransferProgress&) {
                         target.InstallPackage(archive, approval);
                     }, "MOD 已安装"};
                 return result;
@@ -626,14 +663,47 @@ void DrawInstallActions(ModsPage& page) {
     ImGui::EndDisabled();
 }
 
+void DrawModJobStatus(const ModsPage& page) {
+    std::optional<TransferStatus> transfer;
+    if (page.transfer) {
+        std::scoped_lock lock(page.transfer->mutex);
+        transfer = page.transfer->status;
+    }
+    if (!transfer) {
+        if (!page.message.empty()) ImGui::TextWrapped("%s", page.message.c_str());
+        return;
+    }
+    switch (transfer->phase) {
+    case Store::TransferPhase::downloading: {
+        constexpr double mib = 1024.0 * 1024.0;
+        ImGui::Text("正在下载 MOD：%.2f / %.2f MiB",
+            static_cast<double>(transfer->downloaded) / mib, static_cast<double>(transfer->total) / mib);
+        ImGui::ProgressBar(static_cast<float>(static_cast<double>(transfer->downloaded) / transfer->total));
+        break;
+    }
+    case Store::TransferPhase::verifying:
+        ImGui::TextUnformatted("正在校验 MOD 压缩包…");
+        break;
+    case Store::TransferPhase::extracting:
+        ImGui::TextUnformatted("正在解压并校验 MOD 内容…");
+        break;
+    case Store::TransferPhase::installing:
+        ImGui::TextUnformatted("正在安装 MOD…");
+        break;
+    }
+}
+
 void DownloadCatalogMod(ModsPage& page, const CatalogEntry& entry) {
-    BeginJob(page, JobKind::operation, "正在检查 MOD 作者…", [entry, profile = page.game->profile](Store& store) {
+    BeginTransferJob(page, "正在检查 MOD 作者…",
+        [entry, profile = page.game->profile](Store& store, const Store::TransferProgress& progress) {
         JobResult result;
         if (!entry.public_key.empty() && store.PinnedKey(entry.id) != entry.public_key) {
             result.review = InstallReview{AuthorPrompt(entry.author + " · " + entry.name, entry.public_key),
-                [entry](Store& target) { target.InstallFromCatalog(entry, true); }, "MOD 已安装"};
+                [entry](Store& target, const Store::TransferProgress& report) {
+                    target.InstallFromCatalog(entry, true, report);
+                }, "MOD 已安装"};
         } else {
-            store.InstallFromCatalog(entry);
+            store.InstallFromCatalog(entry, false, progress);
             result.local = ReadLocalMods(store, profile);
             result.message = "MOD 已安装";
             result.recheck_updates = true;
@@ -796,9 +866,9 @@ void DrawInstalledInfoTooltip(const ModsPage& page, const Installed& mod, const 
 }
 
 void InstallModUpdate(ModsPage& page, const Update& update) {
-    BeginJob(page, JobKind::operation, "正在下载并校验 MOD 更新…",
-        [next = update, profile = page.game->profile](Store& store) {
-            store.InstallUpdate(next);
+    BeginTransferJob(page, "正在获取 MOD 更新清单…",
+        [next = update, profile = page.game->profile](Store& store, const Store::TransferProgress& progress) {
+            store.InstallUpdate(next, progress);
             JobResult result;
             result.local = ReadLocalMods(store, profile);
             result.erase_update = next.id;
@@ -1177,7 +1247,7 @@ void DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog) 
             return;
         }
         DrawInstallActions(page);
-        if (!page.message.empty()) ImGui::TextWrapped("%s", page.message.c_str());
+        DrawModJobStatus(page);
         ImGui::Separator();
         if (ImGui::BeginTabBar("mods_tabs")) {
             if (ImGui::BeginTabItem("已安装")) {

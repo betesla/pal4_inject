@@ -120,17 +120,72 @@ class Offline final : public updater::Transport {
 public:
     std::map<std::string, std::string> documents;
     std::map<std::string, fs::path> downloads;
+    bool slow_download = false;
     void Cancel() override {}
     void Reset() override {}
     bool Cancelled() const override { return false; }
     std::string Get(const std::string& url) override { return documents.at(url); }
     void Download(const std::string& url, const fs::path& path, std::uint64_t size,
-        const std::function<void(float)>& progress) override {
+        const std::function<void(std::uint64_t)>& progress) override {
         Check(fs::file_size(downloads.at(url)) == size, "wrong requested size");
+        if (slow_download) {
+            std::ifstream input(downloads.at(url), std::ios::binary);
+            std::ofstream output(path, std::ios::binary);
+            std::vector<char> block(1024 * 1024);
+            std::uint64_t written = 0;
+            while (input.read(block.data(), block.size()) || input.gcount() > 0) {
+                const auto count = input.gcount();
+                output.write(block.data(), count);
+                Check(static_cast<bool>(output), "fixture download write failed");
+                written += static_cast<std::uint64_t>(count);
+                progress(written);
+                Sleep(2);
+            }
+            Check(written == size, "fixture download truncated");
+            return;
+        }
         fs::copy_file(downloads.at(url), path);
-        progress(1.0F);
+        progress(size);
     }
 };
+
+void TestLargeDownloadProgress() {
+    Fixture fixture;
+    auto offline = std::make_shared<Offline>();
+    offline->slow_download = true;
+    mods::Store store(fixture.root, offline);
+    const std::string source = "https://example.invalid/large.json";
+    const std::string url = "https://example.invalid/large.zip";
+    const auto audio = fixture.root / L"voice.mp3";
+    const std::string data(50 * 1024 * 1024, 'a');
+    Write(audio, data);
+    using Phase = mods::Store::TransferPhase;
+    for (const auto* version : {"1.0.0", "1.0.1"}) {
+        auto manifest = Document("test.large", version);
+        manifest["files"].push_back({{"path", "gamedata/PALSound/voice.mp3"},
+            {"size", data.size()}, {"sha256", updater::Sha256(audio)}});
+        const auto zip = fixture.root / L"large.zip";
+        Write(zip, Zip({{"mod.json", manifest.dump()}, {"gamedata/PALSound/voice.mp3", data}}));
+        const auto archive_size = fs::file_size(zip);
+        offline->downloads[url] = zip;
+        offline->documents[source] = Json{{"schema", 1}, {"id", "test.large"},
+            {"version", version}, {"size", archive_size}, {"url", url}, {"sha256", updater::Sha256(zip)}}.dump();
+        std::vector<Phase> phases;
+        std::vector<std::uint64_t> counts;
+        const auto progress = [&](Phase phase, std::uint64_t downloaded, std::uint64_t total) {
+            Check(total == archive_size && downloaded <= total, "incorrect progress byte count");
+            if (phases.empty() || phases.back() != phase) phases.push_back(phase);
+            if (phase == Phase::downloading) counts.push_back(downloaded);
+        };
+        if (store.List().empty()) store.InstallFromCatalog(store.InspectSource(source), false, progress);
+        else store.InstallUpdate(store.CheckUpdate("test.large").value(), progress);
+        Check(phases == std::vector{Phase::downloading, Phase::verifying, Phase::extracting, Phase::installing},
+            "download did not report each phase in order");
+        Check(counts.size() > 2 && counts.front() == 0 && counts.back() == archive_size &&
+            std::is_sorted(counts.begin(), counts.end()), "download did not report intermediate byte counts");
+        Check(store.List().front().manifest.version == version, "large package was not installed");
+    }
+}
 
 void TestInstall() {
     Fixture fixture;
@@ -758,6 +813,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         TestInstall();
+        TestLargeDownloadProgress();
         TestBundledGameExecutableSafety();
         TestHostProvisioningOnEnable();
         TestUninstall();

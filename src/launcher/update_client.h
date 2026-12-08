@@ -13,7 +13,7 @@ public:
     virtual bool Cancelled() const = 0;
     virtual std::string Get(const std::string& url) = 0;
     virtual void Download(const std::string& url, const std::filesystem::path& path,
-        std::uint64_t size, const std::function<void(float)>& progress) = 0;
+        std::uint64_t size, const std::function<void(std::uint64_t)>& progress) = 0;
 };
 std::unique_ptr<Transport> MakeHttpTransport();
 

@@ -9,6 +9,8 @@ std::string Utf8(std::wstring_view text);
 std::wstring QuoteArgument(std::wstring_view text);
 std::filesystem::path ExecutablePath();
 std::filesystem::path CreateStage(const std::filesystem::path& root);
+void RequireAvailableSpace(std::uint64_t required, std::uint64_t available);
+void CheckUpdateSpace(const std::filesystem::path& directory, std::uint64_t required);
 bool IsGameRunning(const std::filesystem::path& root);
 void ExtractPackage(const std::filesystem::path& stage, const Manifest& manifest,
     const std::function<bool()>& cancelled);

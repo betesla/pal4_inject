@@ -228,11 +228,29 @@ bool IsGameRunning(const fs::path& root) {
     return false;
 }
 
+void RequireAvailableSpace(std::uint64_t required, std::uint64_t available) {
+    if (available < required) {
+        throw std::runtime_error("更新暂存盘空间不足：需要 " + std::to_string(required) +
+            " 字节，可用 " + std::to_string(available) + " 字节。请释放空间后重试。");
+    }
+}
+
+void CheckUpdateSpace(const fs::path& directory, std::uint64_t required) {
+    ULARGE_INTEGER available{};
+    if (!GetDiskFreeSpaceExW(directory.c_str(), &available, nullptr, nullptr)) {
+        throw std::runtime_error("无法查询更新暂存盘的可用空间。");
+    }
+    RequireAvailableSpace(required, available.QuadPart);
+}
+
 void ExtractPackage(const fs::path& stage, const Manifest& manifest, const std::function<bool()>& cancelled) {
     const auto root = RootFromStage(stage);
     CheckPath(root, stage / L"payload");
     if (fs::exists(stage / L"payload")) throw std::runtime_error("更新解压目录必须为空的新目录。");
     VerifyFile(stage / L"package.zip", manifest.package_size, manifest.package_sha256);
+    std::uint64_t expanded = 0;
+    for (const auto& file : manifest.files) expanded += file.size;
+    CheckUpdateSpace(stage, expanded);
     Write(stage / L"manifest.json", FormatManifest(manifest));
     Write(stage / L"extract.ps1", kExtractScript);
     wchar_t system[32768]{};

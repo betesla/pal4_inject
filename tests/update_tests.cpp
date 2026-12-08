@@ -71,7 +71,12 @@ void Parsing() {
     const auto invalid=[&](const auto& mutate) { auto j=Json::parse(original); mutate(j); Reject([&]{ParseManifest(j.dump());}); };
     invalid([](auto& j){j["platform"]="win64";}); invalid([](auto& j){j["schema_version"]=2;});
     invalid([](auto& j){j["channel"]="beta";}); invalid([](auto& j){j["package"]["size"]=-1;});
-    invalid([](auto& j){j["package"]["size"]=300ULL*1024*1024;}); invalid([](auto& j){j["package"]["sha256"]="bad";});
+    auto large = Json::parse(original);
+    constexpr auto package_limit = 3072ULL * 1024 * 1024;
+    large["package"]["size"] = package_limit;
+    assert(ParseManifest(large.dump()).package_size == package_limit);
+    invalid([](auto& j){j["package"]["size"]=package_limit + 1;});
+    invalid([](auto& j){j["package"]["sha256"]="bad";});
     invalid([](auto& j){j["package"]["name"]="PAL4Plus_v8.0.0_win32.zip";});
     invalid([](auto& j){j["files"].push_back(j["files"][0]);}); invalid([](auto& j){j["files"].erase(0);});
     invalid([](auto& j){j["remove"]=Json::array({"PAL4.exe"});});
@@ -263,7 +268,14 @@ void Packages() {
     auto manifest=ParseManifest(Read(output/"update.json")); const auto stage=CreateStage(f.root);
     assert(manifest.package_name=="PAL4Plus_v9.0.0_win32.zip");
     DownloadLifecycle(f.root, output / manifest.package_name, manifest);
-    fs::copy_file(output/manifest.package_name,stage/"package.zip"); ExtractPackage(stage,manifest,[]{return false;});
+    fs::copy_file(output/manifest.package_name,stage/"package.zip");
+    auto no_space = manifest;
+    no_space.files.front().size = fs::space(stage).capacity;
+    const auto previous_executable = Read(f.root/"PAL4.exe");
+    Reject([&] { ExtractPackage(stage, no_space, [] { return false; }); });
+    assert(!fs::exists(stage/"payload"));
+    assert(Read(f.root/"PAL4.exe")==previous_executable);
+    ExtractPackage(stage,manifest,[]{return false;});
     assert(Read(stage/"payload/PAL4.exe")=="new PAL4.exe");
     assert(Read(stage/"payload/pal4_inject/openvr_api.dll")=="test OpenVR loader");
     assert(Read(stage/"payload/pal4_inject/OPENVR_LICENSE.txt")=="test OpenVR license");
@@ -283,6 +295,15 @@ void Packages() {
     std::cout<<"Release ZIP, extraction, traversal/duplicate/unlisted rejection passed\n";
 }
 void Helpers() {
+    RequireAvailableSpace(20, 20);
+    try {
+        RequireAvailableSpace(20, 19);
+        throw std::logic_error("insufficient space was accepted");
+    } catch (const std::runtime_error& error) {
+        const std::string message = error.what();
+        if (message.find("20") == std::string::npos || message.find("19") == std::string::npos) throw;
+    }
+    Reject([&] { CheckUpdateSpace(fs::temp_directory_path(), UINT64_MAX); });
     const auto exe=ExecutablePath(); const auto fixture=exe.parent_path()/"pal4_update_fixture.exe";
     for(const bool fail:{false,true}) {
         Fixture f; fs::copy_file(fixture,f.root/"PAL4Plus.exe",fs::copy_options::overwrite_existing);
@@ -342,7 +363,8 @@ struct FakeTransport : Transport {
         if (!pages.contains(url)) throw std::runtime_error("offline");
         return pages.at(url);
     }
-    void Download(const std::string&, const fs::path&, std::uint64_t, const std::function<void(float)>&) override {
+    void Download(const std::string&, const fs::path&, std::uint64_t,
+        const std::function<void(std::uint64_t)>&) override {
         ++downloads;
         throw std::runtime_error("simulated disconnect");
     }
@@ -350,9 +372,10 @@ struct FakeTransport : Transport {
 struct FileTransport final : FakeTransport {
     fs::path zip;
     explicit FileTransport(fs::path path) : zip(std::move(path)) {}
-    void Download(const std::string&, const fs::path& target, std::uint64_t, const std::function<void(float)>& progress) override {
+    void Download(const std::string&, const fs::path& target, std::uint64_t size,
+        const std::function<void(std::uint64_t)>& progress) override {
         fs::copy_file(zip, target, fs::copy_options::overwrite_existing);
-        progress(1.0F);
+        progress(size);
     }
 };
 void DownloadLifecycle(const fs::path& root, const fs::path& zip, const Manifest& manifest) {

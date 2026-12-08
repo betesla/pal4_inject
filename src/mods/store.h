@@ -105,6 +105,8 @@ bool HasConflict(const Manifest& first, const Manifest& second) noexcept;
 class Store {
 public:
     using EnsureHost = std::function<void()>;
+    enum class TransferPhase { downloading, verifying, extracting, installing };
+    using TransferProgress = std::function<void(TransferPhase, std::uint64_t downloaded, std::uint64_t total)>;
 
     explicit Store(std::filesystem::path game_root,
                    std::shared_ptr<pal4::inject::update::Transport> transport = {},
@@ -131,11 +133,12 @@ public:
     bool InstallInitialBundle(const std::filesystem::path& zip, const std::vector<AuthorApproval>& approvals);
 
     std::optional<Update> CheckUpdate(std::string_view id) const;
-    void InstallUpdate(const Update& update);
+    void InstallUpdate(const Update& update, const TransferProgress& progress = {});
     void SetUpdateSource(std::string_view id, std::string_view https_url);
     std::vector<CatalogEntry> ReadCatalog(std::string_view https_url) const;
     CatalogEntry InspectSource(std::string_view https_url) const;
-    void InstallFromCatalog(const CatalogEntry& entry, bool trust_new_native_key = false);
+    void InstallFromCatalog(const CatalogEntry& entry, bool trust_new_native_key = false,
+                            const TransferProgress& progress = {});
 
 private:
     bool InstallBundleImpl(const std::filesystem::path& zip, const std::vector<AuthorApproval>& approvals,

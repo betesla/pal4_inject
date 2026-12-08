@@ -36,13 +36,13 @@ public:
     }
 
     void Download(const std::string& url, const std::filesystem::path& path, std::uint64_t size,
-        const std::function<void(float)>& progress) {
+        const std::function<void(std::uint64_t)>& progress) {
         std::ofstream output(path, std::ios::binary | std::ios::trunc);
         if (!output) throw std::runtime_error("无法创建下载文件，请检查游戏目录写入权限。");
         Read(url, size, [&](const char* bytes, std::size_t count, std::uint64_t total) {
             output.write(bytes, static_cast<std::streamsize>(count));
             if (!output) throw std::runtime_error("写入下载文件失败。");
-            progress(static_cast<float>(total) / static_cast<float>(size));
+            progress(total);
         });
         output.close();
         if (!output) throw std::runtime_error("保存下载文件失败。");
@@ -187,11 +187,12 @@ struct Client::Impl {
         std::filesystem::path stage;
         try {
             stage = CreateStage(root);
+            CheckUpdateSpace(stage, manifest.package_size);
             for (std::size_t i = 0; i < package_urls.size(); ++i) {
                 try {
-                    http->Download(package_urls[i], stage / L"package.zip", manifest.package_size, [&](const float progress) {
+                    http->Download(package_urls[i], stage / L"package.zip", manifest.package_size, [&](std::uint64_t downloaded) {
                         std::scoped_lock lock(mutex);
-                        status.progress = progress;
+                        status.progress = static_cast<float>(static_cast<double>(downloaded) / manifest.package_size);
                     });
                     VerifyFile(stage / L"package.zip", manifest.package_size, manifest.package_sha256);
                     break;

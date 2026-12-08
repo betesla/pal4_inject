@@ -543,7 +543,7 @@ bool HasConflict(const Manifest& first, const Manifest& second) noexcept {
 
 namespace {
 
-constexpr char kZipScript[] = R"PS(param([string]$Package,[string]$Destination,[string]$Kind)
+constexpr char kZipScript[] = R"PS(param([string]$Package,[string]$Destination,[string]$Kind,[string]$SpaceReport)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead($Package)
@@ -593,6 +593,26 @@ try {
         }
         if ($isMedia) { $mediaTotal += $entry.Length } else { $total += $entry.Length }
         if ($isDir -and $entry.Length -ne 0) { throw 'Invalid ZIP directory' }
+    }
+    # The staging directory exists, but the payload directory does not. Query
+    # the actual volume and the space available to this caller, including quotas.
+    Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+public static class Pal4StageSpace {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    public static extern bool GetDiskFreeSpaceEx(string directory, out ulong available,
+                                                out ulong capacity, out ulong free);
+}
+'@
+    [UInt64]$available = 0
+    [UInt64]$capacity = 0
+    [UInt64]$free = 0
+    if (![Pal4StageSpace]::GetDiskFreeSpaceEx([IO.Path]::GetDirectoryName($Destination),
+            [ref]$available, [ref]$capacity, [ref]$free)) { exit 29 }
+    $required = $total + $mediaTotal
+    if ($available -lt $required) {
+        try { [IO.File]::WriteAllText($SpaceReport, "$required $available") } catch {}
+        exit 28
     }
     $buffer = New-Object byte[] 65536
     foreach ($entry in $archive.Entries) {
@@ -653,10 +673,12 @@ public:
         const auto count = GetSystemDirectoryW(system.data(), static_cast<UINT>(system.size()));
         Require(count && count < system.size(), "无法确定系统 PowerShell 路径。");
         const auto powershell = fs::path(system.data()) / L"WindowsPowerShell/v1.0/powershell.exe";
+        const auto space_report = directory / L"space.txt";
         std::wstring args = updater::QuoteArgument(powershell.wstring()) +
             L" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + updater::QuoteArgument(script.wstring()) +
             L" -Package " + updater::QuoteArgument(fs::absolute(zip).wstring()) +
-            L" -Destination " + updater::QuoteArgument(output.wstring()) + L" -Kind " + updater::QuoteArgument(kind);
+            L" -Destination " + updater::QuoteArgument(output.wstring()) + L" -Kind " + updater::QuoteArgument(kind) +
+            L" -SpaceReport " + updater::QuoteArgument(space_report.wstring());
         STARTUPINFOW startup{};
         startup.cb = sizeof(startup);
         PROCESS_INFORMATION process{};
@@ -669,7 +691,16 @@ public:
             throw std::runtime_error("MOD 解压超时。");
         }
         DWORD exit = 1;
-        Require(GetExitCodeProcess(child.value, &exit) && exit == 0, "MOD 包解压失败或内容无效。");
+        Require(GetExitCodeProcess(child.value, &exit), "无法读取 MOD 解压结果。");
+        if (exit == 28) {
+            std::uint64_t required = 0, available = 0;
+            if (std::ifstream report{space_report}; report >> required >> available) {
+                updater::RequireAvailableSpace(required, available);
+            }
+            throw std::runtime_error("MOD 解压暂存盘空间不足。请释放空间后重试。");
+        }
+        Require(exit != 29, "无法查询 MOD 解压暂存盘的可用空间。");
+        Require(exit == 0, "MOD 包解压失败或内容无效。");
         return output;
     }
 
@@ -834,17 +865,28 @@ Update ReadUpdate(updater::Transport& transport, std::string_view source, std::s
 
 void DownloadAndInstall(const fs::path& base, const fs::path& root, updater::Transport& transport,
     const Update& update, std::string_view key, std::string_view source, bool trust_new_key,
-    bool require_newer, const Store::EnsureHost& ensure_host) {
+    bool require_newer, const Store::EnsureHost& ensure_host, const Store::TransferProgress& progress) {
+    using Phase = Store::TransferPhase;
+    const auto report = [&](Phase phase, std::uint64_t bytes) {
+        if (progress) progress(phase, bytes, update.size);
+    };
     Stage stage(base, root);
     const auto package = stage.directory / L"update.zip";
-    transport.Download(update.url, package, update.size, [](float) {});
+    updater::CheckUpdateSpace(stage.directory, update.size);
+    report(Phase::downloading, 0);
+    transport.Download(update.url, package, update.size, [&](std::uint64_t downloaded) {
+        report(Phase::downloading, downloaded);
+    });
+    report(Phase::verifying, update.size);
     updater::VerifyFile(package, update.size, update.sha256);
+    report(Phase::extracting, update.size);
     const auto payload = stage.Unpack(package, L"package");
     const auto verified = ReadManifest(base, payload, true);
     Require(verified.manifest.id == update.id && verified.manifest.version == update.version &&
         verified.manifest.public_key == key, "下载的 MOD 与更新清单不同。");
     StoreLock lock(base, root);
     auto state = LoadState(base, root);
+    report(Phase::installing, update.size);
     Promote(base, root, payload, verified, state, trust_new_key, require_newer, ensure_host);
     state.entries.at(update.id)["source"] = source;
     SaveState(root, state);
@@ -1234,7 +1276,7 @@ std::optional<Update> Store::CheckUpdate(std::string_view id) const {
     return update;
 }
 
-void Store::InstallUpdate(const Update& selected) {
+void Store::InstallUpdate(const Update& selected, const TransferProgress& progress) {
     const auto state = LoadState(game_root_, root_);
     const auto& record = Record(state, selected.id);
     const auto source = CurrentOfficialFeed(record.value("source", std::string{}), selected.id);
@@ -1242,7 +1284,7 @@ void Store::InstallUpdate(const Update& selected) {
     auto transport = Http(transport_);
     const auto live = ReadUpdate(*transport, source, selected.id, key);
     Require(live.version == selected.version && live.sha256 == selected.sha256, "作者已更换更新包，请重新检查更新。");
-    DownloadAndInstall(game_root_, root_, *transport, live, key, source, false, true, ensure_host_);
+    DownloadAndInstall(game_root_, root_, *transport, live, key, source, false, true, ensure_host_, progress);
 }
 
 void Store::SetUpdateSource(std::string_view id, std::string_view https_url) {
@@ -1288,11 +1330,12 @@ CatalogEntry Store::InspectSource(std::string_view https_url) const {
     return entry;
 }
 
-void Store::InstallFromCatalog(const CatalogEntry& entry, bool trust_new_native_key) {
+void Store::InstallFromCatalog(const CatalogEntry& entry, bool trust_new_native_key,
+                               const TransferProgress& progress) {
     auto transport = Http(transport_);
     const auto update = ReadUpdate(*transport, entry.update_url, entry.id, entry.public_key);
     DownloadAndInstall(game_root_, root_, *transport, update, entry.public_key,
-        entry.update_url, trust_new_native_key, false, ensure_host_);
+        entry.update_url, trust_new_native_key, false, ensure_host_, progress);
 }
 
 }  // namespace pal4::mods
