@@ -14,8 +14,8 @@
 namespace pal4::inject::update {
 namespace {
 using Json = nlohmann::json;
-constexpr std::uint64_t kMaxPackageBytes = 256ULL * 1024 * 1024;
-constexpr std::uint64_t kMaxInstalledBytes = 512ULL * 1024 * 1024;
+constexpr std::uint64_t kMaxPackageBytes = 3072ULL * 1024 * 1024;
+constexpr std::uint64_t kMaxInstalledBytes = 6144ULL * 1024 * 1024;
 
 void Require(const bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);

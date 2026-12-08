@@ -19,8 +19,10 @@ MOD_ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,95}\Z")
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
 PRIVATE_MAGIC = b"ECS2"
 PUBLIC_MAGIC = b"ECS1"
-MAX_PACKAGE = 256 * 1024 * 1024
+MAX_PACKAGE = 3072 * 1024 * 1024
 MAX_PAYLOAD = 512 * 1024 * 1024
+MAX_MEDIA = 4096 * 1024 * 1024
+MEDIA_RE = re.compile(r"(?i)(?:\.cpk$|^gamedata/PALSound/.+\.mp3$)")
 MAX_ENTRIES = 10_000
 MAX_SUPPORT_IMAGE = 2 * 1024 * 1024
 OFFICIAL_FEATURES = {
@@ -275,6 +277,11 @@ def verify_signature(data, signature, public_hex):
         key.verify(data, signature)
 
 
+def is_media_path(relative):
+    """Video archives and voice recordings get a separate quota."""
+    return bool(MEDIA_RE.search(relative))
+
+
 def collect_payload(root, kind):
     files = {}
     if not root:
@@ -282,6 +289,7 @@ def collect_payload(root, kind):
     require(root.is_dir(), f"Payload directory not found: {root}")
     folded = set()
     size_total = 0
+    media_total = 0
     for path in sorted(root.rglob("*")):
         info = path.lstat()
         require(not path.is_symlink() and not
@@ -296,8 +304,12 @@ def collect_payload(root, kind):
                                    (kind in ("native", "official") and directory == "bin")),
                 f"Unexpected payload location: {relative}")
         require(relative.lower() not in folded, f"Duplicate Windows path: {relative}")
-        size_total += info.st_size
-        require(size_total <= MAX_PAYLOAD, "MOD payload is too large.")
+        if is_media_path(relative):
+            media_total += info.st_size
+            require(media_total <= MAX_MEDIA, "MOD media payload is too large.")
+        else:
+            size_total += info.st_size
+            require(size_total <= MAX_PAYLOAD, "MOD payload is too large.")
         folded.add(relative.lower())
         files[relative] = path
     return files
@@ -339,18 +351,24 @@ def create_package(manifest, payload_root, output, private_key=None):
 
 
 def inspect_package(path):
-    require(path.stat().st_size <= MAX_PACKAGE, "MOD archive exceeds 256 MiB.")
+    require(path.stat().st_size <= MAX_PACKAGE,
+            f"MOD archive exceeds {MAX_PACKAGE // (1024 * 1024)} MiB.")
     with ZipFile(path) as archive:
         entries = archive.infolist()
         require(len(entries) <= MAX_ENTRIES, "Too many MOD archive entries.")
         names = set()
         expanded = 0
+        media = 0
         for entry in entries:
             safe_path(entry.filename)
             canonical = entry.filename.lower()
-            expanded += entry.file_size
+            if is_media_path(entry.filename):
+                media += entry.file_size
+                require(media <= MAX_MEDIA, "ZIP media payload is too large.")
+            else:
+                expanded += entry.file_size
+                require(expanded <= MAX_PAYLOAD, "ZIP payload is too large.")
             require(canonical not in names and not entry.is_dir(), f"Duplicate or directory ZIP entry: {entry.filename}")
-            require(expanded <= MAX_PAYLOAD, "ZIP payload is too large.")
             names.add(canonical)
         require(archive.getinfo("mod.json").file_size <= 1024 * 1024, "Manifest is too large.")
         raw = archive.read("mod.json")

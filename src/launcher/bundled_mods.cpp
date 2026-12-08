@@ -80,7 +80,7 @@ bool ProvisionBundledMods(const fs::path& executable, const fs::path& manager_di
     const auto bundle = resources.Read(IDR_DEFAULT_MOD_BUNDLE);
     if (bundle.empty()) return false;
     const auto approved = resources.Read(IDR_DEFAULT_MOD_APPROVALS);
-    if (approved.empty() || approved.size() > 4096 || bundle.size() > 256ULL * 1024 * 1024) {
+    if (approved.empty() || approved.size() > 4096 || bundle.size() > 3072ULL * 1024 * 1024) {
         throw std::runtime_error("启动器内置 MOD 数据无效。");
     }
     const auto list = nlohmann::json::parse(approved.begin(), approved.end());
