@@ -244,7 +244,7 @@ void ExtractPackage(const fs::path& stage, const Manifest& manifest, const std::
     Handle process{child.hProcess}, thread{child.hThread};
     const auto start = GetTickCount64();
     while (WaitForSingleObject(process.value, 100) == WAIT_TIMEOUT) {
-        if (cancelled() || GetTickCount64() - start > 120000) {
+        if (cancelled() || GetTickCount64() - start > 600000) {
             TerminateProcess(process.value, 1);
             WaitForSingleObject(process.value, 5000);
             throw std::runtime_error("更新解压已取消或超时。");

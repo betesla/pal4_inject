@@ -27,8 +27,8 @@ namespace fs = std::filesystem;
 namespace updater = pal4::inject::update;
 using Json = nlohmann::json;
 
-constexpr std::uint64_t kMaxPackage = 256ULL * 1024 * 1024;
-constexpr std::uint64_t kMaxExpanded = 512ULL * 1024 * 1024;
+constexpr std::uint64_t kMaxPackage = 3072ULL * 1024 * 1024;
+constexpr std::uint64_t kMaxExpanded = 6144ULL * 1024 * 1024;
 constexpr std::size_t kMaxDocument = 2 * 1024 * 1024;
 constexpr std::size_t kMaxSupportImage = 2 * 1024 * 1024;
 constexpr std::size_t kMaxEntries = 10000;
@@ -551,6 +551,7 @@ try {
     if ($archive.Entries.Count -gt 10000) { throw 'Too many entries' }
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $total = [long]0
+    $mediaTotal = [long]0
     $root = [IO.Path]::GetFullPath($Destination) + [IO.Path]::DirectorySeparatorChar
     foreach ($entry in $archive.Entries) {
         $raw = $entry.FullName
@@ -577,13 +578,20 @@ try {
             !$name.StartsWith('gamedata/',[StringComparison]::Ordinal) -and
             !$name.StartsWith('bin/',[StringComparison]::Ordinal) -and
             !$name.StartsWith('assets/',[StringComparison]::Ordinal)) { throw 'Unexpected package entry' }
+        # Resource-heavy payloads (video archives and voice recordings) get their own
+        # quota so a content MOD can ship real assets without raising the limit for
+        # everything else.
+        $isMedia = ($name -match '(?i)\.cpk$') -or ($name -match '(?i)^gamedata/PALSound/.+\.mp3$')
         $limit = if ($name -ceq 'mod.json' -or $name -ceq 'bundle.json') { 2097152 }
             elseif ($name -ceq 'mod.sig') { 64 }
-            elseif ($name.StartsWith('assets/',[StringComparison]::Ordinal)) { 2097152 } else { 536870912 }
-        if ($entry.Length -lt 0 -or $entry.Length -gt $limit -or $total -gt (536870912 - $entry.Length)) {
+            elseif ($name.StartsWith('assets/',[StringComparison]::Ordinal)) { 2097152 }
+            elseif ($isMedia) { 4294967296 } else { 536870912 }
+        if ($entry.Length -lt 0 -or $entry.Length -gt $limit -or
+            ($isMedia -and $mediaTotal -gt (4294967296 - $entry.Length)) -or
+            (!$isMedia -and $total -gt (536870912 - $entry.Length))) {
             throw 'Expanded ZIP limit'
         }
-        $total += $entry.Length
+        if ($isMedia) { $mediaTotal += $entry.Length } else { $total += $entry.Length }
         if ($isDir -and $entry.Length -ne 0) { throw 'Invalid ZIP directory' }
     }
     $buffer = New-Object byte[] 65536
@@ -655,7 +663,7 @@ public:
         Require(CreateProcessW(powershell.c_str(), args.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
             directory.c_str(), &startup, &process), "无法启动 MOD 解压程序。");
         const Handle child{process.hProcess}, thread{process.hThread};
-        if (WaitForSingleObject(child.value, 120000) != WAIT_OBJECT_0) {
+        if (WaitForSingleObject(child.value, 600000) != WAIT_OBJECT_0) {
             TerminateProcess(child.value, 1);
             WaitForSingleObject(child.value, 5000);
             throw std::runtime_error("MOD 解压超时。");
