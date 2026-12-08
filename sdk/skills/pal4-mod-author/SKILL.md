@@ -25,3 +25,5 @@ description: Develop, verify, sign, publish, or prepare catalog submissions for 
 维护者审核通过后把条目加进官方目录。之后作者沿用原 MOD ID、更新地址和签名密钥独立发新版，玩家通过管理器更新。更新地址或公钥变更时，在原投稿 Issue 联系维护者。
 
 密钥只在本机打包时使用。MOD 包、测试夹具、日志和发布附件中保留公钥及签名即可。
+
+制作或排查剧情内容包时，参见[仙剑四剧情 MOD Skill](../pal4-story-mod/SKILL.md)，含《帐里人》的脚本覆盖顺序、游戏内演出与实机验收实例。
