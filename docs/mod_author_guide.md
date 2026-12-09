@@ -6,7 +6,7 @@
 
 在管理器侧栏打开「MOD 开发」，点击「复制给 AI」可一次复制 Skill、SDK 和参考源码的地址。本地验收可以用命令行检查、导入、启用、设置和卸载测试包。 [命令行手册](mod_cli.md)
 
-获取 0.3.6 作者 SDK：[GitHub 发行页](https://github.com/betesla/pal4_inject/releases/tag/v0.3.6) · [Gitee 同版发行页](https://gitee.com/betesla/pal4_inject/releases/tag/v0.3.6)。官方 MOD 示例实现和单项构建位于[独立 MOD 仓库](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)；其中的官方私有桥接不等同于 SDK 对第三方作者提供的公共接口。
+获取 0.3.7 作者 SDK：[GitHub 发行页](https://github.com/betesla/pal4_inject/releases/tag/v0.3.7) · [Gitee 同版发行页](https://gitee.com/betesla/pal4_inject/releases/tag/v0.3.7)。SDK ZIP 已合并作者 Skill、工具、示例和审核参考源码：`reference/INDEX.md` 与 `reference/source/` 位于同一 SDK 目录，不需另下源码压缩包。官方 MOD 示例实现和单项构建位于[独立 MOD 仓库](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)，例如[《色关：帐里人》v0.1.6 源码](https://gitee.com/betesla/pal4plus-mods/tree/dream-trial-v0.1.6/source/content/beifeng7p.dream_trial)；其中的官方私有桥接不等同于 SDK 对第三方作者提供的公共接口。
 
 | 需求 | 包类型 | 工程入口 |
 | --- | --- | --- |
@@ -16,13 +16,15 @@
 
 官方适配器用 `official`，第三方发布使用内容包或原生包。第三方原生包可以声明 `"feature": "widescreen"`，提供与官方宽屏适配器相同的 `Pal4WidescreenV1` 接口；其他官方 feature 仍不对第三方开放。确认管理器显示的游戏版本与 EXE 指纹后，可以在 SDK 的 `reference/INDEX.md` 搜索原版函数，也可以直接查询机器索引：
 
+Manifest 可选声明 `dependencies` 数组，每项含依赖 MOD 的 `id` 与含等号的最低 `min_version`，可选 `load_order: "before" | "after"`。宿主不会自动下载或启用依赖；启用前需分别安装、启用所有传递依赖并满足最低版本。`load_order` 只约束资源和回调相对顺序；原生注册总是依赖优先。打包器只检查单包字段格式，宿主在启用时检查活动依赖图、循环和版本状态。
+
 ```powershell
 python tools/p4mod.py find "输入" --limit 15
 python tools/p4mod.py find 0x00401000
 python tools/p4mod.py find PAL4_MOD_EVENT_SETTING
 ```
 
-研究记录提供原版 x86 地址、证据状态、重建符号和已审核源码位置。SDK 条目对应现有公共回调。参考源码归档解压到索引目录即可打开链接。原版地址及重建代码中的类和数据布局不能替代对目标二进制与公共 ABI 的验证。
+研究记录提供原版 x86 地址、证据状态、重建符号和已审核源码位置。SDK 条目对应现有公共回调。0.3.7 合并 SDK 中，审核源码位于 `reference/source/`，索引位于同级的 `reference/INDEX.md`。原版地址及重建代码中的类和数据布局不能替代对目标二进制与公共 ABI 的验证。
 
 ## 最短工作流
 

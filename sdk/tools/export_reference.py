@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 import re
 import subprocess
-from zipfile import ZIP_DEFLATED, ZipFile
 
 ANALYSIS = "https://github.com/betesla/PAL4Source/blob/main/manifest.json"
 ORIGINAL_SHA256 = "9b7f7824b47cb6a06893a544323bb4f9692a79321a052aeabb341ce4035f88c3"
@@ -86,33 +85,34 @@ def make_reference(rewrite_root, host_root, output, build_id=None):
     reviews = {int(row["address"], 16): row for row in ledger["functions"]}
     hooks = host_hooks(host_root)
     source_mappings = {}
-    source_zip = output / "PAL4Plus-Reference-Source.zip"
-    output.mkdir(parents=True, exist_ok=True)
-    with ZipFile(source_zip, "w", ZIP_DEFLATED) as archive:
-        for path in ("LICENSE", "docs/LICENSING.md", "docs/THIRD_PARTY_NOTICES.md"):
-            archive.writestr("source/" + path, read_pinned(rewrite_root, commit, path))
-        assets = {}
-        for address, (path, symbol) in REVIEWED_SOURCES.items():
-            review = reviews.get(address, {})
-            if review.get("status") != "game_rewritten" or review.get("ownership") != "game":
-                continue
-            if symbol not in review.get("implementation_or_api", ""):
-                continue
-            cpp_path = path + ".cpp"
-            code = read_pinned(rewrite_root, commit, cpp_path)
-            header = read_pinned(rewrite_root, commit, path + ".h")
-            lines = code.decode("utf-8-sig").splitlines()
-            match = re.compile(r"\b" + re.escape(symbol) + r"\s*\(")
-            at = next((n for n, line in enumerate(lines, 1) if match.search(line)), None)
-            if at is None:
-                continue
-            source_mappings[address] = {"commit": commit, "path": cpp_path, "line": at}
-            assets[cpp_path], assets[path + ".h"] = code, header
-        for path, source in sorted(assets.items()):
-            archive.writestr("source/" + path, source)
-        archive.writestr("source/README.md",
-            f"# PAL4Plus 重建源码参考\n\n来源提交 `{commit}`。跟随仓库原有 GPL-3.0-or-later 声明。\n\n"
-            "此归档提供已审核的参考片段，查看 SDK 的索引对应行和源码。\n")
+    source_root = output / "source"
+    source_root.mkdir(parents=True, exist_ok=True)
+    assets = {}
+    for path in ("LICENSE", "docs/LICENSING.md", "docs/THIRD_PARTY_NOTICES.md"):
+        assets[path] = read_pinned(rewrite_root, commit, path)
+    for address, (path, symbol) in REVIEWED_SOURCES.items():
+        review = reviews.get(address, {})
+        if review.get("status") != "game_rewritten" or review.get("ownership") != "game":
+            continue
+        if symbol not in review.get("implementation_or_api", ""):
+            continue
+        cpp_path = path + ".cpp"
+        code = read_pinned(rewrite_root, commit, cpp_path)
+        lines = code.decode("utf-8-sig").splitlines()
+        match = re.compile(r"\b" + re.escape(symbol) + r"\s*\(")
+        at = next((n for n, line in enumerate(lines, 1) if match.search(line)), None)
+        if at is None:
+            continue
+        header = path + ".h"
+        source_mappings[address] = {"commit": commit, "path": cpp_path, "line": at}
+        assets[cpp_path], assets[header] = code, read_pinned(rewrite_root, commit, header)
+    for path, original in sorted(assets.items()):
+        target = source_root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(original)
+    (source_root / "README.md").write_text(
+        f"# PAL4Plus 重建源码参考\n\n来源提交 `{commit}`。跟随仓库原有 GPL-3.0-or-later 声明。\n\n"
+        "此目录提供已审核的参考片段。查看 SDK 的索引对应行和源码。\n", encoding="utf-8")
 
     rows = [
         {"name": name, "module": module, "meaning": meaning, "aliases": aliases,
@@ -162,7 +162,7 @@ def make_reference(rewrite_root, host_root, output, build_id=None):
         f"- IDA 原版样本 SHA-256 `{ORIGINAL_SHA256}`",
         f"- 原版样本与 IDA [来源清单]({ANALYSIS})",
         f"- 收录 {len(unique):,} 个原版函数起点。地址来自 x86 原版样本。",
-        f"- 参考源码片段可从 [{source_zip.name}]({source_zip.name}) 解压到本目录。", "",
+        "- 已审核参考源码位于 [source/](source/)，与本索引同包提供。", "",
         "### SDK 调用入口", "",
     ]
     for name, module, meaning, _ in SDK_ENTRIES:

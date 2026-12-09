@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <fstream>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -413,6 +414,23 @@ Manifest ParseManifest(std::string_view input) {
     manifest.conflicts = StringFields(doc, "conflicts");
     manifest.claims = StringFields(doc, "claims");
     Require(ValidId(manifest.id) && ValidVersion(manifest.version), "MOD ID 或版本无效。");
+    if (const auto dependencies = doc.find("dependencies"); dependencies != doc.end()) {
+        Require(dependencies->is_array() && dependencies->size() <= 128, "MOD 依赖列表无效。");
+        std::set<std::string> ids;
+        for (const auto& item : *dependencies) {
+            Require(item.is_object(), "MOD 依赖声明无效。");
+            Dependency dependency{Field(item, "id", 96, true), Field(item, "min_version", 40, true)};
+            Require(ValidId(dependency.id) && dependency.id != manifest.id &&
+                ValidVersion(dependency.min_version) && ids.insert(dependency.id).second,
+                "MOD 依赖的 ID 或最低版本无效，或包含自引用、重复项。");
+            if (item.contains("load_order")) {
+                const auto order = Field(item, "load_order", 6, true);
+                Require(order == "before" || order == "after", "MOD 依赖排序必须为 before 或 after。");
+                dependency.order = order == "before" ? LoadOrder::before : LoadOrder::after;
+            }
+            manifest.dependencies.push_back(std::move(dependency));
+        }
+    }
     Require((manifest.homepage.empty() || updater::IsHttpsUrl(manifest.homepage)) &&
         (manifest.update_url.empty() || updater::IsHttpsUrl(manifest.update_url)),
         "MOD 网址必须使用 HTTPS。");
@@ -540,6 +558,23 @@ bool HasConflict(const Manifest& first, const Manifest& second) noexcept {
                  return a.build == b.build && a.rva < end_b && b.rva < end_a;
              });
          }));
+}
+
+namespace {
+std::string MustBeAbove(const Manifest& first, const Manifest& second) {
+    return first.name + " 必须排在 " + second.name + " 上方。";
+}
+}
+
+std::string PriorityOrderError(const Manifest& first, const Manifest& second) {
+    const auto requires_order = [](const Manifest& mod, const Manifest& dependency, LoadOrder order) {
+        return std::any_of(mod.dependencies.begin(), mod.dependencies.end(), [&](const auto& item) {
+            return item.id == dependency.id && item.order == order;
+        });
+    };
+    if (requires_order(first, second, LoadOrder::after) ||
+        requires_order(second, first, LoadOrder::before)) return MustBeAbove(second, first);
+    return {};
 }
 
 namespace {
@@ -739,6 +774,146 @@ Installed ReadInstalled(const fs::path& base, const fs::path& root, const State&
     return result;
 }
 
+using Manifests = std::map<std::string, Manifest, std::less<>>;
+
+Manifests EnabledManifests(const State& state, const Manifests& manifests) {
+    Manifests result;
+    for (const auto& [id, manifest] : manifests)
+        if (Record(state, id).at("enabled").get<bool>()) result.emplace(id, manifest);
+    return result;
+}
+
+Manifests ReadManifests(const fs::path& base, const fs::path& root, const State& state,
+                        const std::vector<const Manifest*>& replacements = {}) {
+    Manifests manifests;
+    for (const auto* replacement : replacements) manifests.emplace(replacement->id, *replacement);
+    for (const auto& id : state.order) {
+        if (!SupportsModId(id) || manifests.contains(id)) continue;
+        auto installed = ReadInstalled(base, root, state, id, false);
+        if (installed.error.empty()) manifests.emplace(id, std::move(installed.manifest));
+    }
+    return manifests;
+}
+
+struct DependencyOrder {
+    std::vector<std::string> sorted;
+    std::vector<std::string> blocked;
+};
+
+DependencyOrder SortDependencies(const std::vector<std::string>& preferred, const Manifests& manifests,
+                                 bool registration_order) {
+    const auto count = preferred.size();
+    std::map<std::string_view, std::size_t, std::less<>> index;
+    for (std::size_t i = 0; i < count; ++i) index.emplace(preferred[i], i);
+    std::vector<std::vector<std::size_t>> successors(count);
+    std::vector<std::size_t> incoming(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto mod = manifests.find(preferred[i]);
+        if (mod == manifests.end()) continue;
+        for (const auto& dependency : mod->second.dependencies) {
+            const auto target = index.find(dependency.id);
+            if (target == index.end() || !manifests.contains(dependency.id)) continue;
+            if (!registration_order && dependency.order == LoadOrder::unspecified) continue;
+            const bool before = !registration_order && dependency.order == LoadOrder::before;
+            const auto source = before ? i : target->second;
+            const auto destination = before ? target->second : i;
+            successors[source].push_back(destination);
+            ++incoming[destination];
+        }
+    }
+    std::set<std::size_t> ready;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (incoming[i] == 0) ready.insert(i);
+    }
+    DependencyOrder result;
+    while (!ready.empty()) {
+        const auto i = *ready.begin();
+        ready.erase(ready.begin());
+        result.sorted.push_back(preferred[i]);
+        for (const auto next : successors[i]) {
+            if (--incoming[next] == 0) ready.insert(next);
+        }
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        if (incoming[i] != 0) result.blocked.push_back(preferred[i]);
+    }
+    return result;
+}
+
+void ArrangePriority(State& state, const Manifests& manifests) {
+    const auto enabled = EnabledManifests(state, manifests);
+    const auto registration = SortDependencies(state.order, enabled, true);
+    if (!registration.blocked.empty()) {
+        throw std::runtime_error("MOD 依赖存在循环：" + registration.blocked.front());
+    }
+    auto priority = SortDependencies(state.order, enabled, false);
+    if (!priority.blocked.empty()) {
+        throw std::runtime_error("MOD 优先级约束存在循环：" + priority.blocked.front());
+    }
+    state.order = std::move(priority.sorted);
+}
+
+std::string DependencyIssue(const State& state, const Manifests& manifests, const Manifest& manifest) {
+    std::vector<const Manifest*> inspect{&manifest};
+    std::set<std::string_view> seen{manifest.id};
+    for (std::size_t i = 0; i < inspect.size(); ++i) {
+        const auto& mod = *inspect[i];
+        for (const auto& dependency : mod.dependencies) {
+            const auto found = manifests.find(dependency.id);
+            const auto label = found == manifests.end() ? dependency.id : found->second.name;
+            const auto requirement = mod.name + " 需要 " + label + "（最低 " + dependency.min_version + "）：";
+            if (found == manifests.end()) return requirement + "未安装或包无效。";
+            if (updater::IsNewerVersion(dependency.min_version, found->second.version)) {
+                return requirement + "当前版本为 " + found->second.version + "。";
+            }
+            if (!Record(state, dependency.id).at("enabled").get<bool>()) {
+                return requirement + "请先启用依赖。";
+            }
+            if (seen.insert(dependency.id).second) inspect.push_back(&found->second);
+        }
+    }
+    return {};
+}
+
+void CheckEnabledDependencies(const State& state, const Manifests& manifests, const Manifest& mod) {
+    if (!Record(state, mod.id).at("enabled").get<bool>()) return;
+    const auto issue = DependencyIssue(state, manifests, mod);
+    if (!issue.empty()) throw std::runtime_error(issue);
+}
+
+void CheckAffectedDependents(const State& state, const Manifests& manifests,
+                             const std::set<std::string, std::less<>>& changed) {
+    auto affected = changed;
+    bool expanded = true;
+    while (expanded) {
+        expanded = false;
+        for (const auto& [id, mod] : manifests) {
+            if (!Record(state, id).at("enabled").get<bool>() || affected.contains(id)) continue;
+            if (std::any_of(mod.dependencies.begin(), mod.dependencies.end(), [&](const auto& dependency) {
+                return affected.contains(dependency.id);
+            })) { affected.insert(id); expanded = true; }
+        }
+    }
+    for (const auto& id : affected) {
+        const auto found = manifests.find(id);
+        if (found != manifests.end()) CheckEnabledDependencies(state, manifests, found->second);
+    }
+}
+
+void CheckDependents(const State& state, const Manifests& manifests, std::string_view id,
+                     std::string_view replacement_version = {}) {
+    for (const auto& [owner, mod] : manifests) {
+        if (!Record(state, owner).at("enabled").get<bool>()) continue;
+        for (const auto& dependency : mod.dependencies) {
+            if (dependency.id != id) continue;
+            if (replacement_version.empty() || updater::IsNewerVersion(dependency.min_version, replacement_version)) {
+                throw std::runtime_error("请先停用 " + mod.name + "：它需要 " + std::string(id) +
+                    "（最低 " + dependency.min_version + "）。");
+            }
+        }
+    }
+}
+
 void CheckConflicts(const fs::path& base, const fs::path& root, const State& state, const Manifest& candidate) {
     for (const auto& id : state.order) {
         if (id == candidate.id || !Record(state, id).at("enabled").get<bool>()) continue;
@@ -776,6 +951,7 @@ std::optional<fs::path> PreparePromotion(const fs::path& base, const fs::path& r
     if (!installed) {
         bool enable_by_default = manifest.kind == "official" && manifest.default_enabled;
         if (enable_by_default && manifest.feature == "widescreen") {
+            // Adding another provider must not replace a player's existing selection.
             enable_by_default = std::none_of(state.order.begin(), state.order.end(), [&](const auto& id) {
                 return Record(state, id).at("enabled").template get<bool>() &&
                     ReadInstalled(base, root, state, id, false).manifest.feature == "widescreen";
@@ -808,6 +984,9 @@ void Promote(const fs::path& base, const fs::path& root, const fs::path& payload
     const Store::EnsureHost& ensure_host) {
     const auto destination = PreparePromotion(base, root, verified, state, trust_new_key, require_newer);
     const auto& manifest = verified.manifest;
+    const auto manifests = ReadManifests(base, root, state, {&manifest});
+    ArrangePriority(state, manifests);
+    CheckAffectedDependents(state, manifests, {manifest.id});
     if (Record(state, manifest.id).at("enabled").get<bool>()) {
         CheckConflicts(base, root, state, manifest);
         if (ensure_host) ensure_host();
@@ -940,25 +1119,60 @@ Store Store::ForGame(const fs::path& executable, const fs::path& manager_directo
 
 std::vector<Installed> Store::List() const {
     const auto state = LoadState(game_root_, root_);
+    auto manifests = ReadManifests(game_root_, root_, state);
+    const auto enabled = EnabledManifests(state, manifests);
+    auto priority = SortDependencies(state.order, enabled, false);
+    const auto registration = SortDependencies(state.order, enabled, true);
+    const std::set<std::string> invalid_dependencies(registration.blocked.begin(), registration.blocked.end());
+    const std::set<std::string> invalid_priority(priority.blocked.begin(), priority.blocked.end());
+    priority.sorted.insert(priority.sorted.end(), priority.blocked.begin(), priority.blocked.end());
     std::vector<Installed> result;
     result.reserve(state.order.size());
-    for (const auto& id : state.order) {
-        if (SupportsModId(id)) result.push_back(ReadInstalled(game_root_, root_, state, id, false));
+    for (const auto& id : priority.sorted) {
+        if (!SupportsModId(id)) continue;
+        auto installed = ReadInstalled(game_root_, root_, state, id, false);
+        if (installed.error.empty()) {
+            if (invalid_dependencies.contains(id)) installed.dependency_issue = "MOD 依赖存在循环。";
+            else if (invalid_priority.contains(id)) installed.dependency_issue = "MOD 优先级约束存在循环。";
+            else installed.dependency_issue = DependencyIssue(state, manifests, installed.manifest);
+        }
+        result.push_back(std::move(installed));
     }
     return result;
 }
 
 std::vector<Installed> Store::Active(std::string_view build_id) const {
     const auto state = LoadState(game_root_, root_);
-    std::vector<Installed> result;
-    for (const auto& id : state.order) {
+    const auto manifests = ReadManifests(game_root_, root_, state);
+    const auto priority = SortDependencies(state.order, EnabledManifests(state, manifests), false);
+    Manifests candidates;
+    std::vector<Installed> verified;
+    std::vector<std::string> order;
+    for (const auto& id : priority.sorted) {
         if (!SupportsModId(id) || !Record(state, id).at("enabled").get<bool>()) continue;
         auto installed = ReadInstalled(game_root_, root_, state, id, true);
         if (!installed.error.empty() || !IsCompatible(installed.manifest, build_id)) continue;
-        if (std::none_of(result.begin(), result.end(), [&](const auto& active) {
-            return HasConflict(active.manifest, installed.manifest);
-        })) result.push_back(std::move(installed));
+        candidates.emplace(id, installed.manifest);
+        order.push_back(id);
+        verified.push_back(std::move(installed));
     }
+    const auto registration = SortDependencies(order, candidates, true);
+    const std::set<std::string> cyclic(registration.blocked.begin(), registration.blocked.end());
+    const auto omit_missing = [&](const Installed& installed) {
+        return cyclic.contains(installed.manifest.id) || !DependencyIssue(state, candidates, installed.manifest).empty();
+    };
+    std::vector<Installed> result;
+    Manifests selected;
+    for (auto& installed : verified) {
+        if (omit_missing(installed) || std::any_of(selected.begin(), selected.end(), [&](const auto& entry) {
+            return HasConflict(entry.second, installed.manifest);
+        })) continue;
+        selected.emplace(installed.manifest.id, installed.manifest);
+        result.push_back(std::move(installed));
+    }
+    std::erase_if(result, [&](const auto& item) {
+        return !DependencyIssue(state, selected, item.manifest).empty();
+    });
     return result;
 }
 
@@ -966,27 +1180,38 @@ void Store::SetEnabled(std::string_view id, bool enabled) {
     StoreLock lock(game_root_, root_);
     auto state = LoadState(game_root_, root_);
     auto& record = Record(state, id);
+    const auto manifests = ReadManifests(game_root_, root_, state);
+    const auto old_registration = SortDependencies(state.order, EnabledManifests(state, manifests), true);
+    record["enabled"] = enabled;
     if (enabled) {
         const auto current = ReadInstalled(game_root_, root_, state, std::string(id), true);
         if (!current.error.empty()) throw std::runtime_error(current.error);
         if (current.manifest.feature == "widescreen") {
-            for (const auto& other_id : state.order) {
-                if (other_id == id || !Record(state, other_id).at("enabled").get<bool>()) continue;
-                const auto other = ReadInstalled(game_root_, root_, state, other_id, false);
-                if (other.error.empty() && other.manifest.feature == "widescreen")
+            for (const auto& [other_id, other] : manifests) {
+                if (other_id != id && other.feature == "widescreen" &&
+                    Record(state, other_id).value("enabled", false)) {
                     Record(state, other_id)["enabled"] = false;
+                    CheckDependents(state, manifests, other_id);
+                }
             }
         }
+        ArrangePriority(state, manifests);
+        CheckEnabledDependencies(state, manifests, current.manifest);
         CheckConflicts(game_root_, root_, state, current.manifest);
         if (ensure_host_) ensure_host_();
+    } else {
+        // Already-inactive cyclic graphs must be recoverable one MOD at a time.
+        if (std::find(old_registration.blocked.begin(), old_registration.blocked.end(), id) ==
+            old_registration.blocked.end()) CheckDependents(state, manifests, id);
     }
-    record["enabled"] = enabled;
     SaveState(root_, state);
 }
 
 void Store::Move(std::string_view id, int offset) {
     StoreLock lock(game_root_, root_);
     auto state = LoadState(game_root_, root_);
+    const auto manifests = ReadManifests(game_root_, root_, state);
+    ArrangePriority(state, manifests);
     const auto it = std::find(state.order.begin(), state.order.end(), id);
     Require(it != state.order.end(), "找不到已安装的 MOD。");
     const auto from = static_cast<int>(it - state.order.begin());
@@ -995,7 +1220,19 @@ void Store::Move(std::string_view id, int offset) {
     if (to == from) return;
     auto value = *it;
     state.order.erase(it);
-    state.order.insert(state.order.begin() + static_cast<std::ptrdiff_t>(to), std::move(value));
+    state.order.insert(state.order.begin() + static_cast<std::ptrdiff_t>(to), value);
+    if (const auto moving = manifests.find(value); moving != manifests.end()) {
+        for (auto i = std::min(from, static_cast<int>(to)); i <= std::max(from, static_cast<int>(to)); ++i) {
+            if (i == to) continue;
+            const auto other = manifests.find(state.order[i]);
+            if (other == manifests.end()) continue;
+            if (!Record(state, value).at("enabled").get<bool>() ||
+                !Record(state, other->first).at("enabled").get<bool>()) continue;
+            const auto error = i < to ? PriorityOrderError(other->second, moving->second)
+                                      : PriorityOrderError(moving->second, other->second);
+            if (!error.empty()) throw std::runtime_error(error);
+        }
+    }
     SaveState(root_, state);
 }
 
@@ -1011,6 +1248,10 @@ void Store::Rollback(std::string_view id) {
     if (record.at("enabled").get<bool>()) CheckConflicts(game_root_, root_, state, old);
     record["previous"] = record.at("version").get<std::string>();
     record["version"] = previous;
+    const auto manifests = ReadManifests(game_root_, root_, state, {&old});
+    CheckDependents(state, manifests, id, previous);
+    CheckAffectedDependents(state, manifests, {old.id});
+    ArrangePriority(state, manifests);
     SaveState(root_, state);
 }
 
@@ -1018,6 +1259,7 @@ void Store::Uninstall(std::string_view id, bool purge_settings) {
     StoreLock lock(game_root_, root_);
     auto state = LoadState(game_root_, root_);
     Record(state, id);
+    CheckDependents(state, ReadManifests(game_root_, root_, state), id);
     Require(!updater::IsGameRunning(game_root_), "请退出游戏后再卸载 MOD。");
 
     Stage stage(game_root_, root_);
@@ -1254,6 +1496,7 @@ bool Store::InstallBundleImpl(const fs::path& zip, const std::vector<AuthorAppro
     if (only_without_state && has_state()) return false;
     auto state = LoadState(game_root_, root_);
     std::vector<std::optional<fs::path>> destinations;
+    std::vector<const Manifest*> replacements;
     destinations.reserve(packages.size());
     for (const auto& item : packages) {
         const auto& verified = item.second;
@@ -1262,7 +1505,13 @@ bool Store::InstallBundleImpl(const fs::path& zip, const std::vector<AuthorAppro
             return approval.id == manifest.id && approval.public_key == manifest.public_key;
         });
         destinations.push_back(PreparePromotion(game_root_, root_, verified, state, approved, false));
+        replacements.push_back(&manifest);
     }
+    const auto manifests = ReadManifests(game_root_, root_, state, replacements);
+    ArrangePriority(state, manifests);
+    std::set<std::string, std::less<>> changed;
+    for (const auto* manifest : replacements) changed.insert(manifest->id);
+    CheckAffectedDependents(state, manifests, changed);
     CheckBundleConflicts(game_root_, root_, state, packages);
     if (ensure_host_ && std::any_of(packages.begin(), packages.end(), [&](const auto& item) {
             return Record(state, item.second.manifest.id).at("enabled").template get<bool>();

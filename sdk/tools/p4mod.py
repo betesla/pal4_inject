@@ -102,6 +102,23 @@ def validate_manifest(manifest):
     version = manifest.get("version")
     require(isinstance(version, str) and VERSION.fullmatch(version), "Use a numeric version such as 1.2.3.")
     require(manifest.get("kind") in ("content", "native", "official"), "Unsupported MOD kind.")
+    dependencies = manifest.get("dependencies", [])
+    require(isinstance(dependencies, list) and len(dependencies) <= 128, "Invalid MOD dependency list.")
+    required = set()
+    for dependency in dependencies:
+        require(isinstance(dependency, dict), "Each MOD dependency must be an object.")
+        dependency_id, minimum = dependency.get("id"), dependency.get("min_version")
+        require(isinstance(dependency_id, str) and MOD_ID.fullmatch(dependency_id) and
+                dependency_id[-1].isalnum() and ".." not in dependency_id and
+                dependency_id != mod_id and dependency_id not in required,
+                "Invalid, duplicate, or self-referencing MOD dependency ID.")
+        safe_path(dependency_id)
+        require(isinstance(minimum, str) and len(minimum) <= 40 and VERSION.fullmatch(minimum) and
+                all(int(part) <= 0xffffffff for part in minimum.split(".")),
+                "A MOD dependency requires a numeric minimum version.")
+        require("load_order" not in dependency or dependency["load_order"] in ("before", "after"),
+                "Dependency load_order must be before or after.")
+        required.add(dependency_id)
     for field in ("name", "author", "description"):
         require(isinstance(manifest.get(field), str) and manifest[field].strip(), f"{field} is required.")
     for field in ("homepage", "update_url"):

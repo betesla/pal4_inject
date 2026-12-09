@@ -33,7 +33,7 @@ $cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
 
 兼容旧套装时可用 `inspect-bundle <ZIP>` 和 `import-bundle <ZIP>`。确认套装中的全部作者后，`--trust` 可一次确认签名。
 
-`set-settings` 合并提供的字段。`settings` 读取包含默认值的生效配置。`resources` 显示按当前启用顺序计算的资源提供者。
+`set-settings` 合并提供的字段。`settings` 读取包含默认值的生效配置。`resources` 显示应用依赖约束后的资源提供者。`list --json` 的 `dependency_issue` 显示未满足的依赖；有依赖时先安装并启用依赖项，再启用使用者。违反依赖约束的移动、停用和回滚会被拒绝。
 
 `safe-mode on` 对应关闭管理器顶部的「启用 MOD」总开关。`safe-mode off` 重新打开总开关。每个 MOD 的单独勾选保留，两种操作都在下次启动时生效。
 
@@ -49,4 +49,4 @@ $cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
 
 `update-host` 下载和校验后由独立安装器切换文件，再启动管理器确认。调用返回的 `queued: true` 表示已交给安装器。
 
-`development` 输出作者 Skill、SDK、参考源码、开发者的 B 站主页和 QQ 群邀请链接。
+`development` 输出作者 Skill、包含参考源码的合并 SDK、Gitee MOD 示例（含《色关：帐里人》）及支持链接。

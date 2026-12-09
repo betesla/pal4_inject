@@ -62,6 +62,17 @@ Json ManifestJson(const mods::Manifest& mod) {
         for (const auto hook : *mod.required_hooks) hooks.push_back(ToString(hook));
         result["required_hooks"] = std::move(hooks);
     }
+    if (!mod.dependencies.empty()) {
+        auto dependencies = Json::array();
+        for (const auto& dependency : mod.dependencies) {
+            Json item{{"id", dependency.id}, {"min_version", dependency.min_version}};
+            if (dependency.order != mods::LoadOrder::unspecified) {
+                item["load_order"] = dependency.order == mods::LoadOrder::before ? "before" : "after";
+            }
+            dependencies.push_back(std::move(item));
+        }
+        result["dependencies"] = std::move(dependencies);
+    }
     const auto add_support = [&](const char* key, const std::optional<mods::ModSupport>& support) {
         if (!support) return;
         Json data = Json::object();
@@ -133,13 +144,18 @@ bool RunStoreCommand(mods::Store& store, const fs::path& game_root, std::string_
         for (const auto& mod : store.List()) {
             if (args.empty()) {
                 std::cout << mod.manifest.id << ' ' << mod.manifest.version
-                    << " enabled=" << mod.enabled << ' ' << mod.error << '\n';
+                    << " enabled=" << mod.enabled << ' ' << mod.error;
+                if (!mod.dependency_issue.empty()) {
+                    std::cout << " dependency_issue=" << mod.dependency_issue;
+                }
+                std::cout << '\n';
             } else {
                 auto item = ManifestJson(mod.manifest);
                 item["enabled"] = mod.enabled;
                 item["previous_version"] = mod.previous_version;
                 item["update_source"] = mod.update_source;
                 item["error"] = mod.error;
+                item["dependency_issue"] = mod.dependency_issue;
                 result.push_back(std::move(item));
             }
         }
@@ -302,7 +318,8 @@ bool RunLauncherCommand(const fs::path& root, const fs::path& manager, Args args
     args = args.subspan(1);
     if (command == L"development" && args.empty()) {
         PrintJson({{"skill", kAuthorSkillUrl}, {"sdk", kAuthorSdkUrl},
-            {"reference_source", kAuthorReferenceUrl}, {"gitee_release", kAuthorMirrorUrl},
+            {"reference_source", kAuthorSdkUrl}, {"gitee_release", kAuthorMirrorUrl},
+            {"mod_examples", kModExamplesUrl}, {"dream_trial", kDreamTrialExampleUrl},
             {"developer_bilibili", kDeveloperBilibiliUrl},
             {"qq_group", kSupportGroupUrl}, {"qq_group_number", kSupportGroupNumber}});
         return true;

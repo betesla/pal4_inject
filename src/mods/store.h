@@ -39,6 +39,14 @@ struct ModSupport {
     std::string image;
 };
 
+enum class LoadOrder { unspecified, before, after };
+
+struct Dependency {
+    std::string id;
+    std::string min_version;
+    LoadOrder order = LoadOrder::unspecified;
+};
+
 struct Manifest {
     std::string id;
     std::string name;
@@ -53,6 +61,7 @@ struct Manifest {
     std::string update_url;
     std::vector<std::string> supports;
     std::vector<std::string> conflicts;
+    std::vector<Dependency> dependencies;
     std::vector<std::string> claims;
     std::vector<PatchRange> patch_ranges;
     std::optional<std::vector<pal4::inject::HookId>> required_hooks;
@@ -71,6 +80,7 @@ struct Installed {
     std::string update_source;
     nlohmann::json settings = nlohmann::json::object();
     std::string error;
+    std::string dependency_issue;
 };
 
 struct Update {
@@ -102,6 +112,8 @@ struct CatalogEntry {
 Manifest ParseManifest(std::string_view json);
 bool IsCompatible(const Manifest& manifest, std::string_view build_id) noexcept;
 bool HasConflict(const Manifest& first, const Manifest& second) noexcept;
+// Empty when first can be placed immediately above second.
+std::string PriorityOrderError(const Manifest& first, const Manifest& second);
 
 class Store {
 public:

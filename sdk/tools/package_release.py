@@ -183,8 +183,6 @@ def build_sdk(root, rewrite, destination, version, build_id):
         functions, sources = make_reference(rewrite, root, stage_path, build_id)
         if functions == 0 or sources == 0:
             raise ValueError("The SDK release requires a verified reference index and reference source.")
-        reference_name = "PAL4Plus-Reference-Source.zip"
-        shutil.copyfile(stage_path / reference_name, destination / reference_name)
         with ZipFile(package, "w", ZIP_DEFLATED) as archive:
             for path in sorted((root / "sdk").rglob("*")):
                 if eligible_sdk_file(path):
@@ -197,7 +195,7 @@ def build_sdk(root, rewrite, destination, version, build_id):
             ]):
                 archive.write(path, f"docs/{path.name}")
             for path in sorted(stage_path.rglob("*")):
-                if path.is_file() and path.name != reference_name:
+                if path.is_file():
                     archive.write(path, "reference/" + path.relative_to(stage_path).as_posix())
     return package
 

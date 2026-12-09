@@ -1,31 +1,191 @@
 ---
 name: pal4-mod-author
-description: Develop, verify, sign, publish, or prepare catalog submissions for PAL4Plus MODs. Use for PAL4 content overlays, Win32 x86 MODs using the PAL4Plus C ABI, declarative settings panels, and verified original-function research.
+description: Develop, verify, sign, publish, troubleshoot, or prepare catalog submissions for PAL4Plus MODs. Use for content overlays, Win32 x86 plugins using the public PAL4Mods C ABI, declarative settings panels, dependencies, widescreen providers, Bink videos, and original-game validation.
 ---
 
-# PAL4Plus MOD 开发
+# PAL4Plus MOD 开发、验证与发布
 
-从作者的需求和游戏安装信息选定 MOD 类型。只改资源时用内容包，需要游戏事件或回调时用原生包。画面配置用宿主的声明式面板。项目应使用作者自己的 ID，沿用现有版本和密钥。
+本 Skill 面向第三方 MOD 作者，可单独使用。先判断内容需求，再按这里的步骤组织工程、打包、签名、安装和原版游戏验证。除非在独立 MOD 仓库中维护官方插件，不要依赖宿主的私有实现。
 
-## 推荐工作流
+## 宿主与 MOD 的职责
 
-1. 找到已解压的 PAL4Plus 作者 SDK。优先使用当前仓库已有的 SDK 或 `PAL4PLUS_SDK` 指向的目录。缺少 SDK 时从官方发布下载兼容版本。SDK 中的 `docs/mod_author_guide.md` 说明模板、协议和发布步骤，独立参考源码包用于离线查阅。 [GitHub 开发包](https://github.com/betesla/pal4_inject/releases/tag/v0.3.6) · [Gitee 同版开发包](https://gitee.com/betesla/pal4_inject/releases/tag/v0.3.6)
-2. 先确认管理器识别的目标 EXE 指纹与宿主 ABI。运行 `python tools/p4mod.py find "关键词或地址"` 查询函数索引。中文名可和模块过滤结合使用。研究记录用于定位证据，公开回调以 `include/pal4mods/host.h` 为准。遇到缺失映射时标明实际证据缺口，再决定是否需要宿主维护者扩充 SDK。
-3. 用 `p4mod.py init content|native|panel 输出目录` 创建模板，修改模板的 `mod.json`。内容资源进入 `files/gamedata`，原生插件按 Win32 x86 构建后放到 `files/bin`。所有共享入口由宿主协调，声明互斥资源和 ABI 兼容范围。直接修改原程序的 MOD 用 `patch_ranges` 逐项声明游戏版本 `build`、映像相对偏移 `rva` 和字节数 `size`，再用验证通过的原版样本检查范围。
-4. 调整界面时订阅 UI_LAYOUT，同一相位按玩家列表顺序执行。用本轮 UI API 按 XML 控件路径读取实际父宽、位置和尺寸，再写需要的字段。仅与特定 MOD 联动时才用 is_mod_active；不要猜 DLL 名或把逻辑宽固定为 800。反馈和赞助选填，用清单声明 HTTPS、说明和包内图片，详见作者指南。需要面板时参考 `examples/panel/mod.json`，给字段使用稳定 ID、可读名称、合理的默认值和范围。实时字段要验证前置回调拒绝和后置回调生效，其他字段检查重启后生效。
-5. 执行 Win32 构建、`pack` 和 `inspect`。用游戏目录的 `mods/cli.exe mod <PAL4.exe> <命令>` 安装、启用、设置和卸载本地测试包，细节见 SDK 中的 `docs/mod_cli.md`。使用单独的游戏测试目录，按目标发行版的原入口启动，记录实际经过的游戏阶段、日志、面板配置和更新结果。
-6. 分发时增加 MOD 版本号，已签名的包沿用原作者密钥。运行 `feed` 生成更新清单，把 ZIP 和更新清单发布到作者自己的仓库或站点，复核下载、验签、升级和回滚。完整命令见作者指南。
+- `PAL4Mods.exe` 和 `mods/cli.exe` 管理游戏目录、MOD 包、签名信任、设置、版本、依赖和顺序。
+- `d3d9.dll` 将游戏接入 `mods/modhost.dll`。宿主提供公开 C ABI、游戏事件入口、运行时配置、内容资源覆盖和插件生命周期；第三方原生 MOD 是独立的 Win32 x86 DLL。
+- 内容 MOD 不运行 DLL；它把原版游戏相对路径的替换资源放进自己的版本目录。多个 MOD 提供同一资源时，管理器优先级靠前者胜出。
+- PAL4Plus 宿主项目维护管理器、CLI、包管理、代理和公共 SDK，不构建官方 MOD。官方 MOD 的源码、测试、单项构建和签名位于 Gitee [`pal4plus-mods` 的 `host-v2` 分支](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)。第三方应只使用 `include/pal4mods/` 公共头文件，不能绑定官方 MOD 的私有桥接。
 
-## 申请官方目录收录
+运行关系可简化为：
 
-可查阅[独立 MOD 仓库](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)了解官方 MOD 的构建与测试。第三方插件应依赖作者 SDK 的公开接口，不依赖官方 MOD 的私有桥接。
+```text
+PAL4Mods.exe / mods/cli.exe  ->  安装、信任、启停、配置、排序与更新
+PAL4.exe -> d3d9.dll -> mods/modhost.dll -> 已启用的原生 MOD DLL
+PAL4.exe 资源读取 -> 已启用内容 MOD 的覆盖文件 -> 原版 CPK/散装资源回退
+```
 
-先在作者自己的发布仓库公开 MOD 包和稳定的 HTTPS 更新清单，再用「MOD 投稿」表单提供名称、ID、版本、作者和主页、发布页、更新地址、公钥（签名包）、简介、实测版本和结果，以及资源许可或授权。按作者指南核对清单和签名后准备投稿，由用户授权提交。 [MOD 投稿表单](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml) · [投稿与审核步骤](https://github.com/betesla/pal4_inject/blob/main/docs/mod_author_guide.md#申请收录到官方目录)
+MOD 包用 `mod.json` 声明作者、ID、版本、游戏兼容范围、文件和签名。每个 ID 独立保存版本、启用状态与设置；升级/回滚在下次启动生效。原生注册、资源优先级和运行时事件顺序分别遵守依赖关系与玩家管理器顺序，具体见下文。
 
-维护者审核通过后把条目加进官方目录。之后作者沿用原 MOD ID、更新地址和签名密钥独立发新版，玩家通过管理器更新。更新地址或公钥变更时，在原投稿 Issue 联系维护者。
+## 选择 MOD 类型
 
-密钥只在本机打包时使用。MOD 包、测试夹具、日志和发布附件中保留公钥及签名即可。
+| 需求 | `kind` | 工程与入口 |
+| --- | --- | --- |
+| 替换视频、脚本或其他资源 | `content` | 将原游戏相对路径放在 `files/gamedata/`，不含 DLL |
+| 帧、输入、渲染或游戏事件 | `native` | Win32 x86 DLL，导出 `pal4_mod_register_v1` |
+| 可配置增强 | `native` 或 `content` | 在 `mod.json` 声明 `panel` 与设置；原生插件可订阅实时设置 |
+| 官方内置功能 | `official` | 仅官方构建使用；第三方不得占用 `pal4plus.*` ID |
 
-制作或排查剧情内容包时，参见[仙剑四剧情 MOD Skill](../pal4-story-mod/SKILL.md)，含《帐里人》的脚本覆盖顺序、游戏内演出与实机验收实例。
+一个 MOD 应只包含玩家能够独立理解、启用、升级和卸载的一组能力。内容替换与原生逻辑可以拆成两个 MOD；确实需要配合时使用显式依赖，不要假定另一个 MOD 一定存在或先加载。
 
-只替换一段 Bink 视频时，用 `content` 包保留原文件名，放在 `files/gamedata/video/*.bik`，不重打原 CPK。制作独立宽屏时，用作者自己的 `native` MOD ID 和签名，声明 `feature: widescreen`，以 `Pal4WidescreenV1` 注册；启用它会停用其他宽屏提供者。相应宿主、钩子与验证方法见作者指南。
+## 建立工程与清单
+
+在作者 SDK 根目录使用 `tools/p4mod.py`。`init` 会复制示例、许可和原生工程骨架：
+
+```powershell
+python tools/p4mod.py init content .\my-content
+python tools/p4mod.py init native .\my-plugin
+python tools/p4mod.py init panel .\my-panel
+```
+
+修改模板 `mod.json`：
+
+- `id` 使用作者自己的稳定小写 ID，例如 `author.camera_tools`；不要使用保留的 `pal4plus.*`。
+- `version` 使用 `X.Y.Z` 数字版本。每次发布新内容都递增版本；不要用相同版本覆盖不同文件。
+- `kind` 选择 `content`、`native` 或受限的官方 `official`；`supports` 声明兼容的游戏 build ID。
+- `files` 由打包器根据 payload 生成；`entry` 指向 `bin/` 内的原生 DLL。内容包不声明 DLL 入口。
+- 原生包可声明 `claims` 排他能力、`required_hooks` 所需宿主 hook、`panel` 与设置。Hook 名必须来自目标宿主 SDK；声明 hook 不会替代注册事件回调。
+- `conflicts` 用于声明不应同时启用的 MOD；需要的基础 MOD 用 `dependencies`，不要用冲突声明模拟依赖。
+- `homepage`、`update_url`、反馈和赞助链接使用稳定 HTTPS 地址。不要把 token、密码或作者私钥写进清单或包。
+
+### 声明依赖与加载顺序
+
+`dependencies` 是可选数组，每项必须包含依赖 `id` 和含等号的最低 `min_version`；`load_order` 可省略或设为 `before` / `after`：
+
+```json
+"dependencies": [
+  { "id": "author.base_library", "min_version": "1.2.0" },
+  { "id": "author.ui_helpers", "min_version": "2.0.0", "load_order": "before" }
+]
+```
+
+最低版本是包含该版本的下限：例如 `1.2.0` 接受 `1.2.0` 或更高版本。每个依赖 ID 只能出现一次；不能自依赖，不能用无效 ID。打包器最多接受 128 项。清单检查只验证单个包的字段，无法预知其他包的版本或跨包循环。
+
+普通安装不会自动下载、安装或启用依赖。可以先把 dependent 安装为停用状态；启用前，所有直接和传递依赖都必须已安装、已启用且达到最低版本。管理器会显示未满足原因，`mods/cli.exe mod <PAL4.exe> list --json` 也会为每个条目输出 `dependency_issue`（空字符串表示无依赖问题）。先单独安装缺失依赖，升级过低版本或启用已停用依赖，再启用 dependent。
+
+`load_order` 是相对于该条目所声明的 dependency：
+
+- `before` 表示声明依赖的 MOD 在资源覆盖和运行时回调顺序中排在 dependency 前面。
+- `after` 表示它排在 dependency 后面。
+- 省略时不添加额外的资源/回调顺序约束，继续遵循玩家在管理器中的优先级。
+- 原生 DLL 注册始终先注册依赖、再注册 dependent，与 `load_order` 无关。
+
+停用或卸载某依赖前，先停用所有启用中的 dependent。升级/回滚会重新验证受影响的传递依赖；不满足时操作会失败且不保存新状态。管理器会拒绝违反显式顺序或产生激活依赖循环的启用/移动操作。已停用的包不约束活动 MOD；恢复历史循环状态时可逐个停用阻塞项以解除循环。
+
+## 内容 MOD 与 Bink 视频
+
+内容文件保留游戏读取的相对路径，例如：
+
+```text
+my-content/
+  mod.json
+  files/
+    gamedata/
+      video/
+        END1.bik
+```
+
+Bink 替换包使用 `files/gamedata/video/<游戏请求的原文件名>.bik`。只放入要替换的视频，不要重打 `VideoA.cpk` / `videob.cpk`，也不要把 CPK 内的路径误当作 MOD 路径。同名文件按玩家的启用顺序选择；未提供、MOD 停用或替换文件无法打开时回退到原版视频。用实际原版游戏播放完整视频检查画面、时长、声音与返回流程；打包成功不是播放验证。
+
+其他内容包同样按原版资源相对路径放入 `files/gamedata/`。不要覆盖整个 CPK 来替换一个资源。先用 `inspect` 检查包，再在隔离的游戏副本里安装和验证。
+
+## 原生插件、面板与宽屏
+
+原生 MOD 使用 Win32 x86 工具链。SDK 模板带有 `.def` 导出文件和 CMake 文件；DLL 通过未修饰名称 `pal4_mod_register_v1` 注册。遵守头文件中的 ABI、`struct_size` 检查和回调生命周期：传入回调的数据不应在回调返回后保存；全局表、函数指针与需要跨事件的状态需由 MOD 自己按宿主生命周期管理。多个插件共享 hook / 事件时，不要互相安装同一个底层游戏 hook。
+
+面板字段需使用稳定 ID、可读名称、正确类型、范围、默认值及说明。实时设置只在支持实时回调的字段上声明；验证前置拒绝、后置应用和重启持久化。普通事件按玩家启用 MOD 的顺序分发；同一相位按订阅顺序调用。按键前置回调非零会消费该输入。异常会记录到宿主日志，作者仍需验证插件是否保持正确状态。
+
+第三方宽屏提供者可以是作者自己的签名 `native` MOD，声明：
+
+```json
+"feature": "widescreen"
+```
+
+并通过 `include/pal4mods/official_features.h` 的 `Pal4WidescreenV1`、`PAL4_FEATURE_WIDESCREEN_V1` 与宿主 `offer_feature` 接口注册完整适配器。注册前检查 `host->struct_size >= PAL4_MOD_HOST_V1_FEATURE_SIZE` 和 `offer_feature` 是否存在；适配表的存储需保持到进程退出，所有必需回调均实现，布局事件版本为 1。布局经 `PAL4_MOD_EVENT_UI_LAYOUT` 订阅。宽屏提供者要统一处理渲染、输入映射、小地图、战斗浮字和字体，不能只拉伸一张背景图。具体接口实现可读 SDK `examples/widescreen/`，但示例不是完整 HUD。
+
+同一时刻只能有一个宽屏 provider 生效。启用另一项会切换当前 provider；停用当前项不会自动选择替代项，重启游戏后生效。第三方 native feature 不因此获得其他官方 feature 的私有 API。
+
+## 构建、签名与更新包
+
+在 SDK 根目录操作。内容包无需编译 DLL；原生示例在 Win32 下构建。以 `init native` 或 `init panel` 生成的项目为例：
+
+```powershell
+cmake -S .\my-plugin -B .\my-plugin\build -A Win32
+cmake --build .\my-plugin\build --config Release --parallel 4
+New-Item -ItemType Directory -Force .\my-plugin\files\bin | Out-Null
+Copy-Item .\my-plugin\build\Release\p4mod_panel.dll .\my-plugin\files\bin\
+```
+
+此命令对应 `init panel` 模板，其 `mod.json` 的 `entry` 为 `bin/p4mod_panel.dll`。若使用 `init native`，应复制 `p4mod_native.dll` 并使 `entry` 与其一致。
+
+首次为新 MOD 生成密钥时，把密钥放在工程和 `files/` 之外。先创建父目录；`keygen` 不会替作者创建密钥目录：
+
+```powershell
+New-Item -ItemType Directory -Force .\private, .\artifacts | Out-Null
+python tools/p4mod.py keygen .\private\author.p4key
+```
+
+命令仅在目标文件不存在时创建密钥并打印公钥。原 MOD 后续版本沿用原私钥；不要为同一 ID 每次重新 keygen。私钥仅用于本机签名，绝不能放入版本库、`files/`、ZIP、Issue、日志或聊天。签名原生包必须有公钥和签名；内容包可以不签名，但一旦签名，后续版本就必须沿用该身份。
+
+打包时把所有运行文件放在 `files/`，并将 ZIP 放在该目录之外：
+
+```powershell
+python tools/p4mod.py pack .\my-plugin\mod.json `
+  --files .\my-plugin\files `
+  --private-key .\private\author.p4key `
+  --output .\artifacts\my-plugin-1.0.0.p4mod.zip
+python tools/p4mod.py inspect .\artifacts\my-plugin-1.0.0.p4mod.zip
+```
+
+未签名的内容包可省略 `--private-key`。`inspect` 检查包路径、大小、哈希、文件列表及签名；它不验证游戏内效果。准备 HTTPS 更新时，包和更新清单必须发布到稳定 URL：
+
+```powershell
+python tools/p4mod.py feed .\artifacts\my-plugin-1.0.0.p4mod.zip `
+  --url https://example.org/releases/my-plugin-1.0.0.p4mod.zip `
+  --private-key .\private\author.p4key `
+  --output .\artifacts\update.json
+```
+
+`--url` 是玩家下载 MOD ZIP 的 HTTPS 直链，不是 `update.json` 地址。命令生成 `update.json`；签名包还会生成 `update.json.sig`。将 ZIP、JSON 和 `.sig`（如有）上传到作者控制的 HTTPS 发行位置，并在清单的 `update_url` 填写 `update.json` 的稳定地址。feed 与签名 ZIP 使用同一作者密钥。通过公开下载地址验证 `inspect`、安装、更新与回滚。不要将宿主仓库自己的凭据用于 MOD 发布。
+
+## 安装与原版游戏验证
+
+在独立的测试游戏目录中验证，避免污染玩家游戏、存档或正在运行的 PAL4。游戏目录至少需要目标 RW 1.1 `PAL4.exe` 和原版资源。`PAL4Mods.exe` 的“MOD 管理”支持本地导入；命令行等价操作如下：
+
+```powershell
+$game = 'D:\PAL4-test\PAL4.exe'
+$cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
+& $cli mod $game inspect .\artifacts\my-plugin-1.0.0.p4mod.zip
+& $cli mod $game install .\artifacts\my-plugin-1.0.0.p4mod.zip --trust-key '<keygen 输出的公钥>'
+& $cli mod $game enable 'author.my_plugin'
+& $cli mod $game list --json
+& $cli mod $game launch --wait
+```
+
+只有首次安装签名包需要确认作者公钥；用 `inspect` 对照公钥后再加 `--trust-key`。无签名内容包省略该参数。测试完毕通过 `disable` / `uninstall` 单独清理测试包，游戏目录和数据仍保持隔离。
+
+每次实机验证都记录：游戏 EXE 指纹、宿主/SDK 版本、MOD ID 与版本、启用/优先级、实际进入的场景或影片、结果和相关日志。检查 `<游戏目录>/mods/mod_host.log` 中宿主和插件注册信息；内容覆盖检查 `mods/loose_file_load.log`；依赖问题可查看管理器提示或 CLI `dependency_issue`。UI、hook 安装或媒体播放需要真实游戏验证，不能用 `pack` / `inspect` 结果替代。
+
+## 代码与资源参考
+
+新版作者 SDK 将离线索引与审核源码放在同一个 SDK ZIP 中：`reference/INDEX.md` 和 `reference/source/` 同级。索引说明函数地址、证据状态及对应源文件；先搜索索引，再按链接打开已审核源码。也可从 SDK 根目录运行：
+
+```powershell
+python tools/p4mod.py find "输入" --limit 15
+python tools/p4mod.py find PAL4_MOD_EVENT_SETTING
+```
+
+参考源码用于定位和理解 ABI 边界，不保证可以直接复制；要验证自己的兼容 build、指针生命周期和调用线程。机器索引不替代原版二进制验证。
+
+### 官方剧情 MOD： 《色关：帐里人》0.1.6
+
+《色关：帐里人》的实际 MOD ID 是 `beifeng7p.dream_trial`。其作者工程在 [`pal4plus-mods` 的 `dream-trial-v0.1.6` 分支](https://gitee.com/betesla/pal4plus-mods/tree/dream-trial-v0.1.6/source/content/beifeng7p.dream_trial)，可对照 `build.py`、`briefing.cs.inc`、`scene_entry.cs.inc`、`dream_room.py`、`camera.py`、`deity_boss.py`、`dialogue_audio.py` 和 `scene_music.py` 的职责分层。该固定版本是剧情脚本/资源组织实例，不代表其它版本、地图、启动器或玩家当前安装状态。
+
+第三方 SDK 只提供宿主公开 C ABI；官方目录插件的私有桥接属于官方 MOD 工程，不应作为第三方依赖。有关具体发布目录与当前示例，见 Gitee [`pal4plus-mods` 的 `host-v2` 分支](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)。

@@ -489,7 +489,6 @@ function Get-ModHostReleaseAssets {
         (Join-Path $root "PAL4Plus_Standard_Host_${Version}_win32.zip")
         (Join-Path $root "PAL4Plus_Pure_Host_${Version}_win32.zip")
         (Join-Path $root "PAL4Plus_MOD_SDK_${Version}.zip")
-        (Join-Path $root "PAL4Plus-Reference-Source.zip")
         (Join-Path $root "host-update/update.json")
     )
     foreach ($file in $files) {

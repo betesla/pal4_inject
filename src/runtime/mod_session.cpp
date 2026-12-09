@@ -306,8 +306,19 @@ bool StartModSession(HMODULE system_d3d9) noexcept {
         Log("mod_host_start build=" + g_session->profile +
         " safe=" + std::to_string(g_session->safe) +
         " pid=" + std::to_string(GetCurrentProcessId()));
-        std::vector<ModOverlayEntry> entries;
-        for (auto& mod : g_session->mods) {
+        std::map<std::string_view, mods::Installed*, std::less<>> candidates;
+        for (auto& mod : g_session->mods) candidates.emplace(mod.manifest.id, &mod);
+        std::set<std::string_view> attempted;
+        const auto activate = [&](auto&& self, mods::Installed& mod) -> bool {
+            const auto& id = mod.manifest.id;
+            if (!attempted.insert(id).second) return g_session->active_ids.contains(id);
+            for (const auto& dependency : mod.manifest.dependencies) {
+                const auto entry = candidates.find(dependency.id);
+                if (entry == candidates.end() || !self(self, *entry->second)) {
+                    Log("mod_dependency_failed id=" + id + " dependency=" + dependency.id);
+                    return false;
+                }
+            }
             const bool official = mod.manifest.kind == "official";
             const auto feature_id = FeatureInterfaceId(mod.manifest.feature);
             std::span<const HookId> required;
@@ -318,18 +329,29 @@ bool StartModSession(HMODULE system_d3d9) noexcept {
                 if (!legacy) {
                     Log("mod_registration_failed id=" + mod.manifest.id + " version=" +
                         mod.manifest.version + " reason=package_upgrade_required");
-                    continue;
+                    return false;
                 }
                 required = *legacy;
             }
             mod.settings = mods::ResolvePanelValues(mod.manifest.panel, mod.settings);
             if (!mod.manifest.entry.empty() && !LoadNative(mod, feature_id)) {
-                continue;
+                return false;
             }
             if (feature_id) {
                 g_session->features.insert(mod.manifest.feature);
             }
             g_session->required_hooks.insert(required.begin(), required.end());
+            g_session->active_ids.insert(id);
+            return true;
+        };
+        for (auto& mod : g_session->mods) activate(activate, mod);
+        // Registration follows dependencies; dispatch and resource overrides follow player priority.
+        std::sort(g_session->native.begin(), g_session->native.end(), [](const auto& a, const auto& b) {
+            return a->mod < b->mod;  // Both point into the same priority-ordered mods vector.
+        });
+        std::vector<ModOverlayEntry> entries;
+        for (const auto& mod : g_session->mods) {
+            if (!g_session->active_ids.contains(mod.manifest.id)) continue;
             for (const auto& file : mod.manifest.files) {
                 if (file.path.starts_with("gamedata/")) {
                     const auto path = PathFromUtf8(file.path);
@@ -337,7 +359,6 @@ bool StartModSession(HMODULE system_d3d9) noexcept {
                 }
             }
             entries.push_back({mod.manifest.id, mod.manifest.name, mod.manifest.panel, mod.settings});
-            g_session->active_ids.insert(mod.manifest.id);
         }
         ConfigureModOverlay(std::move(entries), &ApplySetting);
         g_session->activation_complete.store(true, std::memory_order_release);

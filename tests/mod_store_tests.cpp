@@ -277,6 +277,76 @@ void TestInstall() {
     Check(!fs::exists(fixture.root / L"escape"), "ZIP escaped stage");
 }
 
+void TestDependencies() {
+    Fixture fixture;
+    mods::Store store(fixture.root);
+    const auto install = [&](const Json& doc) {
+        const auto zip = fixture.root / L"dependency.zip";
+        Write(zip, Package(doc));
+        store.InstallPackage(zip);
+    };
+    auto base = Document("test.base");
+    auto mid = Document("test.mid");
+    mid["dependencies"] = Json::array({{{"id", "test.base"}, {"min_version", "1.0.0"}, {"load_order", "after"}}});
+    auto leaf = Document("test.leaf");
+    leaf["dependencies"] = Json::array({{{"id", "test.mid"}, {"min_version", "1.0.0"}, {"load_order", "before"}}});
+    install(leaf); install(mid); install(base);
+    Rejects([&] { store.SetEnabled("test.leaf", true); }, "missing enabled transitive dependencies accepted");
+    Rejects([&] { store.SetEnabled("test.mid", true); }, "disabled dependency accepted");
+    store.SetEnabled("test.base", true);
+    store.SetEnabled("test.mid", true);
+    store.SetEnabled("test.leaf", true);
+    const auto active = store.Active("pal4_rw_11");
+    Check(active.size() == 3 && active[2].manifest.id == "test.mid",
+        "explicit priority and transitive activation order incorrect");
+    Rejects([&] { store.SetEnabled("test.base", false); }, "disabled a dependency in use");
+    Rejects([&] { store.Uninstall("test.mid"); }, "uninstalled a dependency in use");
+    Rejects([&] { store.Move("test.mid", -2); }, "moved a MOD across explicit priority constraint");
+
+    auto broken_update = base;
+    broken_update["version"] = "1.1.0";
+    broken_update["dependencies"] = Json::array({{{"id", "test.missing"}, {"min_version", "1.0.0"}}});
+    Rejects([&] { install(broken_update); }, "update introduced an unsatisfied dependency");
+    Check(store.Active("pal4_rw_11").size() == 3, "failed update changed active state");
+    base["version"] = "1.1.0";
+    install(base);
+    mid["version"] = "1.1.0";
+    mid["dependencies"][0]["min_version"] = "1.1.0";
+    install(mid);
+    Rejects([&] { store.Rollback("test.base"); }, "rollback violated minimum version");
+
+    auto cycle_a = Document("test.cycle_a");
+    cycle_a["dependencies"] = Json::array({{{"id", "test.cycle_b"}, {"min_version", "1.0.0"}}});
+    auto cycle_b = Document("test.cycle_b");
+    cycle_b["dependencies"] = Json::array({{{"id", "test.cycle_a"}, {"min_version", "1.0.0"}}});
+    install(cycle_a); install(cycle_b);
+    Rejects([&] { store.SetEnabled("test.cycle_a", true); }, "disabled cycle activated");
+    Check(store.Active("pal4_rw_11").size() == 3, "disabled cycle disturbed unrelated active MODs");
+    const auto state_path = fixture.root / L"mods/packages/state.json";
+    std::ifstream state_file(state_path, std::ios::binary);
+    Json state;
+    state_file >> state;
+    state_file.close();
+    state["entries"]["test.cycle_a"]["enabled"] = true;
+    state["entries"]["test.cycle_b"]["enabled"] = true;
+    Write(state_path, state.dump());
+    Check(store.Active("pal4_rw_11").size() == 3, "legacy cyclic state activated dependency cycle");
+    store.SetEnabled("test.cycle_a", false);
+    store.SetEnabled("test.cycle_b", false);
+    store.SetEnabled("test.leaf", false);
+    store.SetEnabled("test.mid", false);
+    store.SetEnabled("test.base", false);
+    auto duplicate = cycle_a;
+    duplicate["dependencies"].push_back(duplicate["dependencies"][0]);
+    Rejects([&] { mods::ParseManifest(duplicate.dump()); }, "duplicate dependency accepted");
+    auto self = cycle_a;
+    self["dependencies"][0]["id"] = "test.cycle_a";
+    Rejects([&] { mods::ParseManifest(self.dump()); }, "self dependency accepted");
+    auto bad_order = cycle_a;
+    bad_order["dependencies"][0]["load_order"] = "middle";
+    Rejects([&] { mods::ParseManifest(bad_order.dump()); }, "invalid load order accepted");
+}
+
 void TestBundledGameExecutableSafety() {
     Fixture fixture;
     const auto payload = fixture.root / "payload";
@@ -883,6 +953,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         TestInstall();
+        TestDependencies();
         TestLargeDownloadProgress();
         TestBundledGameExecutableSafety();
         TestHostProvisioningOnEnable();

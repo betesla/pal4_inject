@@ -10,21 +10,23 @@ namespace pal4::inject::launcher {
 
 void DrawDevelopmentPage(void* avatar, void* qq_qr) {
     ImGui::SeparatorText("AI 开发 Skill");
-    ImGui::TextWrapped("把开发入口交给 AI，它可以读取作者 Skill、下载 SDK，并查阅函数索引和参考源码。");
-    ImGui::Spacing();
     ImGui::TextLinkOpenURL("查看 pal4-mod-author Skill", kAuthorSkillUrl);
     ImGui::SameLine();
     if (ImGui::Button("复制给 AI")) {
-        const std::string prompt = std::string("使用 PAL4Plus 作者 Skill 开发和测试 MOD。\n") +
-            "作者 Skill " + kAuthorSkillUrl + "\n" +
-            "作者 SDK " + kAuthorSdkUrl + "\n" +
-            "离线参考源码 " + kAuthorReferenceUrl + "\n" +
-            "Gitee 发行镜像 " + kAuthorMirrorUrl;
+        const std::string prompt = std::string("按 pal4-mod-author Skill 为 PAL4Mods 开发和测试 MOD。\n") +
+            "自包含作者 Skill：" + kAuthorSkillUrl + "\n" +
+            "作者 SDK、函数索引和参考源码（同一个 ZIP）：" + kAuthorSdkUrl + "\n" +
+            "Gitee 发行镜像：" + kAuthorMirrorUrl + "\n" +
+            "Gitee MOD 源码示例：" + kModExamplesUrl + "\n" +
+            "剧情 MOD《色关：帐里人》：" + kDreamTrialExampleUrl;
         ImGui::SetClipboardText(prompt.c_str());
     }
-    ImGui::TextLinkOpenURL("下载作者 SDK", kAuthorSdkUrl);
+    ImGui::TextLinkOpenURL("下载作者 SDK 与参考源码", kAuthorSdkUrl);
     ImGui::SameLine();
-    ImGui::TextLinkOpenURL("下载参考源码", kAuthorReferenceUrl);
+    ImGui::TextLinkOpenURL("Gitee 发行镜像", kAuthorMirrorUrl);
+    ImGui::TextLinkOpenURL("Gitee MOD 源码示例", kModExamplesUrl);
+    ImGui::SameLine();
+    ImGui::TextLinkOpenURL("《色关：帐里人》", kDreamTrialExampleUrl);
 
     ImGui::Spacing();
     ImGui::SeparatorText("帮助与支持");
