@@ -86,6 +86,19 @@ std::optional<std::filesystem::path> NormalizeLooseResourcePath(
     return result;
 }
 
+std::optional<std::filesystem::path> NormalizeBinkResourcePath(const std::string_view request) {
+    if (request.empty()) return std::nullopt;
+    constexpr std::string_view directory = "gamedata/video";
+    const auto path = request.find_first_of("/\\:") == request.npos
+        ? NormalizeLooseResourcePath(std::string(directory) + "/" + std::string(request))
+        : NormalizeLooseResourcePath(request);
+    if (!path || !EqualsAsciiCaseInsensitive(path->parent_path().generic_string(), directory) ||
+        !HasExtensionAsciiCaseInsensitive(*path, ".bik")) {
+        return std::nullopt;
+    }
+    return path;
+}
+
 std::filesystem::path LooseFileLoadLogPath(const std::filesystem::path& game_root) {
     return PackagedPayloadDirectory(game_root) / "loose_file_load.log";
 }

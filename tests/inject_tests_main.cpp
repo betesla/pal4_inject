@@ -117,6 +117,16 @@ void TestLooseFileOverlayPaths() {
     assert(!pal4::inject::NormalizeLooseResourcePath(R"(..\gamedata\test.bin)"));
     assert(!pal4::inject::NormalizeLooseResourcePath(R"(C:\gamedata\test.bin)"));
     assert(!pal4::inject::NormalizeLooseResourcePath(R"(PALWorld\Q99\test.dff)"));
+    using pal4::inject::NormalizeBinkResourcePath;
+    const auto bare_video = NormalizeBinkResourcePath("PAL4A.bik");
+    assert(bare_video && bare_video->generic_string() == "gamedata/video/PAL4A.bik");
+    const auto full_video = NormalizeBinkResourcePath(R"(.\gamedata\Video\END1.BIK)");
+    assert(full_video && full_video->generic_string() == "gamedata/Video/END1.BIK");
+    assert(!NormalizeBinkResourcePath(R"(C:\gamedata\video\END1.bik)"));
+    assert(!NormalizeBinkResourcePath("gamedata/video/../END1.bik"));
+    assert(!NormalizeBinkResourcePath("gamedata/video/nested/END1.bik"));
+    assert(!NormalizeBinkResourcePath("gamedata/graphics/END1.bik"));
+    assert(!NormalizeBinkResourcePath("ending.mp4"));
 
     assert(
         pal4::inject::LooseFileLoadLogPath(game_root) ==

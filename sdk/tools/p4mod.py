@@ -22,7 +22,7 @@ PUBLIC_MAGIC = b"ECS1"
 MAX_PACKAGE = 3072 * 1024 * 1024
 MAX_PAYLOAD = 512 * 1024 * 1024
 MAX_MEDIA = 4096 * 1024 * 1024
-MEDIA_RE = re.compile(r"(?i)(?:\.cpk$|^gamedata/PALSound/.+\.mp3$)")
+MEDIA_RE = re.compile(r"(?i)(?:\.cpk\Z|\Agamedata/PALSound/.+\.mp3\Z|\Agamedata/video/[^/]+\.bik\Z)")
 MAX_ENTRIES = 10_000
 MAX_SUPPORT_IMAGE = 2 * 1024 * 1024
 OFFICIAL_FEATURES = {
@@ -150,15 +150,16 @@ def validate_manifest(manifest):
         entry = safe_path(entry)
         require(entry.parts[0] == "bin" and entry.suffix.lower() == ".dll",
                 "A native entry DLL is required under bin/.")
+        require(feature in ("", "widescreen"), "The only public native feature is widescreen.")
     elif kind == "official":
         require(feature in OFFICIAL_FEATURES and mod_id == "pal4plus." + feature,
                 "Official id must match a registered feature.")
         require(entry == f"bin/{feature}.dll",
                 "An official MOD requires an entry DLL named bin/<feature>.dll.")
     if kind != "official":
-        require(not feature and not mod_id.startswith("pal4plus."), "Only official MODs may use official IDs.")
+        require(not mod_id.startswith("pal4plus."), "Only official MODs may use official IDs.")
     if kind == "content":
-        require(not entry, "Content MODs cannot declare an entry DLL.")
+        require(not entry and not feature, "Content MODs cannot declare an entry DLL or feature.")
 
 
 def validate_payload(manifest, sizes):

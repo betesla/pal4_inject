@@ -42,6 +42,7 @@ bool IsBootstrapHook(const HookId id) noexcept {
     case HookId::audio_system_play_music:
     case HookId::gi_play_movie:
     case HookId::bink_player_open_video:
+    case HookId::bink_player_open_file:
     case HookId::bink_player_update_and_render:
     case HookId::loose_file_overlay:
     case HookId::loose_file_exists:
@@ -426,6 +427,19 @@ std::vector<HookDescriptor> BuildHookInventorySkeleton() {
             nullptr,
             123,
             true,
+        },
+        {
+            HookId::bink_player_open_file,
+            ida::kBinkPlayerOpenFile,
+            CallingConvention::thiscall_call,
+            HookMode::replace_with_fallback,
+            {0x81, 0xEC, 0x04, 0x03, 0x00, 0x00, 0x53, 0x55,
+             0x56, 0x57, 0x8B, 0xF1, 0xE8, 0x0F, 0xB3, 0xFF},
+            6,
+            nullptr,
+            nullptr,
+            132,
+            false,
         },
         {
             HookId::bink_player_open_video,

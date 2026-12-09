@@ -6,7 +6,7 @@
 
 在管理器侧栏打开「MOD 开发」，点击「复制给 AI」可一次复制 Skill、SDK 和参考源码的地址。本地验收可以用命令行检查、导入、启用、设置和卸载测试包。 [命令行手册](mod_cli.md)
 
-获取 0.3.5 作者 SDK：[GitHub 发行页](https://github.com/betesla/pal4_inject/releases/tag/v0.3.5) · [Gitee 同版发行页](https://gitee.com/betesla/pal4_inject/releases/tag/v0.3.5)。官方 MOD 示例实现和单项构建位于[独立 MOD 仓库](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)；其中的官方私有桥接不等同于 SDK 对第三方作者提供的公共接口。
+获取 0.3.6 作者 SDK：[GitHub 发行页](https://github.com/betesla/pal4_inject/releases/tag/v0.3.6) · [Gitee 同版发行页](https://gitee.com/betesla/pal4_inject/releases/tag/v0.3.6)。官方 MOD 示例实现和单项构建位于[独立 MOD 仓库](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)；其中的官方私有桥接不等同于 SDK 对第三方作者提供的公共接口。
 
 | 需求 | 包类型 | 工程入口 |
 | --- | --- | --- |
@@ -14,7 +14,7 @@
 | 帧、输入或渲染事件 | `native` | Win32 x86 DLL 与 `pal4_mod_register_v1` |
 | 带菜单配置的增强 | `native` 或 `content` | 在 `mod.json` 声明 `panel`。原生模块可订阅实时设置 |
 
-官方适配器用 `official`，第三方发布使用内容包或原生包。确认管理器显示的游戏版本与 EXE 指纹后，可以在 SDK 的 `reference/INDEX.md` 搜索原版函数，也可以直接查询机器索引：
+官方适配器用 `official`，第三方发布使用内容包或原生包。第三方原生包可以声明 `"feature": "widescreen"`，提供与官方宽屏适配器相同的 `Pal4WidescreenV1` 接口；其他官方 feature 仍不对第三方开放。确认管理器显示的游戏版本与 EXE 指纹后，可以在 SDK 的 `reference/INDEX.md` 搜索原版函数，也可以直接查询机器索引：
 
 ```powershell
 python tools/p4mod.py find "输入" --limit 15
@@ -45,7 +45,19 @@ python tools/p4mod.py inspect ./my-mod.p4mod.zip
 
 用 PAL4Plus 管理器导入 ZIP、确认作者公钥指纹、启用 MOD，然后通过游戏原入口启动。打开配置面板进行实际验证。修改后提高版本号、重新打包并导入，检查每个 MOD 单独更新和回滚的结果。没有任何官方增强时，也要验证 MOD 可以与纯宿主启动。
 
+### 替换一段 Bink 视频
+
+用 `content` 包，把可在原版播放的 Bink 视频按原名放到 `files/gamedata/video/`，例如 `files/gamedata/video/END1.bik`。这里使用游戏要播放的文件名，不用原 CPK 名，也无需附带或重打 `videob.cpk`。一个包可以替换多段；同名资源按启用 MOD 的优先级选取，未找到或打开失败时继续使用原版。配额按媒体计算。非系统编码路径如无法取得可用的短路径，会回退到原版视频。
+
 ## 原生和配置接口
+
+### 宽屏实现
+
+签名原生包在清单中声明 `"feature": "widescreen"`，并在注册阶段检查 `host->struct_size >= PAL4_MOD_HOST_V1_FEATURE_SIZE` 和 `host->offer_feature`，通过 `PAL4_FEATURE_WIDESCREEN_V1` 提供 `include/pal4mods/official_features.h` 中完整的 `Pal4WidescreenV1` 表。表及函数须保持到进程退出，所有回调均必填，`layout_event_version` 为 1；布局通过 `PAL4_MOD_EVENT_UI_LAYOUT` 订阅。宿主使用同一适配器处理渲染、鼠标映射、小地图、战斗浮字和字体，因此必须保证这些坐标与自己的布局一致。该能力依赖新宿主，旧宿主不会接受第三方提供者。声明所需 `required_hooks` 并在对应游戏版本实际验证。
+
+SDK 的 `examples/widescreen` 演示独立适配器、鼠标坐标映射和「开始游戏」按钮位置调整。这是接口示例，不是完整的宽屏 HUD。玩家已选择一个宽屏提供者时，安装另一个不会自动切换；在管理器里启用新提供者才会切换。
+
+同一时间只能启用一个宽屏实现；启用另一个时管理器自动关闭当前实现。切换从下次启动生效；停用不会自动选择替代项。旧状态中多个提供者同时启用时，按玩家排序选择首个通过清单筛选的提供者；若其注册失败，不会自动回退。原生 MOD 的签名、作者公钥确认和版本兼容要求不变。
 
 SDK 头文件是 `include/pal4mods/host.h`。Win32 x86 DLL 使用 `__cdecl`，通过 `.def` 导出未修饰的 `pal4_mod_register_v1`，验证 ABI 与结构大小后注册回调。成功返回 1。回调在游戏安全阶段由宿主调用。按键前置回调返回非零表示消费此按键，设置前置回调返回非零表示拒绝，渲染和帧通知仅提供观察时机。消息和设置值都是 UTF-8，回调参数在返回后失效。
 

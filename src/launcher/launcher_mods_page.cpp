@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -19,6 +20,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -104,6 +106,7 @@ struct InstallReview {
     std::string prompt;
     std::function<void(Store&, const Store::TransferProgress&)> install;
     const char* success;
+    std::string download_label;
 };
 
 enum class JobKind { operation, select_game, initialize, official_catalog, host_status, settings };
@@ -152,8 +155,16 @@ struct TransferStatus {
 };
 
 struct TransferState {
+    std::string label;
     std::mutex mutex;
     std::optional<TransferStatus> status;
+};
+
+using CatalogReleaseKey = std::tuple<std::string, std::string, std::string, std::string>;
+
+struct CatalogReleases {
+    std::map<CatalogReleaseKey, std::optional<Update>> values;
+    std::future<std::pair<CatalogReleaseKey, std::optional<Update>>> job;
 };
 
 struct ModsPage {
@@ -166,6 +177,7 @@ struct ModsPage {
     std::vector<CatalogEntry> catalog;
     std::optional<CatalogEntry> author_source;
     OfficialCatalog official;
+    CatalogReleases catalog_releases;
     std::future<JobResult> job;
     std::shared_ptr<TransferState> transfer;
     JobKind job_kind = JobKind::operation;
@@ -318,8 +330,9 @@ bool BeginJob(ModsPage& page, JobKind kind, const char* progress, Action action)
 }
 
 template<class Action>
-void BeginTransferJob(ModsPage& page, const char* message, Action action) {
+void BeginTransferJob(ModsPage& page, std::string label, const char* message, Action action) {
     auto state = std::make_shared<TransferState>();
+    state->label = std::move(label);
     const bool started = BeginJob(page, JobKind::operation, message,
         [state, action = std::move(action)](Store& store) {
             return action(store, [state](Store::TransferPhase phase, std::uint64_t downloaded, std::uint64_t total) {
@@ -393,7 +406,9 @@ void CollectJob(ModsPage& page, std::filesystem::path& target) {
     page.message = std::move(result.message);
     if (result.review) {
         if (ConfirmModAction(result.review->prompt, L"确认 MOD 作者")) {
-            BeginTransferJob(page, "正在校验 MOD…",
+            auto label = std::move(result.review->download_label);
+            const auto* message = label.empty() ? "正在校验 MOD…" : "正在获取 MOD 下载信息…";
+            BeginTransferJob(page, std::move(label), message,
                 [review = std::move(*result.review), profile = page.game->profile]
                 (Store& store, const Store::TransferProgress& progress) {
                     review.install(store, progress);
@@ -611,7 +626,7 @@ void ImportPackage(ModsPage& page, std::filesystem::path archive) {
                     [archive, approval = AuthorApproval{manifest.id, manifest.public_key}]
                     (Store& target, const Store::TransferProgress&) {
                         target.InstallPackage(archive, approval);
-                    }, "MOD 已安装"};
+                    }, "MOD 已安装", {}};
                 return result;
             }
             store.InstallPackage(archive);
@@ -663,9 +678,22 @@ void DrawInstallActions(ModsPage& page) {
     ImGui::EndDisabled();
 }
 
+std::string FormatFileSize(std::uint64_t bytes) {
+    constexpr auto kib = 1024ULL;
+    constexpr auto mib = kib * 1024;
+    constexpr auto gib = mib * 1024;
+    char text[32]{};
+    if (bytes >= gib) std::snprintf(text, sizeof(text), "%.2f GiB", static_cast<double>(bytes) / gib);
+    else if (bytes >= mib) std::snprintf(text, sizeof(text), "%.2f MiB", static_cast<double>(bytes) / mib);
+    else if (bytes >= kib) std::snprintf(text, sizeof(text), "%.1f KiB", static_cast<double>(bytes) / kib);
+    else std::snprintf(text, sizeof(text), "%llu B", static_cast<unsigned long long>(bytes));
+    return text;
+}
+
 void DrawModJobStatus(const ModsPage& page) {
     std::optional<TransferStatus> transfer;
     if (page.transfer) {
+        if (!page.transfer->label.empty()) ImGui::TextWrapped("%s", page.transfer->label.c_str());
         std::scoped_lock lock(page.transfer->mutex);
         transfer = page.transfer->status;
     }
@@ -675,10 +703,12 @@ void DrawModJobStatus(const ModsPage& page) {
     }
     switch (transfer->phase) {
     case Store::TransferPhase::downloading: {
-        constexpr double mib = 1024.0 * 1024.0;
-        ImGui::Text("正在下载 MOD：%.2f / %.2f MiB",
-            static_cast<double>(transfer->downloaded) / mib, static_cast<double>(transfer->total) / mib);
-        ImGui::ProgressBar(static_cast<float>(static_cast<double>(transfer->downloaded) / transfer->total));
+        const auto completed = std::min(transfer->downloaded, transfer->total);
+        const auto percent = std::to_string(completed * 100 / transfer->total) + "%";
+        ImGui::Text("正在下载 MOD：%s / %s",
+            FormatFileSize(completed).c_str(), FormatFileSize(transfer->total).c_str());
+        ImGui::ProgressBar(static_cast<float>(static_cast<double>(completed) / transfer->total),
+            ImVec2(-1.0F, 0.0F), percent.c_str());
         break;
     }
     case Store::TransferPhase::verifying:
@@ -693,15 +723,50 @@ void DrawModJobStatus(const ModsPage& page) {
     }
 }
 
+void DrawFileSize(std::optional<std::uint64_t> bytes) {
+    if (!bytes) ImGui::TextDisabled("—");
+    else ImGui::TextUnformatted(FormatFileSize(*bytes).c_str());
+}
+
+void CollectCatalogRelease(CatalogReleases& releases) {
+    if (!releases.job.valid() || releases.job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    auto [key, value] = releases.job.get();
+    releases.values.insert_or_assign(std::move(key), std::move(value));
+}
+
+void DrawCatalogReleaseColumns(ModsPage& page, const CatalogEntry& entry) {
+    auto& releases = page.catalog_releases;
+    CatalogReleaseKey key{entry.id, entry.version, entry.update_url, entry.public_key};
+    const auto cached = releases.values.find(key);
+    const auto* verified = cached != releases.values.end() && cached->second ? &*cached->second : nullptr;
+    ImGui::TableSetColumnIndex(1);
+    ImGui::TextUnformatted(verified ? verified->version.c_str() : entry.version.c_str());
+    ImGui::TableSetColumnIndex(2);
+    DrawFileSize(verified ? std::optional{verified->size} : entry.download_size);
+    // Look up legacy directory entries on demand, one visible row at a time.
+    // A slow or unavailable release feed must not block browsing or installing.
+    if (!entry.download_size && cached == releases.values.end() && !releases.job.valid() && ImGui::IsItemVisible()) {
+        releases.job = std::async(std::launch::async, [key = std::move(key), entry, game = page.executable] {
+            std::optional<Update> release;
+            try {
+                release = Store(game.parent_path()).ReadCatalogUpdate(entry);
+            } catch (const std::exception&) {
+                // Display unknown metadata if the release feed cannot be verified.
+            }
+            return std::pair{key, std::move(release)};
+        });
+    }
+}
+
 void DownloadCatalogMod(ModsPage& page, const CatalogEntry& entry) {
-    BeginTransferJob(page, "正在检查 MOD 作者…",
+    BeginTransferJob(page, entry.name, "正在检查 MOD 作者…",
         [entry, profile = page.game->profile](Store& store, const Store::TransferProgress& progress) {
         JobResult result;
         if (!entry.public_key.empty() && store.PinnedKey(entry.id) != entry.public_key) {
             result.review = InstallReview{AuthorPrompt(entry.author + " · " + entry.name, entry.public_key),
                 [entry](Store& target, const Store::TransferProgress& report) {
                     target.InstallFromCatalog(entry, true, report);
-                }, "MOD 已安装"};
+                }, "MOD 已安装", entry.name};
         } else {
             store.InstallFromCatalog(entry, false, progress);
             result.local = ReadLocalMods(store, profile);
@@ -717,13 +782,12 @@ void DrawCatalogRow(ModsPage& page, const CatalogEntry& entry) {
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
     ImGui::TextWrapped("%s", entry.name.c_str());
-    ImGui::TableSetColumnIndex(1);
-    ImGui::TextUnformatted(entry.version.c_str());
-    ImGui::TableSetColumnIndex(2);
-    DrawAuthor(entry.author, entry.homepage);
+    DrawCatalogReleaseColumns(page, entry);
     ImGui::TableSetColumnIndex(3);
-    if (!entry.description.empty()) ImGui::TextWrapped("%s", entry.description.c_str());
+    DrawAuthor(entry.author, entry.homepage);
     ImGui::TableSetColumnIndex(4);
+    if (!entry.description.empty()) ImGui::TextWrapped("%s", entry.description.c_str());
+    ImGui::TableSetColumnIndex(5);
     const auto installed = std::find_if(page.installed.cbegin(), page.installed.cend(),
         [&](const auto& mod) { return mod.manifest.id == entry.id; });
 
@@ -753,9 +817,10 @@ void DrawCatalogRow(ModsPage& page, const CatalogEntry& entry) {
 
 void DrawCatalogEntries(ModsPage& page, const char* table_id, const std::vector<CatalogEntry>& entries,
                         const CatalogEntry* author_source = nullptr) {
-    if (!ImGui::BeginTable(table_id, 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) return;
+    if (!ImGui::BeginTable(table_id, 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) return;
     ImGui::TableSetupColumn("MOD", ImGuiTableColumnFlags_WidthStretch, 1.0F);
     ImGui::TableSetupColumn("版本", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 4.8F);
+    ImGui::TableSetupColumn("大小", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 6.0F);
     ImGui::TableSetupColumn("作者", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 5.4F);
     ImGui::TableSetupColumn("说明", ImGuiTableColumnFlags_WidthStretch, 2.1F);
     ImGui::TableSetupColumn("状态 / 操作", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 8.2F);
@@ -771,6 +836,7 @@ void DrawCatalogEntries(ModsPage& page, const char* table_id, const std::vector<
 
 void RefreshOfficialCatalog(ModsPage& page) {
     page.official.error.clear();
+    page.catalog_releases.values.clear();
     BeginJob(page, JobKind::official_catalog, nullptr, [](Store& store) {
         JobResult result;
         result.catalog = store.ReadCatalog(kOfficialCatalogUrl);
@@ -817,6 +883,7 @@ void DrawOtherSources(ModsPage& page) {
     ImGui::InputTextWithHint("##catalog", "HTTPS 目录地址", page.catalog_url.data(), page.catalog_url.size());
     ImGui::SameLine();
     if (ImGui::Button("读取目录") && page.catalog_url[0]) {
+        page.catalog_releases.values.clear();
         BeginJob(page, JobKind::operation, "正在读取自定义目录…", [url = std::string(page.catalog_url.data())](Store& store) {
             JobResult result;
             result.catalog = store.ReadCatalog(url);
@@ -865,8 +932,8 @@ void DrawInstalledInfoTooltip(const ModsPage& page, const Installed& mod, const 
     ImGui::EndTooltip();
 }
 
-void InstallModUpdate(ModsPage& page, const Update& update) {
-    BeginTransferJob(page, "正在获取 MOD 更新清单…",
+void InstallModUpdate(ModsPage& page, const Update& update, const std::string& mod_name) {
+    BeginTransferJob(page, mod_name + " · " + update.version, "正在获取 MOD 更新清单…",
         [next = update, profile = page.game->profile](Store& store, const Store::TransferProgress& progress) {
             store.InstallUpdate(next, progress);
             JobResult result;
@@ -893,7 +960,7 @@ void DrawInstalledActions(ModsPage& page, const Installed& mod) {
     }
     if (const auto update = page.updates.find(id);
         update != page.updates.end() && ImGui::MenuItem("安装更新")) {
-        InstallModUpdate(page, update->second);
+        InstallModUpdate(page, update->second, mod.manifest.name);
     }
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 20.0F);
     ImGui::InputTextWithHint("##update_source", "作者的 HTTPS 更新源",
@@ -1050,6 +1117,7 @@ void RequestUninstall(ModsPage& page, const Installed& row) {
 
 void DrawInstalled(ModsPage& page) {
     std::optional<std::pair<std::string, bool>> change;
+    const char* change_message = nullptr;
     std::optional<std::pair<std::string, int>> move;
     const Installed* settings_target = nullptr;
     const Installed* support_target = nullptr;
@@ -1060,7 +1128,7 @@ void DrawInstalled(ModsPage& page) {
         DrawModSupportWindow(page);
         return;
     }
-    if (ImGui::BeginTable("installed_mods", 7, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
+    if (ImGui::BeginTable("installed_mods", 8, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
         const auto& style = ImGui::GetStyle();
         const float update_button_size = ImGui::GetFrameHeight();
         const float version_width = ImGui::GetFontSize() * 4.8F +
@@ -1072,6 +1140,7 @@ void DrawInstalled(ModsPage& page) {
         ImGui::TableSetupColumn("下次启动");
         ImGui::TableSetupColumn("上次启动");
         ImGui::TableSetupColumn("优先级", ImGuiTableColumnFlags_WidthFixed);
+        ImGui::TableSetupColumn("大小", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 6.0F);
         ImGui::TableHeadersRow();
         for (std::size_t index = 0; index < page.installed.size(); ++index) {
             const auto& row = page.installed[index];
@@ -1083,9 +1152,17 @@ void DrawInstalled(ModsPage& page) {
             bool enabled = row.enabled;
             ImGui::BeginDisabled(page.status.safe_next_launch || page.job.valid() || !row.error.empty() ||
                 (!incompatible.empty() && !enabled));
-            if (ImGui::Checkbox("##enabled", &enabled)) change.emplace(mod.id, enabled);
-            if (!incompatible.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                ImGui::SetTooltip("%s", incompatible.c_str());
+            if (ImGui::Checkbox("##enabled", &enabled)) {
+                change.emplace(mod.id, enabled);
+                if (!enabled) change_message = "MOD 已停用，下一次启动生效";
+                else if (mod.feature == "widescreen") change_message = "已选择此宽屏 MOD，下一次启动生效";
+                else change_message = "MOD 已启用，D3D9 宿主已就绪，下一次启动生效";
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                if (!incompatible.empty()) ImGui::SetTooltip("%s", incompatible.c_str());
+                else if (mod.feature == "widescreen") {
+                    ImGui::SetTooltip("启用此宽屏 MOD 会停用其他宽屏 MOD，下一次启动生效。");
+                }
             }
             ImGui::EndDisabled();
             ImGui::SameLine();
@@ -1101,7 +1178,9 @@ void DrawInstalled(ModsPage& page) {
             if (const auto update = page.updates.find(mod.id); row.error.empty() && update != page.updates.end()) {
                 ImGui::SameLine(0.0F, style.ItemInnerSpacing.x);
                 ImGui::BeginDisabled(page.job.valid());
-                if (DrawUpdateArrowButton("##update", update_button_size)) InstallModUpdate(page, update->second);
+                if (DrawUpdateArrowButton("##update", update_button_size)) {
+                    InstallModUpdate(page, update->second, mod.name);
+                }
                 ImGui::EndDisabled();
                 ImGui::SetItemTooltip("更新到 %s", update->second.version.c_str());
             }
@@ -1141,6 +1220,14 @@ void DrawInstalled(ModsPage& page) {
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("下移");
             ImGui::EndDisabled();
             ImGui::PopStyleVar();
+            ImGui::TableSetColumnIndex(7);
+            std::optional<std::uint64_t> bytes;
+            if (row.error.empty()) {
+                bytes = 0;
+                for (const auto& file : mod.files) *bytes += file.size;
+            }
+            DrawFileSize(bytes);
+            ImGui::SetItemTooltip("当前安装版本的 MOD 文件总大小（不含历史版本与设置）");
             ImGui::PopID();
         }
         ImGui::EndTable();
@@ -1153,7 +1240,7 @@ void DrawInstalled(ModsPage& page) {
     if (change) {
         Perform(page, [request = std::move(*change)](Store& store) {
             store.SetEnabled(request.first, request.second);
-        }, change->second ? "MOD 已启用，D3D9 宿主已就绪，下一次启动生效" : "MOD 已停用，下一次启动生效");
+        }, change_message);
     }
     if (move) {
         Perform(page, [request = std::move(*move)](Store& store) {
@@ -1201,6 +1288,7 @@ void DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog) 
     auto& page = ModPageState();
     try {
         CollectJob(page, game_exe);
+        CollectCatalogRelease(page.catalog_releases);
         DrawGlobalModsToggle(page, game_exe);
         ImGui::BeginDisabled(page.job.valid());
         if (ImGui::Button("选择游戏目录")) {
@@ -1221,7 +1309,9 @@ void DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog) 
         ImGui::EndDisabled();
         const auto& target = game_exe;
         if (page.executable != target && !page.job.valid()) {
+            auto catalog_releases = std::move(page.catalog_releases);
             page = ModsPage{};
+            page.catalog_releases = std::move(catalog_releases);
             page.executable = target;
             if (!target.empty()) ReadGame(page);
         }

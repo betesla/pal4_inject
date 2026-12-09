@@ -435,7 +435,7 @@ Manifest ParseManifest(std::string_view input) {
     } else if (manifest.kind == "native") {
         SafeRelative(manifest.entry);
         const auto extension = fs::path(updater::Wide(manifest.entry)).extension().wstring();
-        Require(manifest.feature.empty() && !manifest.id.starts_with(kOfficialPrefix) &&
+        Require((manifest.feature.empty() || manifest.feature == "widescreen") && !manifest.id.starts_with(kOfficialPrefix) &&
             manifest.entry.starts_with("bin/") && Fold(extension) == L".DLL" && !manifest.public_key.empty(),
             "原生 MOD 必须声明作者公钥和 bin/ 中的 DLL。");
     } else {
@@ -527,7 +527,8 @@ bool IsCompatible(const Manifest& manifest, std::string_view build_id) noexcept 
 
 bool HasConflict(const Manifest& first, const Manifest& second) noexcept {
     return first.id != second.id &&
-        (std::find(first.conflicts.begin(), first.conflicts.end(), second.id) != first.conflicts.end() ||
+        ((first.feature == "widescreen" && second.feature == "widescreen") ||
+         std::find(first.conflicts.begin(), first.conflicts.end(), second.id) != first.conflicts.end() ||
          std::find(second.conflicts.begin(), second.conflicts.end(), first.id) != second.conflicts.end() ||
          std::any_of(first.claims.begin(), first.claims.end(), [&](const auto& claim) {
              return std::find(second.claims.begin(), second.claims.end(), claim) != second.claims.end();
@@ -581,7 +582,7 @@ try {
         # Resource-heavy payloads (video archives and voice recordings) get their own
         # quota so a content MOD can ship real assets without raising the limit for
         # everything else.
-        $isMedia = ($name -match '(?i)\.cpk$') -or ($name -match '(?i)^gamedata/PALSound/.+\.mp3$')
+        $isMedia = $name -match '(?i)(?:\.cpk\z|\Agamedata/PALSound/.+\.mp3\z|\Agamedata/video/[^/]+\.bik\z)'
         $limit = if ($name -ceq 'mod.json' -or $name -ceq 'bundle.json') { 2097152 }
             elseif ($name -ceq 'mod.sig') { 64 }
             elseif ($name.StartsWith('assets/',[StringComparison]::Ordinal)) { 2097152 }
@@ -773,9 +774,16 @@ std::optional<fs::path> PreparePromotion(const fs::path& base, const fs::path& r
     }
 
     if (!installed) {
+        bool enable_by_default = manifest.kind == "official" && manifest.default_enabled;
+        if (enable_by_default && manifest.feature == "widescreen") {
+            enable_by_default = std::none_of(state.order.begin(), state.order.end(), [&](const auto& id) {
+                return Record(state, id).at("enabled").template get<bool>() &&
+                    ReadInstalled(base, root, state, id, false).manifest.feature == "widescreen";
+            });
+        }
         state.order.push_back(manifest.id);
         state.entries[manifest.id] = {{"version", manifest.version}, {"previous", ""},
-            {"enabled", manifest.kind == "official" && manifest.default_enabled}, {"key", manifest.public_key},
+            {"enabled", enable_by_default}, {"key", manifest.public_key},
             {"source", manifest.update_url}};
     } else if (manifest.version != old_version) {
         auto& record = state.entries.at(manifest.id);
@@ -834,6 +842,11 @@ CatalogEntry ParseSourceEntry(const Json& item) {
     result.homepage = Field(item, "homepage", 2048);
     result.update_url = Field(item, "update_url", 2048);
     result.public_key = Field(item, "public_key", 128);
+    const auto size = item.find("size");
+    if (size != item.end() && size->is_number_unsigned()) {
+        const auto bytes = size->get<std::uint64_t>();
+        if (bytes > 0 && bytes <= kMaxPackage) result.download_size = bytes;
+    }
     Require(ValidId(result.id) && (result.homepage.empty() || updater::IsHttpsUrl(result.homepage)) &&
         (result.update_url.empty() || updater::IsHttpsUrl(result.update_url)) &&
         (result.public_key.empty() || ValidHex(result.public_key, 128)), "MOD 来源清单无效。");
@@ -956,6 +969,14 @@ void Store::SetEnabled(std::string_view id, bool enabled) {
     if (enabled) {
         const auto current = ReadInstalled(game_root_, root_, state, std::string(id), true);
         if (!current.error.empty()) throw std::runtime_error(current.error);
+        if (current.manifest.feature == "widescreen") {
+            for (const auto& other_id : state.order) {
+                if (other_id == id || !Record(state, other_id).at("enabled").get<bool>()) continue;
+                const auto other = ReadInstalled(game_root_, root_, state, other_id, false);
+                if (other.error.empty() && other.manifest.feature == "widescreen")
+                    Record(state, other_id)["enabled"] = false;
+            }
+        }
         CheckConflicts(game_root_, root_, state, current.manifest);
         if (ensure_host_) ensure_host_();
     }
@@ -1314,6 +1335,11 @@ std::vector<CatalogEntry> Store::ReadCatalog(std::string_view https_url) const {
     }
 }
 
+Update Store::ReadCatalogUpdate(const CatalogEntry& entry) const {
+    auto transport = Http(transport_);
+    return ReadUpdate(*transport, entry.update_url, entry.id, entry.public_key);
+}
+
 CatalogEntry Store::InspectSource(std::string_view https_url) const {
     Require(updater::IsHttpsUrl(https_url), "MOD 更新源必须使用 HTTPS。");
     auto transport = Http(transport_);
@@ -1323,7 +1349,7 @@ CatalogEntry Store::InspectSource(std::string_view https_url) const {
     auto entry = ParseSourceEntry(doc);
     Require(SupportsModId(entry.id), "此版本不支持该官方 MOD。");
     entry.update_url = https_url;
-    (void)ParseUpdateDocument(doc);
+    entry.download_size = ParseUpdateDocument(doc).size;
     if (!entry.public_key.empty())
         Require(VerifySignature(entry.public_key, raw, transport->Get(SignatureUrl(https_url))),
             "MOD 更新清单签名无效。");

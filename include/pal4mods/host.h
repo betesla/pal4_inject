@@ -72,7 +72,9 @@ typedef struct Pal4ModHostV1 {
     // Returns required UTF-8 bytes including NUL, or 0 for an absent value.
     uint32_t (PAL4_MOD_CALL *get_setting)(void* context, const char* key,
         char* destination, uint32_t capacity);
-    // Optional extension used by the versioned official engine adapters.
+    // Optional versioned engine adapter registration. The widescreen V1
+    // adapter is public for signed native MODs declaring feature=widescreen;
+    // other feature IDs remain reserved for official adapters.
     // Check struct_size before dereferencing this member.
     int32_t (PAL4_MOD_CALL *offer_feature)(void* context, uint32_t interface_id,
                                          const void* table, uint32_t size);

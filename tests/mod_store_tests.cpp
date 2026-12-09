@@ -121,6 +121,7 @@ public:
     std::map<std::string, std::string> documents;
     std::map<std::string, fs::path> downloads;
     bool slow_download = false;
+    bool interrupt_download = false;
     void Cancel() override {}
     void Reset() override {}
     bool Cancelled() const override { return false; }
@@ -139,6 +140,7 @@ public:
                 Check(static_cast<bool>(output), "fixture download write failed");
                 written += static_cast<std::uint64_t>(count);
                 progress(written);
+                if (interrupt_download) throw std::runtime_error("fixture connection interrupted");
                 Sleep(2);
             }
             Check(written == size, "fixture download truncated");
@@ -177,8 +179,21 @@ void TestLargeDownloadProgress() {
             if (phases.empty() || phases.back() != phase) phases.push_back(phase);
             if (phase == Phase::downloading) counts.push_back(downloaded);
         };
-        if (store.List().empty()) store.InstallFromCatalog(store.InspectSource(source), false, progress);
-        else store.InstallUpdate(store.CheckUpdate("test.large").value(), progress);
+        if (store.List().empty()) {
+            store.InstallFromCatalog(store.InspectSource(source), false, progress);
+        } else {
+            const auto update = store.CheckUpdate("test.large").value();
+            offline->interrupt_download = true;
+            Rejects([&] { store.InstallUpdate(update, progress); }, "interrupted update did not fail");
+            Check(phases == std::vector{Phase::downloading} && counts.size() == 2 &&
+                counts.front() == 0 && counts.back() > 0 && counts.back() < archive_size,
+                "interrupted download advanced past its actual progress");
+            Check(store.List().front().manifest.version == "1.0.0", "interruption replaced the current MOD");
+            phases.clear();
+            counts.clear();
+            offline->interrupt_download = false;
+            store.InstallUpdate(update, progress);
+        }
         Check(phases == std::vector{Phase::downloading, Phase::verifying, Phase::extracting, Phase::installing},
             "download did not report each phase in order");
         Check(counts.size() > 2 && counts.front() == 0 && counts.back() == archive_size &&
@@ -196,12 +211,13 @@ void TestInstall() {
     const std::string catalog = "https://example.invalid/catalog.json";
     transport->documents[catalog] = Json{{"schema", 1}, {"entries", Json::array({
         {{"id", "pal4plus.gamepatch"}, {"update_url", source}},
-        {{"id", "pal4plus.widescreen"}, {"update_url", source}},
-        {{"id", "test.alpha"}, {"update_url", source}},
+        {{"id", "pal4plus.widescreen"}, {"update_url", source}, {"size", 1234u}},
+        {{"id", "test.alpha"}, {"update_url", source}, {"version", "1.0.0"}},
     })}}.dump();
     const auto entries = store.ReadCatalog(catalog);
     Check(entries.size() == 2 && entries[0].id == "pal4plus.widescreen" && entries[1].id == "test.alpha",
         "unsupported official MOD shown in catalog");
+    Check(entries[0].download_size == 1234 && !entries[1].download_size, "catalog size must be optional");
     auto alpha = Document("test.alpha");
     alpha["update_url"] = source;
     alpha["panel"] = Json::array({{{"fields", Json::array({
@@ -243,6 +259,10 @@ void TestInstall() {
     transport->documents[source] = Json{{"schema", 1}, {"id", "test.alpha"}, {"version", "1.1.0"}, {"url", url},
         {"size", fs::file_size(update_path)}, {"sha256", updater::Sha256(update_path)}}.dump();
     transport->downloads[url] = update_path;
+    const auto release = store.ReadCatalogUpdate(entries[1]);
+    Check(release.version == "1.1.0" && release.size == fs::file_size(update_path) &&
+        store.InspectSource(source).download_size == fs::file_size(update_path),
+        "the displayed version and download size must come from the same release manifest");
     const auto available = store.CheckUpdate("test.alpha");
     Check(available && available->version == "1.1.0", "update unavailable");
     store.InstallUpdate(*available);
@@ -670,6 +690,56 @@ void TestOfficialBundleApproval() {
     Check(store.PinnedKey("pal4plus.four_party") == rotated.Public(), "approved rotation was not pinned");
 }
 
+void TestWidescreenProviderSelection() {
+    Fixture fixture;
+    mods::Store store(fixture.root);
+    AuthorKey author;
+    const auto payload = fixture.root / L"wide.dll";
+    Write(payload, "wide adapter fixture");
+    const auto install = [&](std::string id, bool official) {
+        auto doc = Document(id);
+        doc["kind"] = official ? "official" : "native";
+        doc["feature"] = "widescreen";
+        doc["default_enabled"] = official;
+        const std::string entry = official ? "bin/widescreen.dll" : "bin/custom.dll";
+        doc["entry"] = entry;
+        doc["public_key"] = author.Public();
+        doc["files"] = Json::array({{{"path", entry}, {"size", fs::file_size(payload)},
+            {"sha256", updater::Sha256(payload)}}});
+        const auto bytes = doc.dump();
+        const auto package = fixture.root / (official ? L"official.zip" : L"native.zip");
+        Write(package, Zip({{"mod.json", bytes}, {"mod.sig", author.Sign(bytes)},
+            {entry, "wide adapter fixture"}}));
+        store.InstallPackage(package, mods::AuthorApproval{id, author.Public()});
+    };
+    install("test.custom_wide", false);
+    const auto enabled = [&](std::string_view id) {
+        const auto list = store.List();
+        const auto found = std::find_if(list.begin(), list.end(), [&](const auto& mod) { return mod.manifest.id == id; });
+        Check(found != list.end(), "provider missing");
+        return found->enabled;
+    };
+    store.SetEnabled("test.custom_wide", true);
+    install("pal4plus.widescreen", true);
+    Check(enabled("test.custom_wide") && !enabled("pal4plus.widescreen"),
+        "default official installation must preserve an existing native selection");
+    store.SetEnabled("pal4plus.widescreen", true);
+    store.SetEnabled("test.custom_wide", true);
+    Check(enabled("test.custom_wide") && !enabled("pal4plus.widescreen"), "native selection was not exclusive");
+    store.SetEnabled("pal4plus.widescreen", true);
+    Check(enabled("pal4plus.widescreen") && !enabled("test.custom_wide"), "official selection was not exclusive");
+    store.SetEnabled("pal4plus.widescreen", false);
+    Check(!enabled("pal4plus.widescreen") && !enabled("test.custom_wide"), "disable unexpectedly selected another provider");
+    auto invalid = Document("test.invalid_feature");
+    invalid["kind"] = "native";
+    invalid["feature"] = "graphics";
+    invalid["entry"] = "bin/custom.dll";
+    invalid["public_key"] = author.Public();
+    invalid["files"] = Json::array({{{"path", "bin/custom.dll"}, {"size", fs::file_size(payload)},
+        {"sha256", updater::Sha256(payload)}}});
+    Rejects([&] { mods::ParseManifest(invalid.dump()); }, "native MOD claimed reserved feature");
+}
+
 void TestOfficialCsResources() {
     auto doc = Document("pal4plus.cs_scripts");
     doc["kind"] = "official";
@@ -823,6 +893,7 @@ int main(int argc, char** argv) {
         TestRequiredHooks();
         TestSignature();
         TestOfficialBundleApproval();
+        TestWidescreenProviderSelection();
         TestOfficialCsResources();
         return 0;
     } catch (const std::exception& ex) {

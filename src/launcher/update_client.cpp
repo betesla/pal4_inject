@@ -39,13 +39,14 @@ public:
         const std::function<void(std::uint64_t)>& progress) {
         std::ofstream output(path, std::ios::binary | std::ios::trunc);
         if (!output) throw std::runtime_error("无法创建下载文件，请检查游戏目录写入权限。");
-        Read(url, size, [&](const char* bytes, std::size_t count, std::uint64_t total) {
+        const auto downloaded = Read(url, size, [&](const char* bytes, std::size_t count, std::uint64_t total) {
             output.write(bytes, static_cast<std::streamsize>(count));
             if (!output) throw std::runtime_error("写入下载文件失败。");
             progress(total);
         });
         output.close();
         if (!output) throw std::runtime_error("保存下载文件失败。");
+        if (downloaded != size) throw std::runtime_error("下载未完成，收到的数据少于清单大小。请重试。");
     }
 
 private:
@@ -53,7 +54,7 @@ private:
         HINTERNET value = nullptr;
         ~InternetHandle() { if (value) WinHttpCloseHandle(value); }
     };
-    void Read(const std::string& url, std::uint64_t limit,
+    std::uint64_t Read(const std::string& url, std::uint64_t limit,
         const std::function<void(const char*, std::size_t, std::uint64_t)>& consume) {
         if (!IsHttpsUrl(url)) throw std::runtime_error("更新地址必须使用 HTTPS。");
         if (cancelled_) throw std::runtime_error("更新已取消。");
@@ -110,6 +111,7 @@ private:
             if (total > limit) throw std::runtime_error("服务器返回的数据超过清单大小。");
             consume(buffer.data(), received, total);
         }
+        return total;
     }
     std::atomic_bool cancelled_ = false;
     std::mutex mutex_;

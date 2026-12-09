@@ -1,6 +1,7 @@
 #include "media_observation_hooks.h"
 
 #include <atomic>
+#include <filesystem>
 #include <cstdint>
 #include <sstream>
 #include <string>
@@ -9,6 +10,9 @@
 
 #include "feature_providers.h"
 #include "hook_logging.h"
+#include "mod_session.h"
+#include "pal4inject/ida_addresses.h"
+#include "pal4inject/loose_file_overlay.h"
 #include "runtime_state.h"
 
 namespace pal4::inject {
@@ -18,10 +22,14 @@ using AudioSystemPlaySampleFn = std::uint32_t* (__thiscall*)(
     void*, std::uint32_t*, const char*, int);
 using GiPlayMovieFn = int (__cdecl*)(void*);
 using BinkPlayerOpenVideoFn = char (__thiscall*)(void*, const char*, float, char);
+using BinkPlayerOpenFileFn = char (__thiscall*)(void*, const char*, char);
+using AudioManagerGetInstanceFn = float* (__cdecl*)();
+using BinkPlayerSetVideoParametersFn = void* (__thiscall*)(void*, char);
 
 AudioSystemPlaySampleFn g_original_audio_system_play_sample = nullptr;
 GiPlayMovieFn g_original_gi_play_movie = nullptr;
 BinkPlayerOpenVideoFn g_original_bink_player_open_video = nullptr;
+BinkPlayerOpenFileFn g_original_bink_player_open_file = nullptr;
 thread_local unsigned int g_gi_talk_voice_request_depth = 0;
 std::atomic<void*> g_last_gi_talk_audio_manager{nullptr};
 std::atomic<std::uint32_t> g_last_gi_talk_sample_id{0};
@@ -70,7 +78,7 @@ std::string ReadBoundedCString(const char* const address) {
         }
         value.push_back(byte);
     }
-    return value;
+    return {}; // Unterminated or oversized input is not a resource path.
 }
 
 std::string ResourceStem(const std::string& resource) {
@@ -185,6 +193,91 @@ int __cdecl Hook_GiPlayMovie(void* const resource_arg) {
     return result;
 }
 
+// Bink 1 uses the ANSI filename API. Never silently substitute characters in a
+// MOD path; use an existing 8.3 name if available, otherwise fall back.
+std::string BinkAnsiPath(const std::filesystem::path& path) {
+    auto convert = [](const std::wstring& wide) -> std::string {
+        if (wide.empty() || wide.starts_with(L"\\\\?\\")) return {};
+        const bool utf8 = GetACP() == CP_UTF8;
+        const DWORD flags = utf8 ? WC_ERR_INVALID_CHARS : WC_NO_BEST_FIT_CHARS;
+        BOOL used_default = FALSE;
+        BOOL* const default_ptr = utf8 ? nullptr : &used_default;
+        const int count = WideCharToMultiByte(CP_ACP, flags,
+            wide.c_str(), -1, nullptr, 0, nullptr, default_ptr);
+        if (count <= 1 || count > MAX_PATH || used_default) return {};
+        std::string result(static_cast<std::size_t>(count), '\0');
+        used_default = FALSE;
+        if (!WideCharToMultiByte(CP_ACP, flags, wide.c_str(), -1,
+            result.data(), count, nullptr, default_ptr) || used_default) return {};
+        result.pop_back();
+        return result;
+    };
+    if (auto result = convert(path.wstring()); !result.empty()) return result;
+    const DWORD count = GetShortPathNameW(path.c_str(), nullptr, 0);
+    if (!count) return {};
+    std::wstring short_path(count, L'\0');
+    const DWORD written = GetShortPathNameW(path.c_str(), short_path.data(), count);
+    if (!written || written >= count) return {};
+    short_path.resize(written);
+    return convert(short_path);
+}
+
+std::string LogPath(const std::filesystem::path& path) {
+    const auto value = path.u8string();
+    return std::string(reinterpret_cast<const char*>(value.data()), value.size());
+}
+
+char __fastcall Hook_BinkPlayerOpenFile(void* const self, void*,
+                                        const char* const requested_arg, const char fit) {
+    auto& state = GetRuntimeState();
+    state.IncrementHookCall(HookId::bink_player_open_file);
+    if (!g_original_bink_player_open_file) {
+        state.SetHookError(HookId::bink_player_open_file, "original video open trampoline is null");
+        return 0;
+    }
+    const std::string requested = ReadBoundedCString(requested_arg);
+    const auto key = NormalizeBinkResourcePath(requested);
+    const auto mode = state.GetHookMode(HookId::bink_player_open_file);
+    const auto candidate = IsModSession() && key && IsLooseFileOverlayActiveMode(mode)
+        ? ResolveModResource(key->generic_string(), false) : std::nullopt;
+    const char* outcome = "not_found";
+    if (candidate) {
+        std::error_code ec;
+        const auto ansi = BinkAnsiPath(*candidate);
+        const auto base = state.MainModuleBase();
+        if (!std::filesystem::is_regular_file(*candidate, ec) || ec) outcome = "missing_file";
+        else if (ansi.empty()) outcome = "unrepresentable_path";
+        else if (!base) outcome = "runtime_unavailable";
+        else {
+            const auto audio = reinterpret_cast<AudioManagerGetInstanceFn>(
+                ida::ResolveRuntimeAddress(base, ida::kAudioManagerGetInstance));
+            const auto open = reinterpret_cast<BinkPlayerOpenVideoFn>(
+                ida::ResolveRuntimeAddress(base, ida::kBinkPlayerOpenVideo));
+            const auto parameters = reinterpret_cast<BinkPlayerSetVideoParametersFn>(
+                ida::ResolveRuntimeAddress(base, ida::kBinkPlayerSetVideoParameters));
+            const auto* volume = audio();
+            if (!volume) outcome = "audio_unavailable";
+            else if (open(static_cast<unsigned char*>(self) + 4, ansi.c_str(), *volume, 0)) {
+                parameters(self, fit);
+                std::ostringstream log;
+                log << "hook=bink_player_open_file media=bink event=override input=" << requested
+                    << " provider=" << LogPath(*candidate) << " fallback=0 success=1";
+                AppendCriticalHookEventLog(log.str());
+                state.ClearHookError(HookId::bink_player_open_file);
+                return 1;
+            } else outcome = "bink_open_failed";
+        }
+    }
+    const char result = g_original_bink_player_open_file(self, requested_arg, fit);
+    std::ostringstream log;
+    log << "hook=bink_player_open_file media=bink event=original input=" << requested
+        << " outcome=" << outcome << " fallback=1 success=" << (result ? 1 : 0);
+    if (candidate) log << " provider=" << LogPath(*candidate);
+    AppendCriticalHookEventLog(log.str());
+    state.ClearHookError(HookId::bink_player_open_file);
+    return result;
+}
+
 char __fastcall Hook_BinkPlayerOpenVideo(
     void* const self,
     void*,
@@ -193,7 +286,7 @@ char __fastcall Hook_BinkPlayerOpenVideo(
     const char fit_to_screen) {
     auto& state = GetRuntimeState();
     state.IncrementHookCall(HookId::bink_player_open_video);
-    const auto resource = ReadBoundedCString(resource_arg);
+    const auto resource = fit_to_screen ? std::string("<package_handle>") : ReadBoundedCString(resource_arg);
 
     if (!g_original_bink_player_open_video) {
         state.SetHookError(
@@ -268,6 +361,8 @@ void* GetMediaObservationReplacementForHook(const HookId id) {
         return reinterpret_cast<void*>(&Hook_AudioSystemPlayMusic);
     case HookId::gi_play_movie:
         return reinterpret_cast<void*>(&Hook_GiPlayMovie);
+    case HookId::bink_player_open_file:
+        return reinterpret_cast<void*>(&Hook_BinkPlayerOpenFile);
     case HookId::bink_player_open_video:
         return reinterpret_cast<void*>(&Hook_BinkPlayerOpenVideo);
     default:
@@ -283,6 +378,9 @@ void SetMediaObservationOriginalTrampoline(const HookId id, void* const trampoli
         break;
     case HookId::gi_play_movie:
         g_original_gi_play_movie = reinterpret_cast<GiPlayMovieFn>(trampoline);
+        break;
+    case HookId::bink_player_open_file:
+        g_original_bink_player_open_file = reinterpret_cast<BinkPlayerOpenFileFn>(trampoline);
         break;
     case HookId::bink_player_open_video:
         g_original_bink_player_open_video =

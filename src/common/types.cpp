@@ -43,7 +43,7 @@ constexpr std::array<EnumName<ScriptMode>, 3> kScriptModes{{
     {ScriptMode::csb, "csb"},
 }};
 
-constexpr std::array<EnumName<HookId>, 51> kHookIds{{
+constexpr std::array<EnumName<HookId>, 52> kHookIds{{
     {HookId::process_ui_event, "process_ui_event"},
     {HookId::handle_ui_message, "handle_ui_message"},
     {HookId::simulate_key_press_and_release, "simulate_key_press_and_release"},
@@ -71,6 +71,7 @@ constexpr std::array<EnumName<HookId>, 51> kHookIds{{
     {HookId::audio_system_play_music, "audio_system_play_music"},
     {HookId::gi_play_movie, "gi_play_movie"},
     {HookId::bink_player_open_video, "bink_player_open_video"},
+    {HookId::bink_player_open_file, "bink_player_open_file"},
     {HookId::bink_player_update_and_render, "bink_player_update_and_render"},
     {HookId::loose_file_overlay, "loose_file_overlay"},
     {HookId::loose_file_exists, "loose_file_exists"},

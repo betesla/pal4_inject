@@ -291,7 +291,7 @@ function Invoke-GitReleaseChecks {
             throw "Tag $Version exists but does not point at HEAD. Refusing to publish a mismatched release."
         }
     } else {
-        Invoke-Checked -FilePath "git" -Arguments @("tag", "-a", $Version, "-m", "$ProductName ($ProductShortName) $Version") -WorkingDirectory $repoRoot
+        Invoke-Checked -FilePath "git" -Arguments @("tag", "-a", $Version, "-m", $ReleaseTitle) -WorkingDirectory $repoRoot
     }
 
     if (-not $SkipGitPush) {
@@ -356,7 +356,7 @@ function Publish-GitHubRelease {
     }
 
     $payload = @{
-        name = "$ProductName ($ProductShortName) $Version"
+        name = $ReleaseTitle
         body = $ReleaseNotes
         draft = $Draft
         prerelease = $Prerelease
@@ -435,7 +435,7 @@ function Publish-GiteeRelease {
 
     $payload = @{
         access_token = $token
-        name = "$ProductName ($ProductShortName) $Version"
+        name = $ReleaseTitle
         body = $ReleaseNotes
         prerelease = if ($Prerelease) { "true" } else { "false" }
     }
@@ -523,6 +523,7 @@ if ($Version -ne (Get-ProjectVersion -RepoRoot $repoRoot)) {
 }
 
 $modHostRelease = [version]($Version.Substring(1)) -ge [version]'0.3.0'
+$ReleaseTitle = if ($modHostRelease) { "PAL4Mods $Version" } else { "$ProductName ($ProductShortName) $Version" }
 $buildPath = Join-Path $repoRoot $BuildDir
 if ($modHostRelease) {
     if (-not $PreparedPackageDirectory) {

@@ -96,6 +96,7 @@ struct CatalogEntry {
     std::string homepage;
     std::string update_url;
     std::string public_key;
+    std::optional<std::uint64_t> download_size;
 };
 
 Manifest ParseManifest(std::string_view json);
@@ -136,6 +137,7 @@ public:
     void InstallUpdate(const Update& update, const TransferProgress& progress = {});
     void SetUpdateSource(std::string_view id, std::string_view https_url);
     std::vector<CatalogEntry> ReadCatalog(std::string_view https_url) const;
+    Update ReadCatalogUpdate(const CatalogEntry& entry) const;
     CatalogEntry InspectSource(std::string_view https_url) const;
     void InstallFromCatalog(const CatalogEntry& entry, bool trust_new_native_key = false,
                             const TransferProgress& progress = {});

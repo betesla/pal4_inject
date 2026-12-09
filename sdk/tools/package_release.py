@@ -192,7 +192,9 @@ def build_sdk(root, rewrite, destination, version, build_id):
             for path in sorted((root / "include/pal4mods").glob("*.h")):
                 archive.write(path, f"include/pal4mods/{path.name}")
             docs = root / "docs"
-            for path in sorted([*docs.glob("mod_author*.md"), docs / "mod_cli.md"]):
+            for path in sorted([
+                *docs.glob("mod_author*.md"), docs / "mod_cli.md", docs / "mod_host.md", docs / "auto_update.md",
+            ]):
                 archive.write(path, f"docs/{path.name}")
             for path in sorted(stage_path.rglob("*")):
                 if path.is_file() and path.name != reference_name:

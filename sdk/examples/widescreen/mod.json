@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "pal4sdk.widescreen_example",
+  "name": "第三方宽屏演示（测试用）",
+  "version": "1.0.0",
+  "author": "PAL4Plus SDK",
+  "description": "演示独立宽屏适配器、鼠标坐标和标题界面偏移；不是完整的游戏界面布局。",
+  "kind": "native",
+  "feature": "widescreen",
+  "entry": "bin/p4mod_widescreen_example.dll",
+  "supports": ["pal4_rw_11"],
+  "required_hooks": ["process_ui_event", "cegui_renderer_constructor_2"]
+}

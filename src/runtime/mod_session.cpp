@@ -230,7 +230,9 @@ bool ApplySetting(std::string_view id, std::string_view key, const nlohmann::jso
 
 std::int32_t PAL4_MOD_CALL OfferFeature(void* data, std::uint32_t id, const void* table, std::uint32_t size) {
     auto& plugin = *static_cast<NativePlugin*>(data);
-    if (!plugin.registering || plugin.feature_interface || plugin.mod->manifest.kind != "official" ||
+    if (!plugin.registering || plugin.feature_interface ||
+        (plugin.mod->manifest.kind != "official" &&
+         !(plugin.mod->manifest.kind == "native" && plugin.mod->manifest.feature == "widescreen")) ||
         id != FeatureInterfaceId(plugin.mod->manifest.feature) || !IsFeatureInterfaceValid(id, table, size)) {
         return 0;
     }
@@ -307,7 +309,7 @@ bool StartModSession(HMODULE system_d3d9) noexcept {
         std::vector<ModOverlayEntry> entries;
         for (auto& mod : g_session->mods) {
             const bool official = mod.manifest.kind == "official";
-            const auto feature_id = official ? FeatureInterfaceId(mod.manifest.feature) : 0;
+            const auto feature_id = FeatureInterfaceId(mod.manifest.feature);
             std::span<const HookId> required;
             if (mod.manifest.required_hooks) {
                 required = *mod.manifest.required_hooks;
@@ -324,7 +326,7 @@ bool StartModSession(HMODULE system_d3d9) noexcept {
             if (!mod.manifest.entry.empty() && !LoadNative(mod, feature_id)) {
                 continue;
             }
-            if (official) {
+            if (feature_id) {
                 g_session->features.insert(mod.manifest.feature);
             }
             g_session->required_hooks.insert(required.begin(), required.end());
@@ -468,6 +470,13 @@ bool ModSessionNeedsHook(HookId id) noexcept {
         return true;
     case HookId::d3d9_set_present_parameters:
         return g_session->display.borderless;
+    case HookId::bink_player_open_file:
+        return std::any_of(g_session->resources.begin(), g_session->resources.end(), [](const auto& resource) {
+            constexpr std::wstring_view directory = L"gamedata/video/";
+            const auto& key = resource.first;
+            return key.starts_with(directory) && key.ends_with(L".bik") &&
+                key.size() > directory.size() + 4 && key.find(L'/', directory.size()) == key.npos;
+        });
     case HookId::loose_file_overlay:
     case HookId::loose_file_exists:
     case HookId::loose_text_script_overlay:
