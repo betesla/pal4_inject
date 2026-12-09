@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -317,9 +318,20 @@ struct Algorithm {
 std::optional<std::array<UCHAR, 32>> HashBytes(std::string_view bytes) {
     Algorithm sha;
     std::array<UCHAR, 32> digest{};
-    if (BCryptOpenAlgorithmProvider(&sha.value, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0 ||
-        BCryptHash(sha.value, nullptr, 0, reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())),
-            static_cast<ULONG>(bytes.size()), digest.data(), static_cast<ULONG>(digest.size())) < 0) {
+    if (bytes.size() > (std::numeric_limits<ULONG>::max)() ||
+        BCryptOpenAlgorithmProvider(&sha.value, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) {
+        return std::nullopt;
+    }
+    // Null object storage is allocated by CNG and released with the hash;
+    // this automatic allocation is supported starting with Windows 7.
+    struct Hash {
+        BCRYPT_HASH_HANDLE value = nullptr;
+        ~Hash() { if (value) BCryptDestroyHash(value); }
+    } hash;
+    if (BCryptCreateHash(sha.value, &hash.value, nullptr, 0, nullptr, 0, 0) < 0 ||
+        (!bytes.empty() && BCryptHashData(hash.value,
+            reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())), static_cast<ULONG>(bytes.size()), 0) < 0) ||
+        BCryptFinishHash(hash.value, digest.data(), static_cast<ULONG>(digest.size()), 0) < 0) {
         return std::nullopt;
     }
     return digest;
@@ -581,7 +593,11 @@ namespace {
 
 constexpr char kZipScript[] = R"PS(param([string]$Package,[string]$Destination,[string]$Kind,[string]$SpaceReport)
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+if ($PSVersionTable.PSVersion.Major -lt 5) { exit 27 }
+try {
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    if (!([IO.Compression.ZipArchiveEntry]).GetProperty('ExternalAttributes')) { exit 27 }
+} catch { exit 27 }
 $archive = [IO.Compression.ZipFile]::OpenRead($Package)
 try {
     if ($archive.Entries.Count -gt 10000) { throw 'Too many entries' }
@@ -728,6 +744,7 @@ public:
         }
         DWORD exit = 1;
         Require(GetExitCodeProcess(child.value, &exit), "无法读取 MOD 解压结果。");
+        Require(exit != updater::kZipRuntimeUnavailable, updater::kZipRuntimeMessage);
         if (exit == 28) {
             std::uint64_t required = 0, available = 0;
             if (std::ifstream report{space_report}; report >> required >> available) {

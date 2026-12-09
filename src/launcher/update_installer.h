@@ -4,6 +4,10 @@
 #include <windows.h>
 
 namespace pal4::inject::update {
+inline constexpr DWORD kZipRuntimeUnavailable = 27;
+inline constexpr char kZipRuntimeMessage[] =
+    "解压需要 Windows PowerShell 5.1 和 .NET Framework 4.7.2 或更新版本。";
+
 std::wstring Wide(std::string_view text);
 std::string Utf8(std::wstring_view text);
 std::wstring QuoteArgument(std::wstring_view text);

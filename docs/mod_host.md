@@ -1,12 +1,12 @@
-# PAL4Plus 0.3.7 MOD 宿主
+# PAL4Plus 0.3.8 MOD 宿主
 
 ## 安装
 
-1. 将 `PAL4Plus_Standard_Host_v0.3.7_win32.zip` 解压到独立目录，启动其中的 `PAL4Mods.exe`。宿主包不包含游戏数据；实际游戏目录须已有原版资源（`gamedata`）。
+1. 将 `PAL4Plus_Standard_Host_v0.3.8_win32.zip` 解压到独立目录，启动其中的 `PAL4Mods.exe`。宿主包不包含游戏数据；实际游戏目录须已有原版资源（`gamedata`）。
 2. 在「MOD 管理」点击「选择游戏目录」，选择实际游戏目录。缺少 `PAL4.exe` 时管理器会从宿主包补入经过指纹验证的 RW 1.1 程序；已有同指纹的文件直接沿用，已有不同指纹则提示并保留，不会改写 `launch.exe`。首次识别到受支持的游戏时，管理器自动准备随包附带的官方 MOD，默认启用宽屏与 HUD、SDL 手柄，其余 MOD 可按需启用。已有游戏配置、MOD 开关和设置会保留。
 3. 用游戏原有入口启动，游戏内按 F8 打开 MOD 设置。开关、配置、排序和更新按 MOD 保存。「MOD 管理」顶部的「启用 MOD」控制下次启动是否加载 MOD。关闭总开关时，列表的勾选框会变灰并保留原状。
 
-使用 `PAL4Plus_Pure_Host_v0.3.7_win32.zip` 可获得独立的纯宿主包。其他作者的单项 MOD 可以在「MOD 管理 → 其他来源」中使用「本地导入」或「网络安装」，也可从官方目录安装。
+使用 `PAL4Plus_Pure_Host_v0.3.8_win32.zip` 可获得独立的纯宿主包。其他作者的单项 MOD 可以在「MOD 管理 → 其他来源」中使用「本地导入」或「网络安装」，也可从官方目录安装。
 
 启用 MOD 时管理器会自动部署 D3D9 宿主。游戏目录已有第三方 `d3d9.dll` 时，管理器会显示冲突并保留现有文件，本次启用操作不会生效。仅安装为停用状态的 MOD 时，宿主会在之后启用 MOD 时部署。
 
@@ -19,6 +19,15 @@ SteamVR 和 CS 默认关闭。「CS 文本脚本」自带原版 RW 1.1 使用的
 旧版四人出战由一行琉璃制作，现已移出当前官方目录和标准宿主预装。升级时保留已安装的旧版 MOD。如需移除，退出游戏后在「MOD 管理 → 已安装」单独卸载。 [一行琉璃主页](https://space.bilibili.com/524991397)
 
 ShiZi-OuO 维护的第三方「四人出战」仍可从当前官方目录选择安装，下载和更新由作者提供；不要与旧版同时启用。 [作者仓库](https://github.com/ShiZi-OuO/pal4-mods)
+
+### Windows 7 SP1
+
+从 0.3.8 起，管理器、CLI 和宿主使用兼容 Win7 的 SHA-256 接口，宿主二进制不再依赖单独安装 VC++/UCRT 运行库。已经在 Win7 遇到“找不到 BCryptHash 入口”的旧版不能从管理器内更新，请手动下载 0.3.8 安装包。
+
+- 系统须安装提供安全 DLL 搜索选项的 Windows 更新（KB2533623 或后续包含该修复的更新）。
+- 本地装包、解压和更新建议安装 Windows PowerShell 5.1（WMF 5.1）及 .NET Framework 4.8；ZIP 属性检查至少需要 .NET Framework 4.7.2。
+- 标准包内各原生 MOD 是独立 DLL，仍可能需要与其构建版本兼容的 x86 VC++/UCRT 运行库。这不是宿主自身的依赖。
+- 在线下载依赖系统 WinHTTP、启用的 TLS 1.2 和受信任的服务器证书。离线可从其他设备下载发行包或 MOD ZIP 再导入。
 
 ## 管理器设置
 
@@ -60,11 +69,11 @@ pwsh -NoProfile -File ./scripts/package-mod-host.ps1 -BuildDirectory ./build -Ga
 
 | 产物 | 用途 |
 | --- | --- |
-| `PAL4Plus_Standard_Host_v0.3.7_win32.zip` | 已核验的 RW 1.1 PAL4.exe、管理器、D3D9 代理、运行时、诊断 CLI 和六个官方 MOD |
-| `PAL4Plus_Pure_Host_v0.3.7_win32.zip` | 已核验的 RW 1.1 PAL4.exe、独立管理器、D3D9 代理、运行时和诊断 CLI |
-| `PAL4Plus_MOD_SDK_v0.3.7.zip` | C ABI、模板、示例、作者 Skill、索引、工具及审核参考源码（`reference/INDEX.md` 和 `reference/source/` 同包） |
+| `PAL4Plus_Standard_Host_v0.3.8_win32.zip` | 已核验的 RW 1.1 PAL4.exe、管理器、D3D9 代理、运行时、诊断 CLI 和六个官方 MOD |
+| `PAL4Plus_Pure_Host_v0.3.8_win32.zip` | 已核验的 RW 1.1 PAL4.exe、独立管理器、D3D9 代理、运行时和诊断 CLI |
+| `PAL4Plus_MOD_SDK_v0.3.8.zip` | C ABI、模板、示例、作者 Skill、索引、工具及审核参考源码（`reference/INDEX.md` 和 `reference/source/` 同包） |
 | `mods/*.p4mod.zip` | 独立的官方 MOD 包 |
-| `PAL4Plus_Host_v0.3.7_win32.zip` | 旧管理器自动更新专用包（不含游戏 EXE，不用于首次安装） |
+| `PAL4Plus_Host_v0.3.8_win32.zip` | 旧管理器自动更新专用包（不含游戏 EXE，不用于首次安装） |
 | `host-update/update.json` | 独立宿主更新清单 |
 
 分发宿主时上传宿主 ZIP 和清单。分发 MOD 时由作者发布单项包与更新清单，原生包还需发布清单签名。作者发布步骤见 [MOD 作者手册](mod_author_guide.md)。建议先在独立目标目录验证包和发行版启动路径，再发布正式版本。

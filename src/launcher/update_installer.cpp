@@ -128,7 +128,11 @@ Json ReadJournal(const fs::path& root, const fs::path& stage) {
 
 constexpr char kExtractScript[] = R"PS(param([string]$Package,[string]$Destination,[string]$Manifest)
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+if ($PSVersionTable.PSVersion.Major -lt 3) { exit 27 }
+try {
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    if (!([IO.Compression.ZipArchiveEntry]).GetProperty('ExternalAttributes')) { exit 27 }
+} catch { exit 27 }
 $spec = Get-Content -LiteralPath $Manifest -Raw -Encoding UTF8 | ConvertFrom-Json
 $expected = @{}
 foreach ($file in $spec.files) { $expected[$file.path] = $file }
@@ -270,6 +274,7 @@ void ExtractPackage(const fs::path& stage, const Manifest& manifest, const std::
     }
     DWORD code = 1;
     GetExitCodeProcess(process.value, &code);
+    if (code == kZipRuntimeUnavailable) throw std::runtime_error(kZipRuntimeMessage);
     if (code != 0) throw std::runtime_error("更新包解压失败或内容不符合清单。");
     VerifyPayload(stage, manifest);
 }

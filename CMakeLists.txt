@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.19)
-project(pal4_inject VERSION 0.3.7 LANGUAGES CXX)
+project(pal4_inject VERSION 0.3.8 LANGUAGES CXX)
 
 # Public branding is separate from stable internal target, payload, config, and IPC names.
 set(PAL4PLUS_LAUNCHER_BASENAME "PAL4Mods")
@@ -19,6 +19,11 @@ endif()
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "pal4_inject requires a 32-bit / Win32 generator.")
+endif()
+
+if(MSVC)
+    # Keep the host and launcher usable on Windows 7 without a separate UCRT installer.
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
 include(cmake/sdl_gamepad.cmake)

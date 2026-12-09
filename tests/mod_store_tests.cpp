@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -494,8 +495,13 @@ public:
         std::array<UCHAR, 32> digest{};
         std::string signature(64, '\0');
         ULONG size = 0;
-        Check(BCryptHash(sha_, nullptr, 0, reinterpret_cast<PUCHAR>(bytes.data()),
-            static_cast<ULONG>(bytes.size()), digest.data(), static_cast<ULONG>(digest.size())) >= 0 &&
+        BCRYPT_HASH_HANDLE value = nullptr;
+        Check(bytes.size() <= (std::numeric_limits<ULONG>::max)() &&
+            BCryptCreateHash(sha_, &value, nullptr, 0, nullptr, 0, 0) >= 0, "hash initialization failed");
+        struct HashGuard { BCRYPT_HASH_HANDLE value; ~HashGuard() { BCryptDestroyHash(value); } } hash{value};
+        Check((bytes.empty() || BCryptHashData(value, reinterpret_cast<PUCHAR>(bytes.data()),
+                static_cast<ULONG>(bytes.size()), 0) >= 0) &&
+            BCryptFinishHash(value, digest.data(), static_cast<ULONG>(digest.size()), 0) >= 0 &&
             BCryptSignHash(key_, nullptr, digest.data(), static_cast<ULONG>(digest.size()),
                 reinterpret_cast<PUCHAR>(signature.data()), static_cast<ULONG>(signature.size()), &size, 0) >= 0 &&
             size == signature.size(), "sign failed");

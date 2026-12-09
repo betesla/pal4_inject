@@ -66,6 +66,19 @@ private:
             throw std::runtime_error("更新地址无效。");
         InternetHandle session{WinHttpOpen(L"PAL4Plus-Updater/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
+        if (!session.value && GetLastError() == ERROR_INVALID_PARAMETER) {
+            // Windows 7 has WinHTTP, but not the automatic proxy access mode.
+            session.value = WinHttpOpen(L"PAL4Plus-Updater/1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+            if (session.value) {
+                // Old WinHTTP defaults omit TLS 1.2. Do not fall back to older protocols.
+                DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+                if (!WinHttpSetOption(session.value, WINHTTP_OPTION_SECURE_PROTOCOLS,
+                        &protocols, sizeof(protocols))) {
+                    throw std::runtime_error("系统的 WinHTTP 无法使用 TLS 1.2，请检查 Windows 更新与 TLS 设置。");
+                }
+            }
+        }
         if (!session.value) throw std::runtime_error("无法初始化更新网络连接。");
         WinHttpSetTimeouts(session.value, 3000, 3000, 5000, 5000);
         std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
