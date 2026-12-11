@@ -113,6 +113,6 @@ python tools/p4mod.py feed ./my-mod.p4mod.zip --url "https://example.org/release
 ## 申请收录到官方目录
 
 1. **在自己的仓库发布。** 用自己的 MOD ID 打包并上传 ZIP。准备一个可长期复用的 HTTPS 更新清单地址。签名包用作者密钥签发包和清单，并将清单签名放在清单 URL 后加 `.sig` 的位置。先用管理器测试网络安装、启用和功能表现。
-2. **提交投稿表单。** 填写 MOD 名称、ID、当前版本、作者和主页、作者的发布页、HTTPS 更新清单、简介、已实测的游戏版本和 PAL4Plus 版本、测试步骤与结果，以及代码和资源的来源或许可。签名包填入 `mod.json` 中的 `public_key`。私钥留在作者本机。 [提交 MOD 投稿](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml)
-3. **等待维护者审核。** 维护者核对 ID、作者信息、许可、兼容范围和实际下载，核验清单与包的哈希、签名及公钥，再在隔离目录试装。审核通过后，维护者把 MOD 信息和更新源登记到 Gitee 的 `mod-catalog` 分支的 `catalog-v2.json`，并从管理器验证条目可显示和安装。 [官方目录](https://gitee.com/betesla/pal4_inject/tree/mod-catalog)
+2. **提交投稿表单。** 填写 MOD 名称、ID、当前版本、作者和主页、作者的发布页、HTTPS 更新清单、简介、已实测的游戏版本和 PAL4Plus 版本、作者自测步骤与结果，以及代码和资源的来源或许可。签名包填入 `mod.json` 中的 `public_key`。私钥留在作者本机。 [提交 MOD 投稿](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml)
+3. **等待维护者审核。** 维护者只核对包格式、目录信息、来源和分发许可、下载、哈希与签名（如有），并验证管理器能显示和安装该包，不运行游戏验收 MOD 效果。游戏内效果、兼容性和后续维护由作者负责。通过后，维护者将条目和作者更新源登记到 Gitee `mod-catalog` 分支的 `catalog-v2.json`。 [官方目录](https://gitee.com/betesla/pal4_inject/tree/mod-catalog)
 4. **自行发布后续版本。** 沿用 MOD ID、更新清单地址和签名密钥，提高版本号，在自己的发布仓库上传新 ZIP 并替换清单和签名。玩家下载与检查更新时读取作者的清单，日常发新版无需重提收录申请。若要更换更新地址或签名公钥，在原投稿 Issue 联系维护者重新核验。

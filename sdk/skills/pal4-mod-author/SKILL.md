@@ -155,7 +155,7 @@ python tools/p4mod.py feed .\artifacts\my-plugin-1.0.0.p4mod.zip `
 
 `--url` 是玩家下载 MOD ZIP 的 HTTPS 直链，不是 `update.json` 地址。命令生成 `update.json`；签名包还会生成 `update.json.sig`。将 ZIP、JSON 和 `.sig`（如有）上传到作者控制的 HTTPS 发行位置，并在清单的 `update_url` 填写 `update.json` 的稳定地址。feed 与签名 ZIP 使用同一作者密钥。通过公开下载地址验证 `inspect`、安装、更新与回滚。不要将宿主仓库自己的凭据用于 MOD 发布。
 
-## 安装与原版游戏验证
+## 作者自测与目录收录
 
 在独立的测试游戏目录中验证，避免污染玩家游戏、存档或正在运行的 PAL4。游戏目录至少需要目标 RW 1.1 `PAL4.exe` 和原版资源。`PAL4Mods.exe` 的“MOD 管理”支持本地导入；命令行等价操作如下：
 
@@ -170,6 +170,8 @@ $cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
 ```
 
 只有首次安装签名包需要确认作者公钥；用 `inspect` 对照公钥后再加 `--trust-key`。无签名内容包省略该参数。测试完毕通过 `disable` / `uninstall` 单独清理测试包，游戏目录和数据仍保持隔离。
+
+投稿只核对包格式、分发、校验和管理器能否安装；官方目录收录不代表游戏内效果或兼容性通过官方验收。作者须自行实测效果、如实说明兼容范围和已知问题，并维护后续版本。
 
 每次实机验证都记录：游戏 EXE 指纹、宿主/SDK 版本、MOD ID 与版本、启用/优先级、实际进入的场景或影片、结果和相关日志。检查 `<游戏目录>/mods/mod_host.log` 中宿主和插件注册信息；内容覆盖检查 `mods/loose_file_load.log`；依赖问题可查看管理器提示或 CLI `dependency_issue`。UI、hook 安装或媒体播放需要真实游戏验证，不能用 `pack` / `inspect` 结果替代。
 

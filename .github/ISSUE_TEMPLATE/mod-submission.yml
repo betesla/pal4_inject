@@ -7,6 +7,8 @@ body:
       value: |
         请先将 MOD 发布到作者维护的发布页、仓库或网站，再用此表单提交收录申请。审核通过后，由维护者将条目登记到官方目录，后续版本由作者通过自己的更新源发布。
 
+        目录只核对包格式、下载、校验和管理器能否安装，不测试游戏内效果，也不为兼容性背书。作者负责在原版游戏中实测、说明已知问题并维护后续版本。
+
         原生 MOD 和其他签名包需在 ZIP 中包含 `mod.sig`，并在公开更新地址提供 `update.json.sig`。此表单是公开的，只填写签名公钥，私钥请留在本地。
 
   - type: input
@@ -89,7 +91,7 @@ body:
   - type: textarea
     id: tested-versions
     attributes:
-      label: 实测版本与结果
+      label: 作者自测版本与结果
       description: 填写实际测试的游戏发行版、PAL4Mods 宿主版本、测试场景和结果。可附兼容限制。
       placeholder: 在 RW 1.1 与 PAL4Mods 0.3.2 上安装并启用，进入新游戏后确认……
     validations:
