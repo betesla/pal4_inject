@@ -294,18 +294,8 @@ void Packages() {
     }
     std::cout<<"Release ZIP, extraction, traversal/duplicate/unlisted rejection passed\n";
 }
-void SingleHostPackage() {
-    Fixture f;
-    auto manifest = HostFixture(f, "mods", true);
-    const auto package_contents = f.stage / "payload";
-    const auto bundled_game = package_contents / "PAL4.exe";
-    Write(bundled_game, "installation-only PAL4.exe");
-    manifest.schema_version = 3;
-    manifest.game_exe = File{"PAL4.exe", fs::file_size(bundled_game), Sha256(bundled_game)};
-
-    const auto update_stage = CreateStage(f.root);
-    const auto zip = update_stage / "package.zip";
-    const auto script = f.root / "single-host-test.ps1";
+void ArchiveFixture(const fs::path& root, const fs::path& payload, const fs::path& zip, Manifest& manifest) {
+    const auto script = root / "single-host-test.ps1";
     Write(script, "param($Source,$Zip)\n$ErrorActionPreference='Stop'\n"
         "Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem\n"
         "$archive = [IO.Compression.ZipFile]::Open($Zip,[IO.Compression.ZipArchiveMode]::Create)\n"
@@ -319,14 +309,25 @@ void SingleHostPackage() {
     GetSystemDirectoryW(system, MAX_PATH);
     const auto powershell = fs::path(system) / "WindowsPowerShell/v1.0/powershell.exe";
     assert(Finish(Spawn(powershell, {L"-NoProfile", L"-ExecutionPolicy", L"Bypass", L"-File",
-        script.wstring(), package_contents.wstring(), zip.wstring()}, f.root)) == 0);
+        script.wstring(), payload.wstring(), zip.wstring()}, root)) == 0);
     manifest.package_size = fs::file_size(zip);
     manifest.package_sha256 = Sha256(zip);
+}
+
+void SingleHostPackage() {
+    Fixture f;
+    auto manifest = HostFixture(f, "mods", true);
+    const auto package_contents = f.stage / "payload";
+    const auto bundled_game = package_contents / "PAL4.exe";
+    Write(bundled_game, "installation-only PAL4.exe");
+    manifest.schema_version = 3;
+    manifest.game_exe = File{"PAL4.exe", fs::file_size(bundled_game), Sha256(bundled_game)};
+
+    const auto update_stage = CreateStage(f.root);
+    const auto zip = update_stage / "package.zip";
+    ArchiveFixture(f.root, package_contents, zip, manifest);
     manifest = ParseManifest(FormatManifest(manifest));
     auto editable = Json::parse(FormatManifest(manifest));
-    editable.erase("game_exe");
-    Reject([&] { ParseManifest(editable.dump()); });
-    editable = Json::parse(FormatManifest(manifest));
     editable["files"].push_back({{"path", "PAL4.exe"},
         {"size", manifest.game_exe->size}, {"sha256", manifest.game_exe->sha256}});
     Reject([&] { ParseManifest(editable.dump()); });
@@ -345,6 +346,51 @@ void SingleHostPackage() {
     assert(Read(f.root / "PAL4.exe") == "old PAL4.exe");
     f.UserData();
     std::cout << "Single installer ZIP updates host without extracting or replacing PAL4.exe\n";
+}
+
+void HostAssetPackage() {
+    Fixture f;
+    auto manifest = HostFixture(f, "mods", true);
+    const auto payload = f.stage / "payload";
+    const std::string existing = "mods/host-assets/data/current.txt";
+    const std::string added = "mods/host-assets/data/next.txt";
+    Write(f.root / existing, "previous resource");
+    Write(f.root / "mods/packages/preserved.txt", "user package");
+    Write(payload / existing, "new resource");
+    Write(payload / added, "");
+    for (const auto& path : {existing, added}) {
+        manifest.files.push_back({path, fs::file_size(payload / path), Sha256(payload / path)});
+    }
+    Reject([&] { ParseManifest(FormatManifest(manifest)); }); // Managed extensions require schema 3.
+    manifest.schema_version = 3;
+    for (const auto* bad : {"mods/packages/overwrite.txt", "mods/host-assets/data/../bad",
+                           "mods/host-assets/CON.txt", "mods/host-assets/data/next.txt.pal4plus-new",
+                           "mods/host-assets/data/NEXT.TXT", "mods/host-assets/DATA/other.txt",
+                           "mods/host-assets/data", "mods/host-assets/data/next.txt/child.txt"}) {
+        auto invalid = manifest;
+        invalid.files.push_back({bad, 1, std::string(64, 'a')});
+        Reject([&] { ParseManifest(FormatManifest(invalid)); });
+    }
+
+    const auto stage = CreateStage(f.root);
+    ArchiveFixture(f.root, payload, stage / "package.zip", manifest);
+    manifest = ParseManifest(FormatManifest(manifest));
+    assert(!manifest.game_exe);
+    ExtractPackage(stage, manifest, [] { return false; });
+    assert(!fs::exists(stage / "payload/PAL4.exe"));
+    InstallTransaction(f.root, stage, manifest);
+    assert(Read(f.root / existing) == "new resource");
+    assert(fs::is_regular_file(f.root / added) && fs::file_size(f.root / added) == 0);
+
+    assert(Read(f.root / "PAL4.exe") == "old PAL4.exe");
+    assert(Read(f.root / "mods/packages/preserved.txt") == "user package");
+    f.UserData();
+    RollbackTransaction(f.root, stage);
+    assert(Read(f.root / existing) == "previous resource");
+    assert(!fs::exists(f.root / added));
+    assert(Read(f.root / "mods/packages/preserved.txt") == "user package");
+    f.UserData();
+    std::cout << "Host asset ZIP adds, replaces and rolls back files without touching game or MOD state\n";
 }
 void Helpers() {
     RequireAvailableSpace(20, 20);
@@ -556,6 +602,6 @@ int wmain(int argc,wchar_t** argv) {
     _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
     std::cout << std::unitbuf;
     if(argc==3 && std::wstring_view(argv[1])==L"--apply-update") return RunInstaller(argv[2],[](const auto&){});
-    try { Parsing(); Transactions(); HostTransactions(); Packages(); SingleHostPackage(); Helpers(); NetworkPolicy(); std::cout<<"All updater checks passed\n"; }
+    try { Parsing(); Transactions(); HostTransactions(); Packages(); SingleHostPackage(); HostAssetPackage(); Helpers(); NetworkPolicy(); std::cout<<"All updater checks passed\n"; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

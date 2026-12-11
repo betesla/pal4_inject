@@ -479,6 +479,40 @@ function Publish-GiteeRelease {
     }
 }
 
+function Assert-ManagedHostAssetPaths {
+    param([object[]]$Files)
+
+    $prefix = 'mods/host-assets/'
+    $nodes = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($file in $Files) {
+        $path = $file.path
+        if ($path -isnot [string] -or $path.Length -gt 180 -or $path.Contains('..') -or
+            -not $path.StartsWith($prefix, [StringComparison]::Ordinal)) {
+            throw "Invalid managed host asset path: $path"
+        }
+        $parts = $path.Substring($prefix.Length).Split('/')
+        $node = $prefix.TrimEnd('/')
+        for ($i = 0; $i -lt $parts.Length; $i++) {
+            $part = $parts[$i]
+            if ($part -cnotmatch '\A[A-Za-z0-9_-][A-Za-z0-9._-]*\z' -or $part.EndsWith('.') -or
+                $part.EndsWith('.pal4plus-new', [StringComparison]::OrdinalIgnoreCase) -or
+                $part.Split('.')[0] -match '\A(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])\z') {
+                throw "Invalid managed host asset path: $path"
+            }
+            $node += "/$part"
+            $leaf = $i -eq ($parts.Length - 1)
+            $spelling = if ($leaf) { $node } else { "$node/" }
+            if ($nodes.ContainsKey($node)) {
+                if ($leaf -or $nodes[$node] -cne $spelling) {
+                    throw "Duplicate or conflicting managed host asset path: $path"
+                }
+            } else {
+                $nodes.Add($node, $spelling)
+            }
+        }
+    }
+}
+
 function Get-ModHostReleaseAssets {
     param([string]$Directory, [string]$Version)
 
@@ -498,32 +532,48 @@ function Get-ModHostReleaseAssets {
     $requiredPaths = @('PAL4Mods.exe', 'd3d9.dll', 'mods/modhost.dll', 'mods/cli.exe',
         'mods/THIRD_PARTY_NOTICES.txt', 'mods/proxy-owner')
     $manifestFiles = @($manifest.files)
-    if ($manifest.schema_version -ne 3 -or $manifest.version -ne $Version.Substring(1) -or
+    $assetFiles = @($manifestFiles | Where-Object { $_.path -cnotin $requiredPaths })
+    $schema = if ($assetFiles.Count) { 3 } else { 2 }
+    if (($manifest.schema_version -isnot [int] -and $manifest.schema_version -isnot [long]) -or
+        $manifest.schema_version -ne $schema -or $manifest.version -ne $Version.Substring(1) -or
         $manifest.channel -cne 'stable' -or $manifest.platform -cne 'win32' -or
-        $manifestFiles.Count -ne $requiredPaths.Count -or
+        ($manifestFiles.Count - $assetFiles.Count) -ne $requiredPaths.Count -or
         @($requiredPaths | Where-Object { $manifestFiles.path -cnotcontains $_ }).Count -ne 0 -or
-        $manifest.game_exe.size -ne 5406720 -or
-        $manifest.game_exe.sha256 -cne '9b7f7824b47cb6a06893a544323bb4f9692a79321a052aeabb341ce4035f88c3' -or
+        $manifest.PSObject.Properties['game_exe'] -or $manifest.PSObject.Properties['install_only'] -or
+        @($manifest.remove).Count -ne 0 -or $hostPackage.Length -gt 3GB -or
+        ($manifest.package.size -isnot [int] -and $manifest.package.size -isnot [long]) -or
         $manifest.package.name -cne $hostName -or $manifest.package.size -ne $hostPackage.Length -or
+        $manifest.package.sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
         (Get-FileHash -LiteralPath $hostPackage.FullName -Algorithm SHA256).Hash -ne $manifest.package.sha256) {
         throw "The prepared host package does not match its update manifest."
     }
+    Assert-ManagedHostAssetPaths -Files $assetFiles
 
+    $expandedSize = 0L
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $archive = [IO.Compression.ZipFile]::OpenRead($hostPackage.FullName)
     try {
-        $gameExe = [PSCustomObject]@{
-            path = 'PAL4.exe'
-            size = $manifest.game_exe.size
-            sha256 = $manifest.game_exe.sha256
+        if ($archive.Entries.Count -ne $manifestFiles.Count) {
+            throw "The host ZIP must contain only the declared managed host files."
         }
-        if ($archive.Entries.Count -ne ($manifestFiles.Count + 1)) {
-            throw "The host ZIP must contain only the managed host files and PAL4.exe."
-        }
-        foreach ($file in ($manifestFiles + $gameExe)) {
+        foreach ($file in $manifestFiles) {
+            if (($file.size -isnot [int] -and $file.size -isnot [long]) -or $file.size -lt 0 -or
+                ($file.size -eq 0 -and $file.path -cin $requiredPaths) -or
+                $file.sha256 -cnotmatch '\A[0-9a-f]{64}\z') {
+                throw "Invalid host ZIP entry metadata: $($file.path)"
+            }
             $entry = $archive.GetEntry($file.path)
             if (-not $entry -or $entry.Length -ne $file.size) {
                 throw "Missing or incorrectly sized host ZIP entry: $($file.path)"
+            }
+            $attributes = $entry.ExternalAttributes
+            $unixType = ($attributes -shr 16) -band 0xf000
+            if (($attributes -band 0x400) -or $unixType -notin @(0, 0x8000)) {
+                throw "Non-regular host ZIP entry: $($file.path)"
+            }
+            $expandedSize += $entry.Length
+            if ($expandedSize -gt 6GB) {
+                throw "Host ZIP expands beyond the 6 GiB limit."
             }
             $stream = $entry.Open()
             try {

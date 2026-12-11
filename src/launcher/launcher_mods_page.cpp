@@ -435,7 +435,7 @@ void CollectJob(ModsPage& page, std::filesystem::path& target) {
 }
 
 void SelectGameDirectory(ModsPage& page, const std::filesystem::path& directory) {
-    StartJob(page, JobKind::select_game, "正在核对原版游戏目录…", [directory] {
+    StartJob(page, JobKind::select_game, "正在核对原版游戏目录，必要时补装 PAL4.exe…", [directory] {
         JobResult result;
         if (!pal4::mods::HasGameResources(directory)) {
             throw std::runtime_error("这里没有原版游戏资源。请选择含 gamedata 的实际游戏目录。");

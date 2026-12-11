@@ -16,7 +16,7 @@
 - 随包更新第三方许可，纯宿主版本保存为 `mods/THIRD_PARTY_NOTICES.txt`。
 - v0.2.8 起，托管文件还包括 `pal4_inject/openvr_api.dll`、`pal4_inject/OPENVR_LICENSE.txt` 和 `pal4_inject/vr_probe.exe`。
 - 允许清理已停用的 `PAL4_inject.exe`。远程清单不能指定白名单以外的覆盖或删除路径。
-- 单 ZIP 宿主（schema 3）沿用 schema 2 的托管文件，清单另有与 ZIP 内原版程序对应的 `game_exe` 大小和 SHA-256。自动更新只流式验证 ZIP 内的 `PAL4.exe`，不会把它解压到更新负载或覆盖已有程序。存档、`config.cfg`、注入设置、日志和 MOD 独立于宿主更新。
+- schema 3 可在 `files` 中声明 `mods/host-assets/` 下的新宿主文件。更新器校验路径、大小和哈希，可以新增或替换这些文件；不删除新版清单未列出的旧文件。存档、`config.cfg`、游戏 EXE 和 `mods/packages/` 仍不归宿主更新管理。旧 0.3.9 ZIP 的 `game_exe` 字段继续兼容：更新器只校验原版程序，不解压或覆盖。
 - 对压缩包和每个解压文件验证长度与 SHA256。拒绝多余、重复、路径穿越、链接及超限文件。宿主更新压缩包上限 3072 MiB，解压内容总上限 6144 MiB。
 - 下载前按压缩包大小检查暂存盘空间；解压前按清单的解压总量再查一次。任一步空间不足都不替换现有版本。
 - 所有下载使用 HTTPS 和系统证书验证，禁止重定向到 HTTP。SHA256 用于内容完整性校验；本实现没有离线签名或 Authenticode 验签，信任官方 Release 账户及 HTTPS。
@@ -31,7 +31,9 @@ MOD 压缩包上限 3072 MiB。`*.cpk`、`gamedata/PALSound/*.mp3` 和 `gamedata
 
 ## 发布
 
-新版只发布一个 `PAL4Plus_Host_vX.Y.Z_win32.zip`，根目录附带经校验的 RW 1.1 `PAL4.exe`，不预装 MOD。用 `scripts/package-mod-host.ps1` 生成 ZIP 与 schema 3 的 `host-update/update.json`，上传时最后上传清单。0.3.8 及更早的管理器不识别 schema 3，应手动解压新版到独立目录并重新选择原版游戏目录；此后的管理器可直接用同一个 ZIP 自动更新。
+用 `scripts/package-mod-host.ps1` 生成唯一宿主 ZIP 与 `host-update/update.json`，不包含 `PAL4.exe` 或任何 MOD，最后上传清单。默认生成 schema 2，0.3.8 和 0.3.9 可自动升到这个版本。首次安装缺少 `PAL4.exe` 时从 [Gitee 独立发行](https://gitee.com/betesla/pal4_originalexe/releases/tag/rw-1.1)下载并验哈希，自动更新不下载或替换它。
+
+等用户先升级到支持扩展的版本，再在后续发包时传 `-HostAssetsDirectory <目录>`：目录内容保留相对路径，写入 ZIP 的 `mods/host-assets/`，清单切换到 schema 3。0.3.8 和已发布的 0.3.9 不认识新增托管路径；如果用户跳过兼容的过渡版本，需先手动安装支持扩展的版本。
 
 ### 旧整合包
 

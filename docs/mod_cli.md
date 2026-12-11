@@ -1,6 +1,6 @@
 # PAL4Mods 命令行
 
-在 PowerShell 中运行游戏目录的 `mods/cli.exe`。第一个参数是 `mod`，第二个参数是游戏的 `PAL4.exe` 路径。图形版的 `PAL4Mods.exe --mod-tool` 也使用同一组命令。首次准备游戏时可执行 `PAL4Mods.exe --mod-tool <游戏目录>/PAL4.exe install-proxy`。该命令可以向已有原版 `gamedata` 的目录补入缺少的 `PAL4.exe`，不会替换已有的 `PAL4.exe` 或修改 `launch.exe`。脚本可检查退出码，成功为 0，操作失败为 1，参数错误为 2。读取命令输出 UTF-8 JSON，`list` 默认输出简短文本，可加 `--json`。
+在 PowerShell 中运行游戏目录的 `mods/cli.exe`。第一个参数是 `mod`，第二个参数是游戏的 `PAL4.exe` 路径。图形版的 `PAL4Mods.exe --mod-tool` 也使用同一组命令。首次准备游戏时可执行 `PAL4Mods.exe --mod-tool <游戏目录>/PAL4.exe install-proxy`。该命令可以从 Gitee 下载并向已有原版 `gamedata` 的目录补入缺少的 `PAL4.exe`，不会替换已有的 `PAL4.exe` 或修改 `launch.exe`。脚本可检查退出码，成功为 0，操作失败为 1，参数错误为 2。读取命令输出 UTF-8 JSON，`list` 默认输出简短文本，可加 `--json`。
 
 ```powershell
 $game = 'I:\Games\original\PAL4.exe'

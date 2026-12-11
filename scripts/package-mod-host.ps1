@@ -1,10 +1,10 @@
 param(
     [Parameter(Mandatory = $true)][string]$BuildDirectory,
     [Parameter(Mandatory = $true)][string]$Destination,
-    [Parameter(Mandatory = $true)][string]$GameExe,
     [string]$Configuration = 'Release',
     [string]$Version,
-    [string]$Notes
+    [string]$Notes,
+    [string]$HostAssetsDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,10 +13,10 @@ $options = @(
     (Join-Path $repo 'sdk/tools/package_release.py'),
     '--build-directory', $BuildDirectory,
     '--destination', $Destination,
-    '--game-exe', $GameExe,
     '--configuration', $Configuration
 )
 if ($Version) { $options += @('--version', $Version) }
 if ($Notes) { $options += @('--notes', $Notes) }
+if ($HostAssetsDirectory) { $options += @('--host-assets-dir', $HostAssetsDirectory) }
 & python @options
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -5,6 +5,7 @@
 #include <array>
 #include <charconv>
 #include <fstream>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <windows.h>
@@ -16,6 +17,7 @@ namespace {
 using Json = nlohmann::json;
 constexpr std::uint64_t kMaxPackageBytes = 3072ULL * 1024 * 1024;
 constexpr std::uint64_t kMaxInstalledBytes = 6144ULL * 1024 * 1024;
+constexpr std::string_view kHostAssets = "mods/host-assets/";
 
 void Require(const bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -30,6 +32,58 @@ bool IsHash(const std::string& value) {
 std::uint64_t Size(const Json& object, const char* key) {
     Require(object.at(key).is_number_unsigned(), "更新清单的文件大小无效。");
     return object.at(key).get<std::uint64_t>();
+}
+
+constexpr char LowerAscii(char value) noexcept {
+    return value >= 'A' && value <= 'Z' ? static_cast<char>(value + ('a' - 'A')) : value;
+}
+
+bool EqualAsciiCase(std::string_view left, std::string_view right) noexcept {
+    return std::ranges::equal(left, right, {}, LowerAscii, LowerAscii);
+}
+
+bool IsOptionalArchivePath(std::string_view path, std::string_view prefix) noexcept {
+    if (!path.starts_with(prefix) || path.size() > 180 || path.find("..") != std::string_view::npos) return false;
+    path.remove_prefix(prefix.size());
+    auto is_initial = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '_' || c == '-';
+    };
+    for (;;) {
+        const auto slash = path.find('/');
+        const auto name = path.substr(0, slash);
+        if (name.empty() || !is_initial(name.front()) || name.back() == '.' ||
+            !std::ranges::all_of(name, [&](char c) { return is_initial(c) || c == '.'; })) return false;
+        const auto stem = name.substr(0, name.find('.'));
+        for (const auto device : {"con", "prn", "aux", "nul"}) {
+            if (EqualAsciiCase(stem, device)) return false;
+        }
+        if (stem.size() == 4 && stem.back() >= '0' && stem.back() <= '9' &&
+            (EqualAsciiCase(stem.substr(0, 3), "com") || EqualAsciiCase(stem.substr(0, 3), "lpt"))) return false;
+        constexpr std::string_view temporary_suffix = ".pal4plus-new";
+        if (name.size() >= temporary_suffix.size() &&
+            EqualAsciiCase(name.substr(name.size() - temporary_suffix.size()), temporary_suffix)) return false;
+        if (slash == std::string_view::npos) return true;
+        path.remove_prefix(slash + 1);
+    }
+}
+
+// Windows aliases names by case. Check both file names and every parent
+// before extraction, so a path cannot be both a file and a directory.
+void RecordArchivePath(std::map<std::string, std::string>& paths, const std::string& file) {
+    auto key = file;
+    std::ranges::transform(key, key.begin(), LowerAscii);
+    for (auto slash = key.find('/'); slash != std::string::npos; slash = key.find('/', slash + 1)) {
+        const auto spelling = file.substr(0, slash + 1);
+        const auto directory = key.substr(0, slash);
+        const auto entry = paths.try_emplace(directory, spelling).first;
+        Require(entry->second == spelling, "更新清单包含冲突的目录路径。");
+    }
+    Require(paths.try_emplace(key, file).second, "更新清单包含重复或冲突的文件路径。");
+}
+
+File ReadFileEntry(const Json& entry) {
+    return {entry.at("path").get<std::string>(), Size(entry, "size"), entry.at("sha256").get<std::string>()};
 }
 }  // namespace
 
@@ -61,8 +115,8 @@ bool IsNewerVersion(const std::string_view candidate, const std::string_view ins
 }
 
 bool IsManagedPath(const std::string_view path) noexcept {
-    // PAL4.exe is part of the unified release; saves, user INIs and arbitrary
-    // executables or DLLs remain outside the explicit ownership list.
+    // The legacy schema 1 included PAL4.exe. New payloads may extend only
+    // the dedicated host-assets tree, never game files or user MOD state.
     return path == "d3d9.dll" || path == "pal4_inject/modhost.dll" ||
         path == kPreviousHostProxyOwnerPath || path == "PAL4.exe" ||
         path == kLauncherExecutableName || path == kPreviousLauncherExecutableName ||
@@ -72,7 +126,7 @@ bool IsManagedPath(const std::string_view path) noexcept {
         path == "pal4_inject/THIRD_PARTY_NOTICES.txt" ||
         path == "pal4_inject/rtx_remix_compatibility.conf" || path == "PAL4_inject.exe" ||
         path == "mods/modhost.dll" || path == "mods/cli.exe" || path == kHostProxyOwnerPath ||
-        path == "mods/THIRD_PARTY_NOTICES.txt";
+        path == "mods/THIRD_PARTY_NOTICES.txt" || IsOptionalArchivePath(path, kHostAssets);
 }
 
 std::string_view LauncherFileName(const Manifest& manifest) noexcept {
@@ -118,7 +172,7 @@ Manifest ParseManifest(const std::string_view text) {
     result.package_sha256 = package.at("sha256").get<std::string>();
     Require(result.package_size > 0 && result.package_size <= kMaxPackageBytes && IsHash(result.package_sha256),
         "更新包大小或校验值无效。");
-    if (schema == 3) {
+    if (schema == 3 && json.contains("game_exe")) {
         const auto& entry = json.at("game_exe");
         File exe{"PAL4.exe", Size(entry, "size"), entry.at("sha256").get<std::string>()};
         Require(exe.size > 0 && exe.size <= kMaxInstalledBytes && IsHash(exe.sha256),
@@ -126,28 +180,37 @@ Manifest ParseManifest(const std::string_view text) {
         result.game_exe = std::move(exe);
     }
     std::set<std::string> seen;
+    std::map<std::string, std::string> optional_paths;
     std::uint64_t total = result.game_exe ? result.game_exe->size : 0;
+    const auto count_file = [&](const File& file, bool allow_empty) {
+        Require((allow_empty || file.size > 0) && file.size <= kMaxInstalledBytes && IsHash(file.sha256),
+            "文件校验信息无效。");
+        total += file.size;
+        Require(total <= kMaxInstalledBytes, "更新包解压大小超限。");
+    };
+    Require(json.at("files").is_array(), "更新清单的文件列表无效。");
     bool current_payload = false;
     bool previous_payload = false;
     for (const auto& entry : json.at("files")) {
-        File file{entry.at("path").get<std::string>(), Size(entry, "size"), entry.at("sha256").get<std::string>()};
-        const bool current_host_path = file.path.starts_with("mods/") && IsManagedPath(file.path);
+        auto file = ReadFileEntry(entry);
+        const bool host_asset = file.path.starts_with(kHostAssets);
+        const bool current_host_path = file.path.starts_with("mods/") && IsManagedPath(file.path) &&
+            (!host_asset || schema == 3);
         const bool previous_host_path = file.path == "pal4_inject/modhost.dll" ||
             file.path == "pal4_inject/cli.exe" || file.path == "pal4_inject/THIRD_PARTY_NOTICES.txt" ||
             file.path == kPreviousHostProxyOwnerPath;
         const bool host_path = current_host_path || previous_host_path || file.path == "d3d9.dll" ||
             file.path == kLauncherExecutableName || file.path == kPreviousLauncherExecutableName;
         const bool legacy_path = IsManagedPath(file.path) && file.path != "PAL4_inject.exe" &&
-            file.path != kLauncherExecutableName && !current_host_path &&
+            file.path != kLauncherExecutableName && !file.path.starts_with("mods/") &&
             file.path != "d3d9.dll" && file.path != "pal4_inject/modhost.dll" &&
             file.path != kPreviousHostProxyOwnerPath;
         Require(schema >= 2 ? host_path : legacy_path, "更新清单包含非托管文件。");
         current_payload |= current_host_path;
         previous_payload |= previous_host_path;
         Require(seen.insert(file.path).second, "更新清单包含重复文件。");
-        Require(file.size > 0 && file.size <= kMaxInstalledBytes && IsHash(file.sha256), "文件校验信息无效。");
-        total += file.size;
-        Require(total <= kMaxInstalledBytes, "更新包解压大小超限。");
+        if (host_asset) RecordArchivePath(optional_paths, file.path);
+        count_file(file, host_asset);
         result.files.push_back(std::move(file));
     }
     Require(seen.contains(kLauncherExecutableName) != seen.contains(kPreviousLauncherExecutableName),
@@ -196,11 +259,16 @@ Release ParseRelease(const std::string_view text) {
 }
 
 std::string FormatManifest(const Manifest& manifest) {
-    Json files = Json::array();
-    for (const auto& file : manifest.files) files.push_back({{"path", file.path}, {"size", file.size}, {"sha256", file.sha256}});
+    const auto format_files = [](const std::vector<File>& files) {
+        Json result = Json::array();
+        for (const auto& file : files) {
+            result.push_back({{"path", file.path}, {"size", file.size}, {"sha256", file.sha256}});
+        }
+        return result;
+    };
     Json result{{"schema_version", manifest.schema_version}, {"version", manifest.version}, {"channel", "stable"}, {"platform", "win32"},
         {"notes", manifest.notes}, {"package", {{"name", manifest.package_name}, {"size", manifest.package_size},
-        {"sha256", manifest.package_sha256}}}, {"files", files}, {"remove", manifest.remove}};
+        {"sha256", manifest.package_sha256}}}, {"files", format_files(manifest.files)}, {"remove", manifest.remove}};
     if (manifest.game_exe) {
         const auto& exe = *manifest.game_exe;
         result["game_exe"] = {{"size", exe.size}, {"sha256", exe.sha256}};

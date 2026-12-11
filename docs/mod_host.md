@@ -3,7 +3,7 @@
 ## 安装
 
 1. 将 `PAL4Plus_Host_vX.Y.Z_win32.zip` 解压到独立目录，启动其中的 `PAL4Mods.exe`。宿主包不包含游戏数据；实际游戏目录须已有原版资源（`gamedata`）。
-2. 在「MOD 管理」点击「选择游戏目录」，选择实际游戏目录。缺少 `PAL4.exe` 时管理器会从宿主包补入经过指纹验证的 RW 1.1 程序；已有同指纹的文件直接沿用，已有不同指纹则提示并保留，不会改写 `launch.exe`。新版宿主不预装任何 MOD；宽屏、手柄等都在「官方目录」联网安装。已有游戏配置、MOD 开关和设置会保留。
+2. 在「MOD 管理」点击「选择游戏目录」，选择实际游戏目录。缺少 `PAL4.exe` 时管理器会从 [Gitee 独立发行](https://gitee.com/betesla/pal4_originalexe/releases/tag/rw-1.1)下载并校验 RW 1.1 程序后补入（旧宿主随附的原版文件也可离线使用）；已有同指纹的文件直接沿用，已有不同指纹则提示并保留，不会改写 `launch.exe`。新版宿主不预装任何 MOD；宽屏、手柄等都在「官方目录」联网安装。已有游戏配置、MOD 开关和设置会保留。
 3. 用游戏原有入口启动，游戏内按 F8 打开 MOD 设置。开关、配置、排序和更新按 MOD 保存。「MOD 管理」顶部的「启用 MOD」控制下次启动是否加载 MOD。关闭总开关时，列表的勾选框会变灰并保留原状。
 
 第三方 MOD 可从官方目录安装，或在「MOD 管理 → 其他来源」联网安装、导入已经下载的 ZIP。
@@ -55,10 +55,10 @@ SDL 手柄支持热插拔，并包含镜头俯仰扩展与防翻转保护。探�
 
 ## 本地打包
 
-先完成 Win32 Release 构建和测试。宿主打包只需要构建产物和经过指纹验证的 RW 1.1 游戏程序，不需要官方 MOD 包或参考源码。
+先完成 Win32 Release 构建和测试。宿主打包只需要构建产物，不需要 `PAL4.exe`、官方 MOD 包或参考源码。
 
 ```powershell
-pwsh -NoProfile -File ./scripts/package-mod-host.ps1 -BuildDirectory ./build -GameExe I:/Games/original/PAL4.exe -Destination ./out
+pwsh -NoProfile -File ./scripts/package-mod-host.ps1 -BuildDirectory ./build -Destination ./out
 ```
 
 官方 MOD 独立发布在 [MOD 仓库](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)。需要作者 SDK 时可单独打包：`python sdk/tools/package_release.py --sdk-only --destination ./out-sdk --reference-root H:/PAL4/pal4_rewrite`。宿主 Release 不另附 SDK ZIP。
@@ -71,14 +71,14 @@ pwsh -NoProfile -File ./scripts/package-mod-host.ps1 -BuildDirectory ./build -Ga
 
 | 产物 | 用途 |
 | --- | --- |
-| `PAL4Plus_Host_vX.Y.Z_win32.zip` | 唯一安装包，含核验过的 RW 1.1 PAL4.exe 和宿主工具，不含 MOD 或游戏资源 |
+| `PAL4Plus_Host_vX.Y.Z_win32.zip` | 唯一安装包，只含宿主管理器和工具，不含 `PAL4.exe`、MOD 或游戏资源 |
 | `host-update/update.json` | 自动更新用的 JSON 清单，不是第二个 ZIP |
 
-发布时上传一个宿主 ZIP 和对应的更新清单。支持新清单的管理器使用同一个 ZIP 更新宿主，不覆盖用户现有的游戏 EXE。0.3.8 及更早的管理器需先手动切换到新版宿主。分发 MOD 时，由作者发布单项包与签名更新清单。
+发布时上传一个宿主 ZIP 和对应的更新清单。管理器使用同一个 ZIP 更新宿主，不覆盖用户现有的游戏 EXE。宿主基础包仍兼容 0.3.8 和 0.3.9 的自动更新。分发 MOD 时，由作者发布单项包与签名更新清单。
 
 ## 运行与兼容
 
-本版本支持 `pal4_rw_11` 游戏程序。安装包提供经过核验的 32 位 RW 1.1 `PAL4.exe`；玩家原有同一文件可直接使用。完整文件 SHA-256 为 `9b7f7824b47cb6a06893a544323bb4f9692a79321a052aeabb341ce4035f88c3`。管理器按完整指纹识别，启用 MOD 后可直接启动该游戏程序。
+本版本支持 `pal4_rw_11` 游戏程序。32 位 RW 1.1 `PAL4.exe` 不随宿主发行，缺失时从 Gitee 下载；玩家原有同一文件可直接使用。完整文件 SHA-256 为 `9b7f7824b47cb6a06893a544323bb4f9692a79321a052aeabb341ce4035f88c3`。管理器按完整指纹识别，启用 MOD 后可直接启动该游戏程序。
 
 SteamVR 是该 RW 1.1 游戏版本的 VR 功能 MOD。完整 CS 剧情脚本和 SteamVR 头显与多 MOD 渲染组合需在对应场景和设备中验证。
 

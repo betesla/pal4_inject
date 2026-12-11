@@ -104,10 +104,13 @@ HANDLE LockInstallation(const fs::path& root) {
     return handle;
 }
 
-void Replace(const fs::path& source, const fs::path& target) {
-    fs::create_directories(target.parent_path());
+void Replace(const fs::path& root, const fs::path& source, const fs::path& target) {
+    CheckPath(root, target);
     const auto temporary = fs::path(target.wstring() + L".pal4plus-new");
-    fs::copy_file(source, temporary, fs::copy_options::overwrite_existing);
+    CheckPath(root, temporary);
+    fs::create_directories(target.parent_path());
+    if (fs::is_regular_file(temporary)) fs::remove(temporary);
+    fs::copy_file(source, temporary);
     if (!MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         fs::remove(temporary);
         throw std::runtime_error("无法替换程序文件，请退出游戏和其他启动器后重试。");
@@ -134,32 +137,38 @@ try {
     if (!([IO.Compression.ZipArchiveEntry]).GetProperty('ExternalAttributes')) { exit 27 }
 } catch { exit 27 }
 $spec = Get-Content -LiteralPath $Manifest -Raw -Encoding UTF8 | ConvertFrom-Json
-$expected = @{}
+$expected = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)
 foreach ($file in $spec.files) { $expected[$file.path] = $file }
-if ($spec.schema_version -eq 3) { $expected['PAL4.exe'] = $spec.game_exe }
+if ($spec.schema_version -eq 3 -and $null -ne $spec.game_exe) { $expected['PAL4.exe'] = $spec.game_exe }
+$directories = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)
+foreach ($path in $expected.Keys) {
+    for ($slash = $path.LastIndexOf('/'); $slash -ge 0; $slash = $path.LastIndexOf('/', $slash - 1)) {
+        $directories[$path.Substring(0, $slash + 1)] = $true
+    }
+}
 $archive = [IO.Compression.ZipFile]::OpenRead($Package)
 try {
-    $seen = @{}
+    $seen = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)
+    $fileCount = 0
     foreach ($entry in $archive.Entries) {
         $name = $entry.FullName
+        if ($seen.ContainsKey($name)) { throw 'Duplicate ZIP entry' }
+        $seen[$name] = $true
+        if (($entry.ExternalAttributes -band 0xA0000000) -eq 0xA0000000) { throw 'ZIP symlink rejected' }
         if ($name.EndsWith('/')) {
-            if (($name -cne 'pal4_inject/' -and $name -cne 'mods/') -or !$expected.ContainsKey("${name}cli.exe")) {
-                throw 'Unexpected ZIP directory'
-            }
+            if (!$directories.ContainsKey($name) -or $entry.Length -ne 0) { throw 'Unexpected ZIP directory' }
             continue
         }
-        if (!$expected.ContainsKey($name) -or $seen.ContainsKey($name)) { throw 'Unexpected or duplicate ZIP entry' }
+        if (!$expected.ContainsKey($name)) { throw 'Unexpected ZIP entry' }
         if ($name.Contains('\') -or $name.Contains(':') -or $name.Contains('..')) { throw 'Invalid ZIP path' }
         if ($entry.Length -ne $expected[$name].size) { throw 'ZIP size mismatch' }
-        if (($entry.ExternalAttributes -band 0xA0000000) -eq 0xA0000000) { throw 'ZIP symlink rejected' }
-        $seen[$name] = $true
+        $fileCount++
     }
-    if ($seen.Count -ne $expected.Count) { throw 'Incomplete update ZIP' }
+    if ($fileCount -ne $expected.Count) { throw 'Incomplete update ZIP' }
     foreach ($entry in $archive.Entries) {
         if ($entry.FullName.EndsWith('/')) { continue }
         if ($spec.schema_version -eq 3 -and $entry.FullName -ceq 'PAL4.exe') {
-            # The same ZIP serves fresh installs and updates. Verify the game
-            # executable without putting it in the update payload.
+            # Verify legacy combined installer ZIPs without updating the game.
             $stream = $entry.Open()
             $sha = [Security.Cryptography.SHA256]::Create()
             try {
@@ -362,7 +371,10 @@ void InstallTransaction(const fs::path& root, const fs::path& stage, const Manif
         std::stable_sort(files.begin(), files.end(), [launcher](const File& a, const File& b) {
             return (a.path == launcher) < (b.path == launcher);
         });
-        for (const auto& file : files) Replace(stage / L"payload" / fs::path(Wide(file.path)), root / fs::path(Wide(file.path)));
+        for (const auto& file : files) {
+            const auto path = fs::path(Wide(file.path));
+            Replace(root, stage / L"payload" / path, root / path);
+        }
         for (const auto& path : manifest.remove) fs::remove(root / fs::path(Wide(path)));
         if (!ownership_paths.empty()) {
             const auto hash = Sha256(root / L"d3d9.dll") + "\n";
@@ -385,7 +397,7 @@ void RollbackTransaction(const fs::path& root, const fs::path& stage) {
         if (file.at("existed").get<bool>()) {
             // An untouched, locked file needs no replacement during rollback.
             if (!fs::exists(root / path) || Sha256(root / path) != Sha256(stage / L"backup" / path))
-                Replace(stage / L"backup" / path, root / path);
+                Replace(root, stage / L"backup" / path, root / path);
         } else {
             fs::remove(root / path);
         }
