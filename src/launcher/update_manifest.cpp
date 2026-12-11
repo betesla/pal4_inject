@@ -100,7 +100,7 @@ bool IsHttpsUrl(const std::string_view url) noexcept {
 Manifest ParseManifest(const std::string_view text) {
     const auto json = Json::parse(text);
     const auto schema = json.at("schema_version").get<unsigned>();
-    Require(schema == 1 || schema == 2, "不支持此更新清单格式。");
+    Require(schema >= 1 && schema <= 3, "不支持此更新清单格式。");
     Require(json.at("channel") == "stable" && json.at("platform") == "win32", "更新渠道或平台不匹配。");
     Manifest result{};
     result.schema_version = schema;
@@ -110,7 +110,7 @@ Manifest ParseManifest(const std::string_view text) {
     result.notes = json.value("notes", std::string{});
     const auto& package = json.at("package");
     result.package_name = package.at("name").get<std::string>();
-    const std::string prefix = schema == 2 ? "PAL4Plus_Host_v" : "PAL4Plus_v";
+    const std::string prefix = schema >= 2 ? "PAL4Plus_Host_v" : "PAL4Plus_v";
     Require(result.package_name == prefix + std::to_string(version.major) + "." +
         std::to_string(version.minor) + "." + std::to_string(version.patch) + "_win32.zip",
         "更新包名称与版本不匹配。");
@@ -118,8 +118,15 @@ Manifest ParseManifest(const std::string_view text) {
     result.package_sha256 = package.at("sha256").get<std::string>();
     Require(result.package_size > 0 && result.package_size <= kMaxPackageBytes && IsHash(result.package_sha256),
         "更新包大小或校验值无效。");
+    if (schema == 3) {
+        const auto& entry = json.at("game_exe");
+        File exe{"PAL4.exe", Size(entry, "size"), entry.at("sha256").get<std::string>()};
+        Require(exe.size > 0 && exe.size <= kMaxInstalledBytes && IsHash(exe.sha256),
+            "安装包附带的游戏程序校验信息无效。");
+        result.game_exe = std::move(exe);
+    }
     std::set<std::string> seen;
-    std::uint64_t total = 0;
+    std::uint64_t total = result.game_exe ? result.game_exe->size : 0;
     bool current_payload = false;
     bool previous_payload = false;
     for (const auto& entry : json.at("files")) {
@@ -134,7 +141,7 @@ Manifest ParseManifest(const std::string_view text) {
             file.path != kLauncherExecutableName && !current_host_path &&
             file.path != "d3d9.dll" && file.path != "pal4_inject/modhost.dll" &&
             file.path != kPreviousHostProxyOwnerPath;
-        Require(schema == 2 ? host_path : legacy_path, "更新清单包含非托管文件。");
+        Require(schema >= 2 ? host_path : legacy_path, "更新清单包含非托管文件。");
         current_payload |= current_host_path;
         previous_payload |= previous_host_path;
         Require(seen.insert(file.path).second, "更新清单包含重复文件。");
@@ -145,7 +152,7 @@ Manifest ParseManifest(const std::string_view text) {
     }
     Require(seen.contains(kLauncherExecutableName) != seen.contains(kPreviousLauncherExecutableName),
         "更新包必须包含一个启动器。");
-    if (schema == 2) {
+    if (schema >= 2) {
         Require(!(current_payload && previous_payload), "宿主更新包不能混用 mods 和 pal4_inject 目录。");
         Require(seen.contains("d3d9.dll") &&
             seen.contains(current_payload ? "mods/modhost.dll" : "pal4_inject/modhost.dll") &&
@@ -191,9 +198,14 @@ Release ParseRelease(const std::string_view text) {
 std::string FormatManifest(const Manifest& manifest) {
     Json files = Json::array();
     for (const auto& file : manifest.files) files.push_back({{"path", file.path}, {"size", file.size}, {"sha256", file.sha256}});
-    return Json{{"schema_version", manifest.schema_version}, {"version", manifest.version}, {"channel", "stable"}, {"platform", "win32"},
+    Json result{{"schema_version", manifest.schema_version}, {"version", manifest.version}, {"channel", "stable"}, {"platform", "win32"},
         {"notes", manifest.notes}, {"package", {{"name", manifest.package_name}, {"size", manifest.package_size},
-        {"sha256", manifest.package_sha256}}}, {"files", files}, {"remove", manifest.remove}}.dump(2);
+        {"sha256", manifest.package_sha256}}}, {"files", files}, {"remove", manifest.remove}};
+    if (manifest.game_exe) {
+        const auto& exe = *manifest.game_exe;
+        result["game_exe"] = {{"size", exe.size}, {"sha256", exe.sha256}};
+    }
+    return result.dump(2);
 }
 
 std::string Sha256(const std::filesystem::path& path) {

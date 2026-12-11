@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -28,6 +29,8 @@ struct Manifest {
     std::vector<File> files;
     std::vector<std::string> remove;
     unsigned schema_version = 1;
+    // Only present in schema 3; verified in the ZIP, never written by the updater.
+    std::optional<File> game_exe;
 };
 
 struct Release {

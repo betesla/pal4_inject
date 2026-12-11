@@ -1,6 +1,6 @@
 # PAL4Mods 命令行
 
-在 PowerShell 中运行游戏目录的 `mods/cli.exe`。第一个参数是 `mod`，第二个参数是游戏的 `PAL4.exe` 路径。图形版的 `PAL4Mods.exe --mod-tool` 也使用同一组命令。首次准备游戏时可先用完整宿主包里的管理器执行 `PAL4Mods.exe --mod-tool <游戏目录>/PAL4.exe provision`；纯宿主可用相同路径执行 `install-proxy`。这两条命令可以向已有原版 `gamedata` 的目录补入缺少的 `PAL4.exe`，不会替换已有的 `PAL4.exe` 或修改 `launch.exe`。脚本可检查退出码，成功为 0，操作失败为 1，参数错误为 2。读取命令输出 UTF-8 JSON，`list` 默认输出简短文本，可加 `--json`。
+在 PowerShell 中运行游戏目录的 `mods/cli.exe`。第一个参数是 `mod`，第二个参数是游戏的 `PAL4.exe` 路径。图形版的 `PAL4Mods.exe --mod-tool` 也使用同一组命令。首次准备游戏时可执行 `PAL4Mods.exe --mod-tool <游戏目录>/PAL4.exe install-proxy`。该命令可以向已有原版 `gamedata` 的目录补入缺少的 `PAL4.exe`，不会替换已有的 `PAL4.exe` 或修改 `launch.exe`。脚本可检查退出码，成功为 0，操作失败为 1，参数错误为 2。读取命令输出 UTF-8 JSON，`list` 默认输出简短文本，可加 `--json`。
 
 ```powershell
 $game = 'I:\Games\original\PAL4.exe'
@@ -13,7 +13,7 @@ $cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
 & $cli mod $game uninstall 'example.demo'
 ```
 
-首次使用标准安装包时，`provision` 和 `launch` 会为受支持的游戏准备随包附带的官方 MOD。新安装默认启用宽屏与 HUD、SDL 手柄。已有游戏状态会保留。命令启用 MOD 或导入含默认启用 MOD 的旧套装时，会自动部署 D3D9 宿主。仅安装为停用状态时，后续启用该 MOD 才会部署。若游戏目录已有第三方 `d3d9.dll`，命令会返回失败并保留现有文件，MOD 启用状态不会改变。需要单独安装纯宿主或进行维护时，可显式运行 `install-proxy`。
+新版宿主不内置 MOD，所有 MOD 独立下载；`provision` 仍识别旧标准包内置的 MOD，已有游戏状态会保留。命令启用 MOD 或导入含默认启用 MOD 的旧套装时，会自动部署 D3D9 宿主。仅安装为停用状态时，后续启用该 MOD 才会部署。若游戏目录已有第三方 `d3d9.dll`，命令会返回失败并保留现有文件，MOD 启用状态不会改变。需要单独部署宿主或进行维护时，可显式运行 `install-proxy`。
 
 普通内容包可以直接导入。首次安装签名包时，先用 `inspect`、`source` 或 `catalog` 查看作者公钥，再用 `--trust-key <公钥>` 确认。后续安装继续校验签名和公钥。卸载前请退出游戏。卸载默认保留设置，`uninstall <ID> --purge` 同时清除设置。改包后可卸载旧包，再装回同一版本测试。
 

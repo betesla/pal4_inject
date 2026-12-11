@@ -294,6 +294,58 @@ void Packages() {
     }
     std::cout<<"Release ZIP, extraction, traversal/duplicate/unlisted rejection passed\n";
 }
+void SingleHostPackage() {
+    Fixture f;
+    auto manifest = HostFixture(f, "mods", true);
+    const auto package_contents = f.stage / "payload";
+    const auto bundled_game = package_contents / "PAL4.exe";
+    Write(bundled_game, "installation-only PAL4.exe");
+    manifest.schema_version = 3;
+    manifest.game_exe = File{"PAL4.exe", fs::file_size(bundled_game), Sha256(bundled_game)};
+
+    const auto update_stage = CreateStage(f.root);
+    const auto zip = update_stage / "package.zip";
+    const auto script = f.root / "single-host-test.ps1";
+    Write(script, "param($Source,$Zip)\n$ErrorActionPreference='Stop'\n"
+        "Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem\n"
+        "$archive = [IO.Compression.ZipFile]::Open($Zip,[IO.Compression.ZipArchiveMode]::Create)\n"
+        "try {\n"
+        "  Get-ChildItem -LiteralPath $Source -File -Recurse | ForEach-Object {\n"
+        "    $name = $_.FullName.Substring($Source.Length+1).Replace('\\','/')\n"
+        "    [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$_.FullName,$name) | Out-Null\n"
+        "  }\n"
+        "} finally { $archive.Dispose() }\n");
+    wchar_t system[MAX_PATH]{};
+    GetSystemDirectoryW(system, MAX_PATH);
+    const auto powershell = fs::path(system) / "WindowsPowerShell/v1.0/powershell.exe";
+    assert(Finish(Spawn(powershell, {L"-NoProfile", L"-ExecutionPolicy", L"Bypass", L"-File",
+        script.wstring(), package_contents.wstring(), zip.wstring()}, f.root)) == 0);
+    manifest.package_size = fs::file_size(zip);
+    manifest.package_sha256 = Sha256(zip);
+    manifest = ParseManifest(FormatManifest(manifest));
+    auto editable = Json::parse(FormatManifest(manifest));
+    editable.erase("game_exe");
+    Reject([&] { ParseManifest(editable.dump()); });
+    editable = Json::parse(FormatManifest(manifest));
+    editable["files"].push_back({{"path", "PAL4.exe"},
+        {"size", manifest.game_exe->size}, {"sha256", manifest.game_exe->sha256}});
+    Reject([&] { ParseManifest(editable.dump()); });
+
+    const auto corrupt_stage = CreateStage(f.root);
+    fs::copy_file(zip, corrupt_stage / "package.zip");
+    auto corrupt = manifest;
+    corrupt.game_exe->sha256 = std::string(64, '0');
+    Reject([&] { ExtractPackage(corrupt_stage, corrupt, [] { return false; }); });
+    assert(!fs::exists(corrupt_stage / "payload/PAL4.exe"));
+
+    ExtractPackage(update_stage, manifest, [] { return false; });
+    assert(!fs::exists(update_stage / "payload/PAL4.exe"));
+    InstallTransaction(f.root, update_stage, manifest);
+    assert(Read(f.root / "PAL4Mods.exe") == "host PAL4Mods.exe");
+    assert(Read(f.root / "PAL4.exe") == "old PAL4.exe");
+    f.UserData();
+    std::cout << "Single installer ZIP updates host without extracting or replacing PAL4.exe\n";
+}
 void Helpers() {
     RequireAvailableSpace(20, 20);
     try {
@@ -427,10 +479,10 @@ void NetworkPolicy() {
     const std::string gitee = "https://gitee.com/api/v5/repos/betesla/pal4_inject/releases/latest";
     const std::string github = "https://api.github.com/repos/betesla/pal4_inject/releases/latest";
     Fixture f;
-    const auto release = [&](const std::string& version, const std::string& origin) {
+    const auto release = [&](const Manifest& manifest, const std::string& version, const std::string& origin) {
         return Json{{"tag_name", version}, {"assets", Json::array({
             {{"name", "update.json"}, {"browser_download_url", origin + "/update.json"}},
-            {{"name", f.manifest.package_name}, {"browser_download_url", origin + "/package.zip"}}
+            {{"name", manifest.package_name}, {"browser_download_url", origin + "/package.zip"}}
         })}}.dump();
     };
     {
@@ -440,30 +492,47 @@ void NetworkPolicy() {
     }
     {
         auto transport = std::make_unique<FakeTransport>();
-        transport->pages[github] = release("v9.0.0", "https://github.test");
+        transport->pages[github] = release(f.manifest, "v9.0.0", "https://github.test");
         transport->pages["https://github.test/update.json"] = FormatManifest(f.manifest);
         Client client(f.root, "0.2.2", std::move(transport));
         assert(WaitClient(client).version == "9.0.0");
     }
     {
         auto transport = std::make_unique<FakeTransport>();
-        transport->pages[gitee] = release("v10.0.0", "https://gitee.test");
+        transport->pages[gitee] = release(f.manifest, "v10.0.0", "https://gitee.test");
         transport->pages["https://gitee.test/update.json"] = FormatManifest(f.manifest);
         Client client(f.root, "0.2.2", std::move(transport));
         assert(WaitClient(client).phase == Phase::idle);
     }
     {
         auto transport = std::make_unique<FakeTransport>();
-        transport->pages[gitee] = release("v9.0.0", "https://gitee.test");
+        transport->pages[gitee] = release(f.manifest, "v9.0.0", "https://gitee.test");
         transport->pages["https://gitee.test/update.json"] = FormatManifest(f.manifest);
         Client client(f.root, "10.0.0", std::move(transport));
         assert(WaitClient(client).phase == Phase::idle);
     }
     {
         auto transport = std::make_unique<FakeTransport>();
+        transport->pages[gitee] = release(f.manifest, "v9.0.0", "https://gitee.test");
+        transport->pages["https://gitee.test/update.json"] = FormatManifest(f.manifest);
+        Fixture host_fixture;
+        auto host = HostFixture(host_fixture, "mods", true);
+        host.schema_version = 3;
+        host.version = "8.0.0";
+        host.package_name = "PAL4Plus_Host_v8.0.0_win32.zip";
+        host.game_exe = File{"PAL4.exe", fs::file_size(f.root / "PAL4.exe"), Sha256(f.root / "PAL4.exe")};
+        transport->pages[github] = release(host, "v8.0.0", "https://github.test");
+        transport->pages["https://github.test/update.json"] = FormatManifest(host);
+
+        Client client(f.root, "0.3.9", std::move(transport));
+        const auto status = WaitClient(client);
+        assert(status.phase == Phase::available && status.version == "8.0.0");
+    }
+    {
+        auto transport = std::make_unique<FakeTransport>();
         auto* mock = transport.get();
-        transport->pages[gitee] = release("v9.0.0", "https://gitee.test");
-        transport->pages[github] = release("v9.0.0", "https://github.test");
+        transport->pages[gitee] = release(f.manifest, "v9.0.0", "https://gitee.test");
+        transport->pages[github] = release(f.manifest, "v9.0.0", "https://github.test");
         transport->pages["https://gitee.test/update.json"] = FormatManifest(f.manifest);
         transport->pages["https://github.test/update.json"] = FormatManifest(f.manifest);
         Client client(f.root, "0.2.2", std::move(transport));
@@ -487,6 +556,6 @@ int wmain(int argc,wchar_t** argv) {
     _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
     std::cout << std::unitbuf;
     if(argc==3 && std::wstring_view(argv[1])==L"--apply-update") return RunInstaller(argv[2],[](const auto&){});
-    try { Parsing(); Transactions(); HostTransactions(); Packages(); Helpers(); NetworkPolicy(); std::cout<<"All updater checks passed\n"; }
+    try { Parsing(); Transactions(); HostTransactions(); Packages(); SingleHostPackage(); Helpers(); NetworkPolicy(); std::cout<<"All updater checks passed\n"; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

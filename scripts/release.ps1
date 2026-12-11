@@ -484,28 +484,60 @@ function Get-ModHostReleaseAssets {
 
     $root = (Resolve-Path -LiteralPath $Directory).Path
     $hostName = "PAL4Plus_Host_${Version}_win32.zip"
-    $files = @(
+    $assets = @(
         (Join-Path $root $hostName)
-        (Join-Path $root "PAL4Plus_Standard_Host_${Version}_win32.zip")
-        (Join-Path $root "PAL4Plus_Pure_Host_${Version}_win32.zip")
-        (Join-Path $root "PAL4Plus_MOD_SDK_${Version}.zip")
         (Join-Path $root "host-update/update.json")
     )
-    foreach ($file in $files) {
+    foreach ($file in $assets) {
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
             throw "Missing prepared release asset: $file"
         }
     }
-    $manifest = Get-Content -LiteralPath $files[-1] -Raw -Encoding UTF8 | ConvertFrom-Json
-    $hostPackage = Get-Item -LiteralPath $files[0]
-    if ($manifest.schema_version -ne 2 -or $manifest.version -ne $Version.Substring(1) -or
-        $manifest.files.path -cnotcontains 'PAL4Mods.exe' -or $manifest.files.path -ccontains $LegacyLauncherExeName -or
-        $manifest.files.path -cnotcontains 'mods/modhost.dll' -or $manifest.files.path -cnotcontains 'mods/cli.exe' -or
+    $manifest = Get-Content -LiteralPath $assets[-1] -Raw -Encoding UTF8 | ConvertFrom-Json
+    $hostPackage = Get-Item -LiteralPath $assets[0]
+    $requiredPaths = @('PAL4Mods.exe', 'd3d9.dll', 'mods/modhost.dll', 'mods/cli.exe',
+        'mods/THIRD_PARTY_NOTICES.txt', 'mods/proxy-owner')
+    $manifestFiles = @($manifest.files)
+    if ($manifest.schema_version -ne 3 -or $manifest.version -ne $Version.Substring(1) -or
+        $manifest.channel -cne 'stable' -or $manifest.platform -cne 'win32' -or
+        $manifestFiles.Count -ne $requiredPaths.Count -or
+        @($requiredPaths | Where-Object { $manifestFiles.path -cnotcontains $_ }).Count -ne 0 -or
+        $manifest.game_exe.size -ne 5406720 -or
+        $manifest.game_exe.sha256 -cne '9b7f7824b47cb6a06893a544323bb4f9692a79321a052aeabb341ce4035f88c3' -or
         $manifest.package.name -cne $hostName -or $manifest.package.size -ne $hostPackage.Length -or
         (Get-FileHash -LiteralPath $hostPackage.FullName -Algorithm SHA256).Hash -ne $manifest.package.sha256) {
         throw "The prepared host package does not match its update manifest."
     }
-    $files
+
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($hostPackage.FullName)
+    try {
+        $gameExe = [PSCustomObject]@{
+            path = 'PAL4.exe'
+            size = $manifest.game_exe.size
+            sha256 = $manifest.game_exe.sha256
+        }
+        if ($archive.Entries.Count -ne ($manifestFiles.Count + 1)) {
+            throw "The host ZIP must contain only the managed host files and PAL4.exe."
+        }
+        foreach ($file in ($manifestFiles + $gameExe)) {
+            $entry = $archive.GetEntry($file.path)
+            if (-not $entry -or $entry.Length -ne $file.size) {
+                throw "Missing or incorrectly sized host ZIP entry: $($file.path)"
+            }
+            $stream = $entry.Open()
+            try {
+                if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ne $file.sha256) {
+                    throw "Incorrect host ZIP entry hash: $($file.path)"
+                }
+            } finally {
+                $stream.Dispose()
+            }
+        }
+    } finally {
+        $archive.Dispose()
+    }
+    $assets
 }
 
 $repoRoot = Resolve-RepoRoot
@@ -526,7 +558,7 @@ $ReleaseTitle = if ($modHostRelease) { "PAL4Mods $Version" } else { "$ProductNam
 $buildPath = Join-Path $repoRoot $BuildDir
 if ($modHostRelease) {
     if (-not $PreparedPackageDirectory) {
-        throw "Build the 0.3+ packages with scripts/package-mod-host.ps1 and pass their directory as -PreparedPackageDirectory."
+        throw "Build the host ZIP with scripts/package-mod-host.ps1 and pass its directory as -PreparedPackageDirectory."
     }
     if (-not $SkipTests) {
         Invoke-Checked -FilePath "ctest" -Arguments @("-C", $Configuration, "--output-on-failure") -WorkingDirectory $buildPath

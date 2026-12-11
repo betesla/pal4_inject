@@ -136,6 +136,7 @@ try {
 $spec = Get-Content -LiteralPath $Manifest -Raw -Encoding UTF8 | ConvertFrom-Json
 $expected = @{}
 foreach ($file in $spec.files) { $expected[$file.path] = $file }
+if ($spec.schema_version -eq 3) { $expected['PAL4.exe'] = $spec.game_exe }
 $archive = [IO.Compression.ZipFile]::OpenRead($Package)
 try {
     $seen = @{}
@@ -156,6 +157,20 @@ try {
     if ($seen.Count -ne $expected.Count) { throw 'Incomplete update ZIP' }
     foreach ($entry in $archive.Entries) {
         if ($entry.FullName.EndsWith('/')) { continue }
+        if ($spec.schema_version -eq 3 -and $entry.FullName -ceq 'PAL4.exe') {
+            # The same ZIP serves fresh installs and updates. Verify the game
+            # executable without putting it in the update payload.
+            $stream = $entry.Open()
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try {
+                $hash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
+                if ($hash -cne $spec.game_exe.sha256) { throw 'Game executable SHA-256 mismatch' }
+            } finally {
+                $sha.Dispose()
+                $stream.Dispose()
+            }
+            continue
+        }
         $target = Join-Path $Destination $entry.FullName
         [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
         [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $false)
@@ -302,7 +317,7 @@ void InstallTransaction(const fs::path& root, const fs::path& stage, const Manif
     std::vector<std::string> paths = manifest.remove;
     for (const auto& file : manifest.files) paths.push_back(file.path);
     std::vector<std::string_view> ownership_paths;
-    if (manifest.schema_version == 2) {
+    if (manifest.schema_version >= 2) {
         const auto proxy = root / L"d3d9.dll";
         const auto current_owner = root / fs::path(Wide(kHostProxyOwnerPath));
         CheckPath(root, proxy);

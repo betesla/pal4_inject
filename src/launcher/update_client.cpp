@@ -173,7 +173,7 @@ struct Client::Impl {
                 auto candidate = ParseManifest(http->Get(release.manifest_url));
                 Version current{};
                 if (ParseVersion(installed, &current) && current >= Version{0, 3, 0} &&
-                    candidate.schema_version != 2) {
+                    candidate.schema_version == 1) {
                     continue;
                 }
 
