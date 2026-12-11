@@ -31,6 +31,7 @@
 #include <wrl/client.h>
 
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "update_arrow_button.h"
 #include "../mods/game_profile.h"
 #include "../mods/catalog_urls.h"
@@ -794,6 +795,42 @@ void DownloadCatalogMod(ModsPage& page, ImGuiID anchor, const CatalogEntry& entr
     });
 }
 
+void DrawCatalogDescription(std::string_view description) {
+    if (description.empty()) return;
+
+    std::string one_line;
+    auto preview = description;
+    if (description.find_first_of("\r\n") != std::string_view::npos) {
+        one_line.reserve(description.size());
+        for (auto it = description.begin(); it != description.end(); ++it) {
+            if (*it == '\r' && it + 1 != description.end() && it[1] == '\n') continue;
+            one_line.push_back(*it == '\r' || *it == '\n' ? ' ' : *it);
+        }
+        preview = one_line;
+    }
+
+    const auto* preview_end = preview.data() + preview.size();
+    const ImVec2 text_size = ImGui::CalcTextSize(preview.data(), preview_end);
+    const float width = std::min(text_size.x, ImGui::GetContentRegionAvail().x);
+    if (width <= 0.0F) return;
+
+    const ImVec2 start = ImGui::GetCursorScreenPos();
+    const float height = ImGui::GetTextLineHeight();
+    ImGui::Dummy(ImVec2(width, height));
+    if (!ImGui::IsItemVisible()) return;
+
+    const ImVec2 end(start.x + width, start.y + height);
+    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), start, end, end.x,
+        preview.data(), preview_end, &text_size);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_NoNavOverride) &&
+        ImGui::BeginTooltip()) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 28.0F);
+        ImGui::TextUnformatted(description.data(), description.data() + description.size());
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+}
+
 void DrawCatalogRow(ModsPage& page, const CatalogEntry& entry) {
     ImGui::PushID(entry.id.c_str());
     ImGui::TableNextRow();
@@ -802,8 +839,7 @@ void DrawCatalogRow(ModsPage& page, const CatalogEntry& entry) {
     DrawCatalogReleaseColumns(page, entry);
     ImGui::TableSetColumnIndex(3);
     DrawAuthor(entry.author, entry.homepage);
-    ImGui::TableSetColumnIndex(4);
-    if (!entry.description.empty()) ImGui::TextWrapped("%s", entry.description.c_str());
+    if (ImGui::TableSetColumnIndex(4)) DrawCatalogDescription(entry.description);
     ImGui::TableSetColumnIndex(5);
     const auto installed = std::find_if(page.installed.cbegin(), page.installed.cend(),
         [&](const auto& mod) { return mod.manifest.id == entry.id; });
