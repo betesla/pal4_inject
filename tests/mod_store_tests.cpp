@@ -688,6 +688,112 @@ void TestSignature() {
     Check(store.List()[0].manifest.version == "1.0.0", "signed update rollback failed");
 }
 
+void TestFederatedCatalog() {
+    Fixture fixture;
+    const auto transport = std::make_shared<Offline>();
+    mods::Store store(fixture.root, transport);
+    AuthorKey author, other_key;
+    const auto author_key = author.Public();
+    const auto rotated_key = other_key.Public();
+    const std::string central_url = "https://directory.invalid/catalog.json";
+    const std::string author_url = "https://author.invalid/catalog.json";
+    const std::string author_homepage = "https://author.invalid/";
+    const std::string offline_url = "https://offline.invalid/catalog.json";
+    const std::string invalid_url = "https://invalid.invalid/catalog.json";
+    const std::string overlap_url = "https://overlap.invalid/catalog.json";
+    const std::string update_url = "https://author.invalid/new-update.json";
+    const std::string download_url = "https://author.invalid/new.zip";
+    const auto catalog = [](Json entries) {
+        return Json{{"schema", 1}, {"entries", std::move(entries)}};
+    };
+    const auto registration = [](const std::string& id, const std::string& prefix,
+                                  const std::string& url, const std::string& key) {
+        return Json{{"id", id}, {"name", "Enrolled author"}, {"catalog_url", url},
+                    {"prefixes", Json::array({prefix})}, {"public_key", key}};
+    };
+    const Json legacy = {{"id", "artist.featured"}, {"name", "Central listing"},
+                         {"update_url", "https://directory.invalid/featured.json"}};
+    const auto extension = [&](const std::string& id) {
+        return Json{{"id", id}, {"update_url", update_url}, {"author", "Self declared"}};
+    };
+    auto healthy = registration("artist", "artist.", author_url, author_key);
+    healthy["homepage"] = author_homepage;
+    auto central = catalog(Json::array({legacy}));
+    central["authors"] = Json::array({
+        registration("offline", "offline.", offline_url, rotated_key),
+        registration("invalid", "invalid.", invalid_url, rotated_key),
+        healthy,
+        registration("overlap", "artist.sub.", overlap_url, rotated_key),
+    });
+    transport->documents[central_url] = central.dump();
+    transport->documents[author_url] = catalog(Json::array({extension("artist.featured")})).dump();
+    transport->documents[invalid_url] =
+        catalog(Json::array({extension("invalid.valid"), extension("artist.escape")})).dump();
+    transport->documents[overlap_url] = catalog(Json::array({extension("artist.sub.stolen")})).dump();
+
+    std::vector<std::string> warnings;
+    auto entries = store.ReadCatalog(central_url, &warnings);
+    Check(entries.size() == 1 && entries[0].name == "Central listing" && !warnings.empty(),
+        "central entry lost or a dead, foreign, or overlapping author catalog was accepted");
+
+    auto fresh_entry = extension("artist.new");
+    fresh_entry["description"] = "New author-published MOD";
+    transport->documents[author_url] =
+        catalog(Json::array({extension("artist.featured"), fresh_entry})).dump();
+    auto wrong_key = extension("invalid.wrongkey");
+    wrong_key["public_key"] = author_key;
+    transport->documents[invalid_url] =
+        catalog(Json::array({extension("invalid.valid"), wrong_key})).dump();
+    warnings.clear();
+    entries = store.ReadCatalog(central_url, &warnings);
+    Check(entries.size() == 2 && !warnings.empty(), "author publication required editing the central catalog");
+    const auto fresh = std::find_if(entries.begin(), entries.end(), [](const auto& entry) {
+        return entry.id == "artist.new";
+    });
+    Check(fresh != entries.end() && fresh->public_key == author_key && fresh->author == "Enrolled author" &&
+          fresh->homepage == author_homepage && fresh->description == "New author-published MOD",
+          "federated entry lost its central identity or author-supplied description");
+
+    auto manifest = Document("artist.new");
+    manifest["public_key"] = author_key;
+    const auto package = fixture.root / L"author-new.zip";
+    const auto raw_manifest = manifest.dump();
+    Write(package, Zip({{"mod.json", raw_manifest}, {"mod.sig", author.Sign(raw_manifest)}}));
+    const auto release = Json{{"schema", 1}, {"id", "artist.new"}, {"version", "1.0.0"},
+        {"public_key", author_key}, {"url", download_url}, {"size", fs::file_size(package)},
+        {"sha256", updater::Sha256(package)}}.dump();
+    transport->documents[update_url] = release;
+    transport->documents[update_url + ".sig"] = other_key.Sign(release);
+    Rejects([&] { store.ReadCatalogUpdate(*fresh); }, "federated MOD accepted a release signed by another author");
+    transport->documents[update_url + ".sig"] = author.Sign(release);
+    transport->downloads[download_url] = package;
+    store.InstallFromCatalog(*fresh, true);
+    const auto installed = store.List();
+    Check(installed.size() == 1 && installed[0].manifest.id == "artist.new" &&
+          installed[0].manifest.public_key == author_key && installed[0].update_source == update_url,
+          "federated MOD installation did not bind the enrolled key and release feed");
+
+    transport->documents.erase(author_url);
+    warnings.clear();
+    mods::Store reopened(fixture.root, transport);
+    entries = reopened.ReadCatalog(central_url, &warnings);
+    Check(entries.size() == 2 && !warnings.empty(),
+        "author outage did not retain the last valid catalog with a warning");
+    central["authors"][2]["catalog_url"] = "https://author.invalid/moved.json";
+    transport->documents[central_url] = central.dump();
+    Check(reopened.ReadCatalog(central_url).size() == 1, "stale author cache survived a catalog URL change");
+
+    central["authors"][2] = healthy;
+    transport->documents[central_url] = central.dump();
+    transport->documents[author_url] = catalog(Json::array({fresh_entry})).dump();
+    Check(reopened.ReadCatalog(central_url).size() == 2, "restored author catalog was not picked up");
+
+    transport->documents.erase(author_url);
+    central["authors"][2]["public_key"] = rotated_key;
+    transport->documents[central_url] = central.dump();
+    Check(reopened.ReadCatalog(central_url).size() == 1, "stale author cache survived key rotation");
+}
+
 void TestOfficialBundleApproval() {
     Fixture fixture;
     mods::Store store(fixture.root);
@@ -969,6 +1075,7 @@ int main(int argc, char** argv) {
         TestDeclaredConflicts();
         TestRequiredHooks();
         TestSignature();
+        TestFederatedCatalog();
         TestOfficialBundleApproval();
         TestWidescreenProviderSelection();
         TestOfficialCsResources();

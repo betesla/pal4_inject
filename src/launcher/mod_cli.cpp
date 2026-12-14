@@ -206,8 +206,10 @@ bool RunStoreCommand(mods::Store& store, const fs::path& game_root, std::string_
             return true;
         }
         if (command == L"install-catalog" && (args.size() == 1 || args.size() == 2)) {
+            std::vector<std::string> warnings;
             const auto catalog = store.ReadCatalog(args.size() == 2
-                ? update::Utf8(args[1]) : mods::kOfficialCatalogUrl);
+                ? update::Utf8(args[1]) : mods::kOfficialCatalogUrl, &warnings);
+            for (const auto& warning : warnings) std::cerr << warning << '\n';
             const auto id = update::Utf8(args[0]);
             const auto found = std::find_if(catalog.begin(), catalog.end(),
                 [&](const auto& item) { return item.id == id; });
@@ -260,7 +262,10 @@ bool RunStoreCommand(mods::Store& store, const fs::path& game_root, std::string_
     }
     if (command == L"catalog" && args.size() <= 1) {
         Json result = Json::array();
-        for (const auto& item : store.ReadCatalog(args.empty() ? mods::kOfficialCatalogUrl : update::Utf8(args[0]))) {
+        std::vector<std::string> warnings;
+        const auto entries = store.ReadCatalog(args.empty() ? mods::kOfficialCatalogUrl : update::Utf8(args[0]), &warnings);
+        for (const auto& warning : warnings) std::cerr << warning << '\n';
+        for (const auto& item : entries) {
             result.push_back(CatalogJson(item));
         }
         PrintJson(result);

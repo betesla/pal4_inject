@@ -58,6 +58,7 @@ using pal4::mods::kOfficialCatalogUrl;
 
 struct OfficialCatalog {
     std::optional<std::vector<CatalogEntry>> entries;
+    std::vector<std::string> warnings;
     std::string error;
 };
 
@@ -115,6 +116,7 @@ struct JobResult {
     std::filesystem::path selected_executable;
     std::optional<std::unordered_map<std::string, Update>> updates;
     std::optional<std::vector<CatalogEntry>> catalog;
+    std::vector<std::string> catalog_warnings;
     std::optional<CatalogEntry> source;
     std::optional<LocalMods> local;
     std::optional<GameFile> game;
@@ -179,6 +181,7 @@ struct ModsPage {
     std::array<char, 512> resource_query{};
     std::unordered_map<std::string, Update> updates;
     std::vector<CatalogEntry> catalog;
+    std::vector<std::string> catalog_warnings;
     std::optional<CatalogEntry> author_source;
     OfficialCatalog official;
     CatalogReleases catalog_releases;
@@ -378,7 +381,10 @@ void CollectJob(ModsPage& page, std::filesystem::path& target) {
     const bool install_finished = static_cast<bool>(std::exchange(page.transfer, nullptr));
     if (page.executable != target) return;
     if (page.job_kind == JobKind::official_catalog) {
-        if (result.catalog) page.official.entries = std::move(result.catalog);
+        if (result.catalog) {
+            page.official.entries = std::move(result.catalog);
+            page.official.warnings = std::move(result.catalog_warnings);
+        }
         page.official.error = std::move(result.error);
         return;
     }
@@ -410,7 +416,10 @@ void CollectJob(ModsPage& page, std::filesystem::path& target) {
     }
     if (result.updates) page.updates = std::move(*result.updates);
     if (!result.erase_update.empty()) page.updates.erase(result.erase_update);
-    if (result.catalog) page.catalog = std::move(*result.catalog);
+    if (result.catalog) {
+        page.catalog = std::move(*result.catalog);
+        page.catalog_warnings = std::move(result.catalog_warnings);
+    }
     if (result.source) page.author_source = std::move(*result.source);
     if (result.recheck_updates) page.check_after = Clock::now();
     auto& message = install_finished ? page.install_feedback->message : page.message;
@@ -894,9 +903,15 @@ void RefreshOfficialCatalog(ModsPage& page) {
     page.catalog_releases.values.clear();
     BeginJob(page, JobKind::official_catalog, nullptr, [](Store& store) {
         JobResult result;
-        result.catalog = store.ReadCatalog(kOfficialCatalogUrl);
+        result.catalog = store.ReadCatalog(kOfficialCatalogUrl, &result.catalog_warnings);
         return result;
     });
+}
+
+void DrawCatalogWarnings(const std::vector<std::string>& warnings) {
+    if (warnings.empty() || !ImGui::TreeNode("部分目录来源未能刷新")) return;
+    for (const auto& warning : warnings) ImGui::TextWrapped("%s", warning.c_str());
+    ImGui::TreePop();
 }
 
 void DrawOfficialCatalog(ModsPage& page) {
@@ -920,6 +935,7 @@ void DrawOfficialCatalog(ModsPage& page) {
     }
     if (catalog.entries) {
         ImGui::Text("官方目录 · %zu 个 MOD", catalog.entries->size());
+        DrawCatalogWarnings(catalog.warnings);
         DrawCatalogEntries(page, "official_catalog", *catalog.entries);
     }
 }
@@ -943,7 +959,7 @@ void DrawOtherSources(ModsPage& page) {
         page.catalog_releases.values.clear();
         BeginJob(page, JobKind::operation, "正在读取自定义目录…", [url = std::string(page.catalog_url.data())](Store& store) {
             JobResult result;
-            result.catalog = store.ReadCatalog(url);
+            result.catalog = store.ReadCatalog(url, &result.catalog_warnings);
             result.message = "已读取 " + std::to_string(result.catalog->size()) + " 个目录条目";
             return result;
         });
@@ -961,6 +977,7 @@ void DrawOtherSources(ModsPage& page) {
         });
     }
     ImGui::EndDisabled();
+    DrawCatalogWarnings(page.catalog_warnings);
     if (page.author_source || !page.catalog.empty()) {
         DrawCatalogEntries(page, "other_catalog", page.catalog, page.author_source ? &*page.author_source : nullptr);
     }

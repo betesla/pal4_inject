@@ -148,7 +148,9 @@ public:
     std::optional<Update> CheckUpdate(std::string_view id) const;
     void InstallUpdate(const Update& update, const TransferProgress& progress = {});
     void SetUpdateSource(std::string_view id, std::string_view https_url);
-    std::vector<CatalogEntry> ReadCatalog(std::string_view https_url) const;
+    // Optional diagnostics for skipped author sources and cached responses.
+    std::vector<CatalogEntry> ReadCatalog(std::string_view https_url,
+                                          std::vector<std::string>* warnings = nullptr) const;
     Update ReadCatalogUpdate(const CatalogEntry& entry) const;
     CatalogEntry InspectSource(std::string_view https_url) const;
     void InstallFromCatalog(const CatalogEntry& entry, bool trust_new_native_key = false,

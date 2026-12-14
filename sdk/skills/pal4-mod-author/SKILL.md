@@ -1,6 +1,6 @@
 ---
 name: pal4-mod-author
-description: Develop, verify, sign, publish, troubleshoot, or prepare catalog submissions for PAL4Plus MODs. Use for content overlays, Win32 x86 plugins using the public PAL4Mods C ABI, declarative settings panels, dependencies, widescreen providers, Bink videos, and original-game validation.
+description: Develop, verify, sign, publish, troubleshoot, or enroll authors and maintain their delegated catalogs for PAL4Plus MODs. Use for content overlays, Win32 x86 plugins using the public PAL4Mods C ABI, declarative settings panels, dependencies, widescreen providers, Bink videos, and original-game validation.
 ---
 
 # PAL4Plus MOD 开发、验证与发布
@@ -125,14 +125,14 @@ Copy-Item .\my-plugin\build\Release\p4mod_panel.dll .\my-plugin\files\bin\
 
 此命令对应 `init panel` 模板，其 `mod.json` 的 `entry` 为 `bin/p4mod_panel.dll`。若使用 `init native`，应复制 `p4mod_native.dll` 并使 `entry` 与其一致。
 
-首次为新 MOD 生成密钥时，把密钥放在工程和 `files/` 之外。先创建父目录；`keygen` 不会替作者创建密钥目录：
+首次为作者生成签名密钥时，把密钥放在工程和 `files/` 之外。先创建父目录；`keygen` 不会替作者创建密钥目录：
 
 ```powershell
 New-Item -ItemType Directory -Force .\private, .\artifacts | Out-Null
 python tools/p4mod.py keygen .\private\author.p4key
 ```
 
-命令仅在目标文件不存在时创建密钥并打印公钥。原 MOD 后续版本沿用原私钥；不要为同一 ID 每次重新 keygen。私钥仅用于本机签名，绝不能放入版本库、`files/`、ZIP、Issue、日志或聊天。签名原生包必须有公钥和签名；内容包可以不签名，但一旦签名，后续版本就必须沿用该身份。
+命令仅在目标文件不存在时创建密钥并打印公钥。同一 MOD 的后续版本沿用原私钥；作者自助目录中的新 MOD 也要使用入驻时登记的密钥。私钥仅用于本机签名，绝不能放入版本库、`files/`、ZIP、Issue、日志或聊天。签名原生包必须有公钥和签名；内容包可以不签名，但一旦签名，后续版本就必须沿用该身份。
 
 打包时把所有运行文件放在 `files/`，并将 ZIP 放在该目录之外：
 
@@ -144,7 +144,7 @@ python tools/p4mod.py pack .\my-plugin\mod.json `
 python tools/p4mod.py inspect .\artifacts\my-plugin-1.0.0.p4mod.zip
 ```
 
-未签名的内容包可省略 `--private-key`。`inspect` 检查包路径、大小、哈希、文件列表及签名；它不验证游戏内效果。准备 HTTPS 更新时，包和更新清单必须发布到稳定 URL：
+仅用于本地导入或其他允许无签名来源的内容包可省略 `--private-key`；作者自助目录内的内容包也必须签名。`inspect` 检查包路径、大小、哈希、文件列表及签名；它不验证游戏内效果。准备 HTTPS 更新时，包和更新清单必须发布到稳定 URL：
 
 ```powershell
 python tools/p4mod.py feed .\artifacts\my-plugin-1.0.0.p4mod.zip `
@@ -171,9 +171,16 @@ $cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
 
 只有首次安装签名包需要确认作者公钥；用 `inspect` 对照公钥后再加 `--trust-key`。无签名内容包省略该参数。测试完毕通过 `disable` / `uninstall` 单独清理测试包，游戏目录和数据仍保持隔离。
 
-投稿只核对包格式、分发、校验和管理器能否安装；官方目录收录不代表游戏内效果或兼容性通过官方验收。作者须自行实测效果、如实说明兼容范围和已知问题，并维护后续版本。
-
 每次实机验证都记录：游戏 EXE 指纹、宿主/SDK 版本、MOD ID 与版本、启用/优先级、实际进入的场景或影片、结果和相关日志。检查 `<游戏目录>/mods/mod_host.log` 中宿主和插件注册信息；内容覆盖检查 `mods/loose_file_load.log`；依赖问题可查看管理器提示或 CLI `dependency_issue`。UI、hook 安装或媒体播放需要真实游戏验证，不能用 `pack` / `inspect` 结果替代。
+
+## 作者入驻与自助发布
+
+1. 作者只需[申请入驻](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml)一次，登记作者 ID、显示名、主页、作者目录 HTTPS 直链、以句点结尾的 MOD ID 前缀及签名公钥。不得提交私钥。
+2. 向已登记的 HTTPS 地址发布 UTF-8 作者目录。格式为 `{"schema":1,"entries":[...]}`；每项填写 `id`、`name`、`description`、`update_url`，可加 `version` 和 `homepage`。ID 必须属于登记的前缀，更新地址须是无需登录的 HTTPS 直链；不要在作者目录重复填写作者身份或公钥。目录 JSON 不需要签名。
+3. 发布签名 ZIP 和稳定地址上的 `update.json`、`update.json.sig`，三者对应同一个 MOD；原生包、内容包均用登记的作者私钥签名。先自测，再把条目加到自己的目录，后续新 MOD 不用逐项提 Issue。
+4. 更新时递增版本，保持 ID、公钥和单项更新地址不变，发布新 ZIP、更新清单及其签名；填了目录展示版本的也要同步修改。下架从自己的目录移除条目，不会卸载玩家已安装的 MOD。更换登记目录地址、前缀或公钥时联系目录维护者。
+
+目录收录不代表官方验收。作者自行负责游戏内验证，并在发布页说明支持版本、已知问题以及分发许可。完整示例见[作者指南](https://github.com/betesla/pal4_inject/blob/main/docs/mod_author_guide.md#作者入驻与自助发布)。
 
 ## 代码与资源参考
 
