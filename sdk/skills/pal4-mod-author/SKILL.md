@@ -175,12 +175,14 @@ $cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
 
 ## 作者入驻与自助发布
 
+### 新作者：首次入驻
+
 1. 作者只需[申请入驻](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml)一次，登记作者 ID、显示名、主页、作者目录 HTTPS 直链、以句点结尾的 MOD ID 前缀及签名公钥。不得提交私钥。
 2. 向已登记的 HTTPS 地址发布 UTF-8 作者目录。格式为 `{"schema":1,"entries":[...]}`；每项填写 `id`、`name`、`description`、`update_url`，建议加 `version` 和 `size`（下载 ZIP 的正整数总字节数，可从 `update.json` 复制），以免管理器逐条查询大小；`homepage` 可选。ID 必须属于登记的前缀，更新地址须是无需登录的 HTTPS 直链；不要在作者目录重复填写作者身份或公钥。目录 JSON 不需要签名。
 3. 发布签名 ZIP 和稳定地址上的 `update.json`、`update.json.sig`，三者对应同一个 MOD；原生包、内容包均用登记的作者私钥签名。先自测，再把条目加到自己的目录，后续新 MOD 不用逐项提 Issue。
 4. 更新时递增版本，保持 ID、公钥和单项更新地址不变，发布新 ZIP、更新清单及其签名；同时更新作者目录中的 `version` 和 `size`。下架从自己的目录移除条目，不会卸载玩家已安装的 MOD。更换登记目录地址、前缀或公钥时联系目录维护者。
 
-作者目录示例（替换域名、ID、版本号及 ZIP 字节数）：
+作者目录示例（假设登记的前缀为 `author.`；替换域名、ID、版本号及 ZIP 字节数）：
 
 ```json
 {
@@ -198,7 +200,12 @@ $cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
 }
 ```
 
-迁移已有平铺 MOD 时，可对照[北风7P 的作者目录](https://gitee.com/betesla/pal4plus-mods/raw/host-v2/author-catalog.json)与[中央目录](https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog-v2.json)。先列齐要保留的同前缀、同公钥 MOD，再请维护者在中央 `authors` 中把对应作者的 `migrate_legacy` 设为 `true`（默认 `false`）。新版成功读取有效作者目录（在线或匹配缓存）后才接管这些 MOD，未列出的接管条目视为下架；读取失败且无可用缓存时保留旧条目。中央 `entries` 要留给仍读取平铺目录的 0.3.10。
+### 已收录作者：接管既有 MOD
+
+1. 把要接管的 MOD 加入作者目录，沿用原 MOD ID、签名公钥、更新地址及已有签名 ZIP；迁移本身无需重打或重签。可参考[北风7P 的作者目录](https://gitee.com/betesla/pal4plus-mods/raw/host-v2/author-catalog.json)。
+2. 在入驻表单的「要迁移的已收录 MOD」或原入驻 Issue 附上逐项的 MOD ID、公钥和更新清单 URL。同一前缀用了多把公钥时，先接管与入驻公钥匹配的 MOD；其他仍保留为中央单项条目，不要更换已安装 MOD 的旧密钥。
+3. PAL4Mods 0.3.11 读取 `mod-catalog` 分支的 [`catalog-v3.json`](https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog-v3.json)，格式仍是 `schema: 1`。维护者核对目录、ID、公钥、更新地址及签名前，旧条目仍在 v3 的 `entries`；校验通过才从 v3 移除已接管的条目。冻结的 [`catalog-v2.json`](https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog-v2.json) 仅供 0.3.10 及更早版本读取，不随迁移修改。
+4. 接管后直接在作者目录新增、升级或下架。发布升级时先发新 ZIP 与签名更新清单，再同步更新条目的 `version` 和 `size`；从作者目录移除条目只会下架，不会卸载已安装的 MOD。
 
 目录收录不代表官方验收。作者自行负责游戏内验证，并在发布页说明支持版本、已知问题以及分发许可。完整示例见[作者指南](https://github.com/betesla/pal4_inject/blob/main/docs/mod_author_guide.md#作者入驻与自助发布)。
 

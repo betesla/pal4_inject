@@ -112,12 +112,14 @@ python tools/p4mod.py feed ./my-mod.p4mod.zip --url "https://example.org/release
 
 ## 作者入驻与自助发布
 
+### 新作者：首次入驻
+
 1. **准备作者目录。** 在自己控制的网站或仓库公开一份 UTF-8 JSON 目录。使用不需登录的稳定 HTTPS 直链。先给首个 MOD 选用准备申请的 ID 前缀（例如 `example.` → `example.my-mod`），用同一作者私钥签名 ZIP 与更新清单。发布前通过管理器的「网络安装」验证包，并在原版游戏中实测。
 2. **一次性申请入驻。** 填写作者 ID、显示名、主页、作者目录直链、申请的 MOD ID 前缀和签名公钥。维护者登记作者资料，不逐项审核后续 MOD，也不验收游戏内表现。 [申请 MOD 作者入驻](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml)
 3. **自行上架。** 先上传单项 MOD 的 ZIP、`update.json` 和 `update.json.sig`，再向自己的目录添加条目。玩家下次获取官方目录时即可看到，不用提交 Issue 或改宿主仓库。发布页应说明功能、使用方法、作者实测过的游戏和宿主版本、已知冲突，以及代码与资源的分发许可。
 4. **自行升级或下架。** 升级时保留 MOD ID、签名密钥及单项更新地址，递增版本，上传新 ZIP，再替换更新清单与其签名；同步修改作者目录中的 `version` 和 `size`。下架时从作者目录删除条目即可，不会卸载玩家已经安装的 MOD。要更换作者目录地址、ID 前缀或登记公钥，在原入驻 Issue 联系维护者更新登记。
 
-例如将这份 `catalog.json` 发布到 `https://example.org/pal4/catalog.json`：
+例如申请 `example.` 前缀后，将这份 `catalog.json` 发布到 `https://example.org/pal4/catalog.json`：
 
 ```json
 {
@@ -138,6 +140,9 @@ python tools/p4mod.py feed ./my-mod.p4mod.zip --url "https://example.org/release
 
 替换示例数据。目录本身不需要签名；每个 `id` 必须唯一、位于已登记的前缀下，并与单项更新清单及 ZIP 中的 MOD ID 一致。建议填写 `version` 和 `size`：版本取本次发布的版本号，大小取下载 ZIP 的实际字节数（JSON 正整数，可直接从本次 `update.json` 复制）。同时填写可直接展示版本及下载大小，避免管理器逐条查询大小。`homepage` 可省略，默认使用已登记的作者主页。作者身份和校验公钥以官方登记为准，不必在自己的目录中重复填写。即使是内容 MOD，走作者自助目录也必须用登记的密钥签名 ZIP 和更新清单；本地导入或其他来源的既有规则不变。
 
-### 从中央目录迁移既有 MOD
+### 已收录作者：接管既有 MOD
 
-可参照[北风7P 的作者目录](https://gitee.com/betesla/pal4plus-mods/raw/host-v2/author-catalog.json)与[中央目录](https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog-v2.json)：先确保作者目录列全要继续上架的同前缀、同公钥 MOD，再请维护者在中央 `authors` 对应登记写入 `"migrate_legacy": true`（默认 `false`）。新版管理器仅在读到有效的作者目录（在线或匹配缓存）时接管这些条目；作者目录未列出的接管条目视为下架。读取失败且没有可用缓存时保留旧条目。不要删除中央平铺 `entries` 中的兼容条目，0.3.10 仍从这里读取。
+1. **列出要接管的 MOD。** 在自己的作者目录里沿用现有的 MOD ID、更新清单 HTTPS 地址、签名公钥及已发行包。不用重打或重签原来的签名包。可对照[北风7P 的作者目录](https://gitee.com/betesla/pal4plus-mods/raw/host-v2/author-catalog.json)。
+2. **提交接管名单。** 尚未入驻的作者在[入驻表单](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml)填写「要迁移的已收录 MOD」；已入驻的可在原 Issue 补充。逐项提供 MOD ID、当前公钥和更新清单 URL。同一前缀有多把公钥时，先迁入驻公钥能覆盖的项目，其余保持中央单项条目，不要为迁移强行更换旧密钥。
+3. **等待中央条目交接。** PAL4Mods 0.3.11 读取 `mod-catalog` 分支的 [`catalog-v3.json`](https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog-v3.json)，其 JSON 仍使用 `schema: 1`。在维护者核对作者目录、逐项确认 MOD ID、公钥、更新地址及签名有效之前，原条目留在 v3 的 `entries`。校验通过后，维护者仅移除 v3 中已经接管的单项条目。旧版（0.3.10 及更早）仍读取冻结的 [`catalog-v2.json`](https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog-v2.json)，不从中删条目，也不向它加入新 MOD。
+4. **以后自己管理。** 更新时沿用原 MOD ID、公钥、更新清单地址，发布新 ZIP 及签名更新清单，再同步改作者目录中的 `version` 和 `size`。下架时从作者目录移除条目；这只影响新版目录展示，不会卸载玩家已经安装的 MOD，也不会改动冻结的 v2。

@@ -5,7 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        请先在自己控制的网站或仓库发布一份作者目录，再提交申请。维护者只登记作者、目录地址、ID 前缀和签名公钥。入驻后无需逐项投稿，也无需为新版本提交 Issue。
+        请先在自己控制的网站或仓库发布一份作者目录，再提交申请。维护者登记作者、目录地址、ID 前缀和签名公钥。入驻后直接在作者目录上架、更新或下架，无需逐项投稿。可参考[北风7P 的作者目录](https://gitee.com/betesla/pal4plus-mods/raw/host-v2/author-catalog.json)。
+
+        已有 MOD 收录的作者可一并填写「要迁移的已收录 MOD」。沿用现有 ID、公钥和更新地址，无需重打原签名包；维护者校验通过后才从 0.3.11 使用的 `catalog-v3.json` 中移除已接管的单项。0.3.10 及更早版本使用的 `catalog-v2.json` 保持冻结。
 
         目录、每个 MOD 的更新清单及 ZIP 都须提供无需登录的 HTTPS 直链。更新清单提供对应的 `update.json.sig`，ZIP 内包含 `mod.sig`。表单是公开的，只填写公钥，私钥请留在本地。
 
@@ -62,3 +64,13 @@ body:
       description: 填写 keygen 输出或已签名 mod.json 的完整 public_key 十六进制值。
     validations:
       required: true
+
+  - type: textarea
+    id: legacy-mods
+    attributes:
+      label: 要迁移的已收录 MOD
+      description: 新作者可留空。已有收录时，每行填写 MOD ID、原签名公钥完整十六进制值和当前更新清单 HTTPS 地址。同一前缀有多把公钥时，请逐项标明；先迁登记公钥能覆盖的项目，其余继续保留单项，不要更换旧密钥。
+      placeholder: |
+        example.my-mod | （原签名公钥） | https://example.org/pal4/my-mod/update.json
+    validations:
+      required: false

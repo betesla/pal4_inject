@@ -3,7 +3,11 @@
 namespace pal4::inject::launcher {
 
 inline constexpr char kAuthorSkillUrl[] =
-    "https://raw.githubusercontent.com/betesla/pal4_inject/v0.3.9/sdk/skills/pal4-mod-author/SKILL.md";
+    "https://raw.githubusercontent.com/betesla/pal4_inject/v0.3.11/sdk/skills/pal4-mod-author/SKILL.md";
+inline constexpr char kAuthorGuideUrl[] =
+    "https://gitee.com/betesla/pal4_inject/blob/v0.3.11/docs/mod_author_guide.md";
+inline constexpr char kAuthorEnrollmentUrl[] =
+    "https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml";
 inline constexpr char kAuthorSdkUrl[] =
     "https://github.com/betesla/pal4_inject/releases/download/v0.3.8/PAL4Plus_MOD_SDK_v0.3.8.zip";
 inline constexpr char kModExamplesUrl[] =

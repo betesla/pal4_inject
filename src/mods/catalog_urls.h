@@ -6,7 +6,7 @@
 namespace pal4::mods {
 
 inline constexpr char kOfficialCatalogUrl[] =
-    "https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog-v2.json";
+    "https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog-v3.json";
 
 inline std::string CurrentOfficialFeed(std::string source, std::string_view id) {
     constexpr std::string_view old_root = "https://gitee.com/betesla/pal4plus-mods/raw/main/feeds/";

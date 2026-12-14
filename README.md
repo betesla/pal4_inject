@@ -4,6 +4,7 @@ PAL4Plus 是《仙剑奇侠传四》的 MOD 宿主和管理器，支持 SHA-256 
 
 - [安装、打包及发行版验收](docs/mod_host.md)
 - [MOD 作者手册](docs/mod_author_guide.md) · [作者 Skill](sdk/skills/pal4-mod-author/SKILL.md) · [MOD 作者入驻](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml)
+- [v0.3.11 发布说明](docs/release_notes_v0.3.11.md)
 - [v0.3.10 发布说明](docs/release_notes_v0.3.10.md)
 - [v0.3.9 发布说明](docs/release_notes_v0.3.9.md)
 - [v0.3.8 发布说明](docs/release_notes_v0.3.8.md)
@@ -12,6 +13,12 @@ PAL4Plus 是《仙剑奇侠传四》的 MOD 宿主和管理器，支持 SHA-256 
 - [v0.3.5 发布说明](docs/release_notes_v0.3.5.md)
 - [v0.3.4 发布说明](docs/release_notes_v0.3.4.md)
 - [GitHub 仓库](https://github.com/betesla/pal4_inject) · [Gitee 仓库](https://gitee.com/betesla/pal4_inject)
+
+## 0.3.11：已收录的 MOD 如何改为作者维护？
+
+1. 在自己的仓库发布一份可匿名访问的 [作者清单示例](https://gitee.com/betesla/pal4plus-mods/blob/host-v2/author-catalog.json)，列出要接管的 MOD。沿用原 ID、公钥和更新地址，已有签名包不用重打。
+2. [提交作者入驻或迁移申请](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml)，填写清单直链、ID 前缀、公钥和已收录的 MOD ID。**不要提交私钥。** 维护者核对通过后，只撤下新版目录里已完成交接的单项记录。未迁移的 MOD 继续展示。
+3. 此后发新版，先上传签名 ZIP、更新 `update.json` 和 `update.json.sig`，再同步作者清单的版本和 ZIP 字节数；新增或下架也只需改自己的清单。玩家刷新即可看到。详见[作者指南](docs/mod_author_guide.md#作者入驻与自助发布)。
 
 ## Win32 构建
 
