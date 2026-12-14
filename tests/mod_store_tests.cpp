@@ -1,4 +1,5 @@
 #include "../src/mods/store.h"
+#include "../src/mods/bounded_jobs.h"
 #include "../src/launcher/update_client.h"
 #include "../src/launcher/update_manifest.h"
 #include "../src/mods/game_profile.h"
@@ -7,6 +8,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
@@ -15,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 #include <windows.h>
 #include <objbase.h>
@@ -119,6 +123,9 @@ struct Fixture {
 
 class Offline final : public updater::Transport {
 public:
+    const std::thread::id owner = std::this_thread::get_id();
+    std::atomic<unsigned> requests{0};
+    std::atomic<bool> cross_thread{false};
     std::map<std::string, std::string> documents;
     std::map<std::string, fs::path> downloads;
     bool slow_download = false;
@@ -126,7 +133,11 @@ public:
     void Cancel() override {}
     void Reset() override {}
     bool Cancelled() const override { return false; }
-    std::string Get(const std::string& url) override { return documents.at(url); }
+    std::string Get(const std::string& url) override {
+        ++requests;
+        if (owner != std::this_thread::get_id()) cross_thread = true;
+        return documents.at(url);
+    }
     void Download(const std::string& url, const fs::path& path, std::uint64_t size,
         const std::function<void(std::uint64_t)>& progress) override {
         Check(fs::file_size(downloads.at(url)) == size, "wrong requested size");
@@ -794,6 +805,90 @@ void TestFederatedCatalog() {
     Check(reopened.ReadCatalog(central_url).size() == 1, "stale author cache survived key rotation");
 }
 
+void TestCatalogMigration() {
+    Fixture fixture;
+    auto offline = std::make_shared<Offline>();
+    mods::Store store(fixture.root, offline);
+    const std::string central = "https://directory.invalid/central";
+    const std::string first = "https://first.invalid/catalog";
+    const std::string second = "https://second.invalid/catalog";
+    const std::string key(128, 'a'), other(128, 'b');
+    const auto row = [](const std::string& id, const std::string& signer, std::string name = "Flat") {
+        return Json{{"id", id}, {"name", name}, {"public_key", signer},
+                    {"update_url", "https://example.invalid/" + id}};
+    };
+    Json registry{{"schema", 1}, {"entries", Json::array({
+        row("first.kept", key), row("other.samekey", key), row("first.removed", key),
+        row("first.different", other), row("first.unsigned", ""), row("second.kept", other)})},
+        {"authors", Json::array({
+            {{"id", "first"}, {"name", "First"}, {"catalog_url", first}, {"public_key", key},
+             {"prefixes", Json::array({"first."})}},
+            {{"id", "second"}, {"name", "Second"}, {"catalog_url", second}, {"public_key", other},
+             {"prefixes", Json::array({"second."})}}
+        })}};
+    auto& migrate = registry["authors"][0]["migrate_legacy"];
+    migrate = true;
+    offline->documents[central] = registry.dump();
+    offline->documents[second] = Json{{"schema", 1}, {"entries", Json::array({
+        row("second.kept", other, "Shadow"), row("second.new", other)})}}.dump();
+    Rejects([&] { store.ReadCachedCatalog(central); }, "missing registry produced a preview");
+    Check(offline->requests == 0, "cache miss accessed the network");
+    auto entries = store.ReadCatalog(central);
+    Check(entries.size() == 7 && entries.front().name == "Flat" && entries[2].id == "first.removed",
+          "offline author without cache removed its flat entries");
+    offline->documents[first] = Json{{"schema", 1}, {"entries", Json::array({
+        row("first.new", key), row("first.kept", key, "Replaced"),
+        row("first.different", key, "Wrong key"), row("first.unsigned", key, "Unsigned")})}}.dump();
+    auto check_migrated = [](const auto& result) {
+        Check(result.size() == 7 && result[0].id == "first.kept" && result[0].name == "Replaced" &&
+              result[1].id == "other.samekey" && result[2].id == "first.different" &&
+              result[2].name == "Flat" && result[3].public_key.empty() && result[4].name == "Flat" &&
+              result[5].id == "first.new" && result[6].id == "second.new",
+              "migration changed unrelated entries, replaced an unowned ID, or lost registry order");
+    };
+    check_migrated(store.ReadCatalog(central));
+    Check(!offline->cross_thread, "injected transport accessed from worker threads");
+    const auto before = offline->requests.load();
+    offline->documents[first] = Json{{"schema", 1}, {"entries", Json::array()}}.dump();
+    check_migrated(store.ReadCachedCatalog(central));
+    Rejects([&] { store.ReadCachedCatalog(first); }, "preview reused a different registry URL");
+    Check(offline->requests == before, "catalog preview accessed the network");
+    entries = store.ReadCatalog(central);
+    Check(entries.size() == 5 && entries.front().id == "other.samekey", "empty author list did not withdraw entries");
+    offline->documents.erase(first);
+    Check(store.ReadCatalog(central).size() == 5, "cached empty author list resurrected flat listings");
+    migrate = false;
+    offline->documents[central] = registry.dump();
+    Check(store.ReadCatalog(central).size() == 7, "explicit false allowed migration");
+    migrate = "true";
+    offline->documents[central] = registry.dump();
+    std::vector<std::string> warnings;
+    Check(store.ReadCatalog(central, &warnings).size() == 7 && !warnings.empty(),
+          "non-boolean migration flag accepted");
+}
+
+void TestBoundedJobs() {
+    std::array<std::atomic<unsigned>, 16> visits{};
+    std::atomic<unsigned> active{0};
+    std::atomic<bool> concurrent{false};
+    mods::ForEachIndex(visits.size(), [&](std::size_t i) {
+        ++visits.at(i);
+        const auto running = ++active;
+        Check(running <= 4, "too many parallel requests");
+        if (running > 1) concurrent = true;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!concurrent && i == 0 && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+        --active;
+    });
+    Check(concurrent && active == 0, "bounded jobs did not overlap or did not join");
+    for (const auto& visit : visits) Check(visit == 1, "bounded job missed or repeated an index");
+    Rejects([] {
+        mods::ForEachIndex(5, [](std::size_t i) {
+            if (i == 2) throw std::runtime_error("job failure");
+        });
+    }, "job exception did not reach caller");
+}
+
 void TestOfficialBundleApproval() {
     Fixture fixture;
     mods::Store store(fixture.root);
@@ -1076,6 +1171,8 @@ int main(int argc, char** argv) {
         TestRequiredHooks();
         TestSignature();
         TestFederatedCatalog();
+        TestCatalogMigration();
+        TestBoundedJobs();
         TestOfficialBundleApproval();
         TestWidescreenProviderSelection();
         TestOfficialCsResources();

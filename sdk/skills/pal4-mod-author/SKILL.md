@@ -176,9 +176,29 @@ $cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
 ## 作者入驻与自助发布
 
 1. 作者只需[申请入驻](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml)一次，登记作者 ID、显示名、主页、作者目录 HTTPS 直链、以句点结尾的 MOD ID 前缀及签名公钥。不得提交私钥。
-2. 向已登记的 HTTPS 地址发布 UTF-8 作者目录。格式为 `{"schema":1,"entries":[...]}`；每项填写 `id`、`name`、`description`、`update_url`，可加 `version` 和 `homepage`。ID 必须属于登记的前缀，更新地址须是无需登录的 HTTPS 直链；不要在作者目录重复填写作者身份或公钥。目录 JSON 不需要签名。
+2. 向已登记的 HTTPS 地址发布 UTF-8 作者目录。格式为 `{"schema":1,"entries":[...]}`；每项填写 `id`、`name`、`description`、`update_url`，建议加 `version` 和 `size`（下载 ZIP 的正整数总字节数，可从 `update.json` 复制），以免管理器逐条查询大小；`homepage` 可选。ID 必须属于登记的前缀，更新地址须是无需登录的 HTTPS 直链；不要在作者目录重复填写作者身份或公钥。目录 JSON 不需要签名。
 3. 发布签名 ZIP 和稳定地址上的 `update.json`、`update.json.sig`，三者对应同一个 MOD；原生包、内容包均用登记的作者私钥签名。先自测，再把条目加到自己的目录，后续新 MOD 不用逐项提 Issue。
-4. 更新时递增版本，保持 ID、公钥和单项更新地址不变，发布新 ZIP、更新清单及其签名；填了目录展示版本的也要同步修改。下架从自己的目录移除条目，不会卸载玩家已安装的 MOD。更换登记目录地址、前缀或公钥时联系目录维护者。
+4. 更新时递增版本，保持 ID、公钥和单项更新地址不变，发布新 ZIP、更新清单及其签名；同时更新作者目录中的 `version` 和 `size`。下架从自己的目录移除条目，不会卸载玩家已安装的 MOD。更换登记目录地址、前缀或公钥时联系目录维护者。
+
+作者目录示例（替换域名、ID、版本号及 ZIP 字节数）：
+
+```json
+{
+  "schema": 1,
+  "entries": [
+    {
+      "id": "author.my_plugin",
+      "name": "我的 MOD",
+      "description": "说明功能、用途或兼容限制。",
+      "version": "1.0.0",
+      "size": 123456,
+      "update_url": "https://example.org/pal4/my_plugin/update.json"
+    }
+  ]
+}
+```
+
+迁移已有平铺 MOD 时，可对照[北风7P 的作者目录](https://gitee.com/betesla/pal4plus-mods/raw/host-v2/author-catalog.json)与[中央目录](https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog-v2.json)。先列齐要保留的同前缀、同公钥 MOD，再请维护者在中央 `authors` 中把对应作者的 `migrate_legacy` 设为 `true`（默认 `false`）。新版成功读取有效作者目录（在线或匹配缓存）后才接管这些 MOD，未列出的接管条目视为下架；读取失败且无可用缓存时保留旧条目。中央 `entries` 要留给仍读取平铺目录的 0.3.10。
 
 目录收录不代表官方验收。作者自行负责游戏内验证，并在发布页说明支持版本、已知问题以及分发许可。完整示例见[作者指南](https://github.com/betesla/pal4_inject/blob/main/docs/mod_author_guide.md#作者入驻与自助发布)。
 

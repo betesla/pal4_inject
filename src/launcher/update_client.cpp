@@ -54,6 +54,28 @@ private:
         HINTERNET value = nullptr;
         ~InternetHandle() { if (value) WinHttpCloseHandle(value); }
     };
+    static std::shared_ptr<InternetHandle> OpenSession() {
+        auto session = std::make_shared<InternetHandle>();
+        session->value = WinHttpOpen(L"PAL4Plus-Updater/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (!session->value && GetLastError() == ERROR_INVALID_PARAMETER) {
+            // Windows 7 has WinHTTP, but not the automatic proxy access mode.
+            session->value = WinHttpOpen(L"PAL4Plus-Updater/1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+            if (session->value) {
+                // Old WinHTTP defaults omit TLS 1.2. Do not fall back to older protocols.
+                DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+                if (!WinHttpSetOption(session->value, WINHTTP_OPTION_SECURE_PROTOCOLS,
+                        &protocols, sizeof(protocols))) {
+                    throw std::runtime_error("系统的 WinHTTP 无法使用 TLS 1.2，请检查 Windows 更新与 TLS 设置。");
+                }
+            }
+        }
+        if (!session->value) throw std::runtime_error("无法初始化更新网络连接。");
+        WinHttpSetTimeouts(session->value, 3000, 3000, 5000, 5000);
+        return session;
+    }
+
     std::uint64_t Read(const std::string& url, std::uint64_t limit,
         const std::function<void(const char*, std::size_t, std::uint64_t)>& consume) {
         if (!IsHttpsUrl(url)) throw std::runtime_error("更新地址必须使用 HTTPS。");
@@ -64,25 +86,12 @@ private:
         parts.dwHostNameLength = parts.dwUrlPathLength = parts.dwExtraInfoLength = static_cast<DWORD>(-1);
         if (!WinHttpCrackUrl(wide.c_str(), static_cast<DWORD>(wide.size()), 0, &parts) || parts.nScheme != INTERNET_SCHEME_HTTPS)
             throw std::runtime_error("更新地址无效。");
-        InternetHandle session{WinHttpOpen(L"PAL4Plus-Updater/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
-        if (!session.value && GetLastError() == ERROR_INVALID_PARAMETER) {
-            // Windows 7 has WinHTTP, but not the automatic proxy access mode.
-            session.value = WinHttpOpen(L"PAL4Plus-Updater/1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-            if (session.value) {
-                // Old WinHTTP defaults omit TLS 1.2. Do not fall back to older protocols.
-                DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
-                if (!WinHttpSetOption(session.value, WINHTTP_OPTION_SECURE_PROTOCOLS,
-                        &protocols, sizeof(protocols))) {
-                    throw std::runtime_error("系统的 WinHTTP 无法使用 TLS 1.2，请检查 Windows 更新与 TLS 设置。");
-                }
-            }
-        }
-        if (!session.value) throw std::runtime_error("无法初始化更新网络连接。");
-        WinHttpSetTimeouts(session.value, 3000, 3000, 5000, 5000);
+        // Pool HTTPS connections across independent, cancellable feed requests.
+        // Keep a reference in each read until all request handles have closed.
+        static const auto shared_session = OpenSession();
+        const auto session = shared_session;
         std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
-        InternetHandle connection{WinHttpConnect(session.value, host.c_str(), parts.nPort, 0)};
+        InternetHandle connection{WinHttpConnect(session->value, host.c_str(), parts.nPort, 0)};
         if (!connection.value) throw std::runtime_error("无法连接更新服务器。");
         std::wstring path(parts.lpszUrlPath, parts.dwUrlPathLength);
         if (parts.dwExtraInfoLength) path.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
@@ -101,6 +110,10 @@ private:
             }
         } guard{this};
         if (!request) throw std::runtime_error("无法创建更新请求。");
+        // A shared connection pool must not share cookies between MOD sources.
+        DWORD disabled = WINHTTP_DISABLE_COOKIES;
+        if (!WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled)))
+            throw std::runtime_error("无法初始化更新请求。");
         DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
         WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect));
         if (!WinHttpSendRequest(request, L"Accept: application/json, application/octet-stream\r\n", static_cast<DWORD>(-1),

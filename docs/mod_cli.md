@@ -17,7 +17,7 @@ $cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
 
 普通内容包可以直接导入。首次安装签名包时，先用 `inspect`、`source` 或 `catalog` 查看作者公钥，再用 `--trust-key <公钥>` 确认。后续安装继续校验签名和公钥。卸载前请退出游戏。卸载默认保留设置，`uninstall <ID> --purge` 同时清除设置。改包后可卸载旧包，再装回同一版本测试。
 
-`catalog` 合并原有目录条目和已登记作者的列表。个别作者来源不可用时，其他来源仍可浏览；诊断写入 stderr，不改变 stdout 的 JSON 格式。
+`catalog` 合并原有目录条目和已登记作者的列表。个别作者来源不可用时，其他来源仍可浏览；诊断写入 stderr。若来源提供下载大小，`catalog` 和 `source` 的 JSON 条目会包含可选的 `size` 字段（ZIP 字节数）；缺失不代表大小为零。
 
 | 用途 | 接在游戏路径后面的命令 |
 | --- | --- |

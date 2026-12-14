@@ -292,6 +292,11 @@ if(PAL4_INJECT_BUILD_TESTS)
     add_test(NAME pal4_mod_store_tests COMMAND pal4_mod_store_tests)
     set_tests_properties(pal4_mod_store_tests PROPERTIES TIMEOUT 150)
 
+    add_executable(pal4_mod_feed_refresh_tests tests/mod_feed_refresh_tests.cpp)
+    target_link_libraries(pal4_mod_feed_refresh_tests PRIVATE pal4_mod_services)
+    add_test(NAME pal4_mod_feed_refresh_tests COMMAND pal4_mod_feed_refresh_tests)
+    set_tests_properties(pal4_mod_feed_refresh_tests PROPERTIES TIMEOUT 45)
+
 
     add_executable(pal4_sdl_gamepad_tests tests/sdl_gamepad_virtual_test.cpp)
     target_link_libraries(pal4_sdl_gamepad_tests PRIVATE pal4_sdl_gamepad)
@@ -325,6 +330,7 @@ foreach(target
     pal4_mod_host
     pal4_d3d9_proxy
     pal4_mod_services
+    pal4_mod_feed_refresh_tests
     pal4_update
     pal4_update_tests
     pal4_launcher_cli

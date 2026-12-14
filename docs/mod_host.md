@@ -14,7 +14,9 @@
 
 官方目录同时展示原有条目和已登记作者自行发布的 MOD。入驻后作者可自行新增 MOD 和发布更新，官方不逐项审核；游戏内效果、兼容性和后续维护由作者负责。
 
-新版管理器从 `mod-catalog` 分支读取 `catalog-v2.json`。在「MOD 管理 → 官方目录」即可浏览，也可用 `PAL4Mods.exe --mods-catalog` 直达。从目录安装会自动记录该 MOD 的更新源，已从旧官方目录安装的条目会使用对应的新官方更新源。不支持作者目录的旧宿主仍可读取原有条目。 [Gitee 当前官方目录](https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog-v2.json) · [单项 MOD 发布仓库](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)
+新版管理器从 `mod-catalog` 分支读取 `catalog-v2.json`。在「MOD 管理 → 官方目录」即可浏览，也可用 `PAL4Mods.exe --mods-catalog` 直达。从目录安装会自动记录该 MOD 的更新源，已从旧官方目录安装的条目会使用对应的新官方更新源。0.3.10 仍从中央目录的平铺 `entries` 读取原有条目，不读取作者目录。 [Gitee 当前官方目录](https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog-v2.json) · [单项 MOD 发布仓库](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)
+
+打开官方目录时先显示可用的本地缓存，再联网刷新。作者清单最多同时读取 4 份；已安装 MOD 的更新检查与可见行的大小查询共用 4 个请求位置，相同 ID、地址、公钥的请求只发一次。更新检查在后台进行，检查进度显示在按钮旁。
 
 「官方目录」和「其他来源」的说明栏只显示一行；鼠标悬停在说明文字上可查看全文。
 
@@ -67,11 +69,13 @@ pwsh -NoProfile -File ./scripts/package-mod-host.ps1 -BuildDirectory ./build -De
 
 宿主维护者只登记第三方作者的身份、HTTPS 目录直链、MOD ID 前缀及签名公钥。登记前确认申请人控制该目录和私钥，并核对前缀不与其他已登记作者重叠；不逐个录入作者的 MOD。作者发布流程、目录示例和申请入口见[作者指南](mod_author_guide.md#作者入驻与自助发布)。
 
-`mod-catalog` 分支的 `catalog-v2.json` 保留 `schema: 1` 和原有 `entries`，另可列出 `authors`。每条作者登记包含 `id`、`name`、`catalog_url`、`prefixes`、`public_key`，可附 `homepage`。例如 `prefixes: ["example."]` 只允许 `example.` 命名空间。原有条目优先于同 ID 的作者目录条目；不要把无签名的旧条目直接移入作者目录。
+`mod-catalog` 分支的 `catalog-v2.json` 保留 `schema: 1` 和原有 `entries`，另可列出 `authors`。每条作者登记包含 `id`、`name`、`catalog_url`、`prefixes`、`public_key`，可附 `homepage`。例如 `prefixes: ["example."]` 只允许 `example.` 命名空间。默认 `migrate_legacy` 为 `false`，遇到同 ID 时保留平铺条目。维护者设置 `authors[].migrate_legacy: true` 后，新版管理器只有成功读取并验证该作者目录（联网成功或可用的匹配缓存）时，才以作者目录接管同时匹配登记前缀和公钥的平铺条目：作者目录还列出的条目由作者版本替代，未列出的条目视为下架。下载或校验失败且无可用缓存时保留旧条目。无签名或公钥不同的平铺条目不会迁移；中央 `entries` 仍保留给 0.3.10。
 
 作者目录本身使用 HTTPS，不要求签名；从中安装的内容和原生包均须使用登记的公钥验证单项更新清单和 ZIP。原有条目保持既有规则。 [当前官方目录](https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog-v2.json) · [官方 MOD 发布分支](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)
 
-仍由中央目录维护的官方 MOD：递增单项版本并签名，先在 MOD 仓库发布 ZIP，在 `host-v2` 分支更新单项清单及签名；校验匿名下载、大小和 SHA-256 后再更新中央条目。
+例如由[中央目录](https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog-v2.json)登记北风7P 的作者目录地址、前缀、公钥及迁移设置；作者在[北风7P 的作者目录](https://gitee.com/betesla/pal4plus-mods/raw/host-v2/author-catalog.json)维护单项列表。每项建议同时填写 `version` 和 `size`（ZIP 的正整数总字节数），管理器可直接显示版本和大小，不必逐条请求更新清单查询大小。发布新版时同步更新这两个字段；安装时仍验证签名和下载内容。
+
+北风7P 的 MOD 发新版时，先发布 ZIP 并核对下载大小和 SHA-256，更新 `host-v2` 的单项清单与签名，在 MOD 仓库运行 `python tools/author_catalog.py`、`python tools/author_catalog.py --check`，将作者目录和更新清单一起提交。无需修改中央目录。
 
 | 产物 | 用途 |
 | --- | --- |

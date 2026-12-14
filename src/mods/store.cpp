@@ -1,4 +1,5 @@
 #include "store.h"
+#include "bounded_jobs.h"
 #include "catalog_urls.h"
 #include "game_profile.h"
 #include "panel.h"
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <exception>
 #include <fstream>
 #include <limits>
 #include <map>
@@ -1111,12 +1113,20 @@ struct CatalogAuthor {
     std::string url;
     std::string key;
     std::vector<std::string> prefixes;
+    bool migrate_legacy = false;
+
+    bool Owns(std::string_view mod_id) const {
+        return std::any_of(prefixes.begin(), prefixes.end(),
+            [&](const auto& prefix) { return mod_id.starts_with(prefix); });
+    }
 };
 
 CatalogAuthor ParseCatalogAuthor(const Json& item, const std::vector<CatalogAuthor>& registered) {
+    Require(!item.contains("migrate_legacy") || item.at("migrate_legacy").is_boolean(),
+        "MOD 作者迁移选项必须为布尔值。");
     CatalogAuthor author{Field(item, "id", 96, true), Field(item, "name", 256, true),
         Field(item, "homepage", 2048), Field(item, "catalog_url", 2048, true),
-        Field(item, "public_key", 128, true), {}};
+        Field(item, "public_key", 128, true), {}, item.value("migrate_legacy", false)};
     Require(ValidId(author.id) && ValidHex(author.key, 128) && updater::IsHttpsUrl(author.url) &&
         (author.homepage.empty() || updater::IsHttpsUrl(author.homepage)), "MOD 作者登记信息无效。");
     const auto& prefixes = item.at("prefixes");
@@ -1143,6 +1153,11 @@ struct CatalogDocument {
     Json authors;
 };
 
+struct CatalogResponse {
+    std::string raw;
+    std::exception_ptr error;
+};
+
 CatalogDocument ParseCatalog(const std::string& text, const CatalogAuthor* author) {
     Require(text.size() <= kMaxDocument, "MOD 目录超过允许大小。");
     auto doc = Json::parse(text);
@@ -1158,9 +1173,7 @@ CatalogDocument ParseCatalog(const std::string& text, const CatalogAuthor* autho
     for (const auto& item : doc.at("entries")) {
         auto entry = ParseSourceEntry(item);
         if (author) {
-            Require(std::any_of(author->prefixes.begin(), author->prefixes.end(),
-                [&](const auto& prefix) { return entry.id.starts_with(prefix); }),
-                "MOD ID 不在登记的作者前缀内。");
+            Require(author->Owns(entry.id), "MOD ID 不在登记的作者前缀内。");
             Require(entry.public_key.empty() || entry.public_key == author->key, "MOD 公钥与作者登记不符。");
             entry.public_key = author->key;
             entry.author = author->name;
@@ -1640,33 +1653,46 @@ void Store::SetUpdateSource(std::string_view id, std::string_view https_url) {
 
 std::vector<CatalogEntry> Store::ReadCatalog(std::string_view https_url,
                                              std::vector<std::string>* warnings) const {
+    return ReadCatalogImpl(https_url, warnings, false);
+}
+
+std::vector<CatalogEntry> Store::ReadCachedCatalog(std::string_view https_url) const {
+    return ReadCatalogImpl(https_url, nullptr, true);
+}
+
+std::vector<CatalogEntry> Store::ReadCatalogImpl(std::string_view https_url,
+                                                 std::vector<std::string>* warnings, bool cache_only) const {
     Require(updater::IsHttpsUrl(https_url), "MOD 目录地址必须使用 HTTPS。");
-    auto transport = Http(transport_);
     const auto warn = [&](std::string message) {
         if (warnings) warnings->push_back(std::move(message));
     };
     // Cache individual documents, never the merged list. A fresh registry can
     // revoke an author or narrow its prefixes even when that author is offline.
-    const auto fetch = [&](const CatalogAuthor* author) {
+    const auto fetch = [&](const CatalogAuthor* author, CatalogResponse response) {
         const auto path = root_ / (author ? "catalog-author-" + author->id + ".json" : "catalog.json");
         CheckPath(game_root_, path);
         const auto url = author ? author->url : std::string(https_url);
         const auto label = author ? author->name : std::string("MOD");
-        std::string raw;
+        const auto read_cache = [&] {
+            const auto cached = Json::parse(Read(path, kMaxDocument * 2 + 4096));
+            Require(cached.at("url") == url && (!author || cached.at("public_key") == author->key),
+                "MOD 目录缓存来源或公钥不匹配。");
+            return ParseCatalog(cached.at("catalog").get_ref<const std::string&>(), author);
+        };
+        if (cache_only) return read_cache();
         CatalogDocument result;
         try {
-            raw = transport->Get(url);
-            result = ParseCatalog(raw, author);
+            if (response.error) std::rethrow_exception(response.error);
+            if (!author || transport_) response.raw = Http(transport_)->Get(url);
+            result = ParseCatalog(response.raw, author);
         } catch (const std::exception&) {
-            if (transport->Cancelled() || !fs::exists(path)) throw;
-            const auto cached = Json::parse(Read(path, kMaxDocument * 2 + 4096));
-            if (cached.at("url") != url || (author && cached.at("public_key") != author->key)) throw;
-            result = ParseCatalog(cached.at("catalog").get_ref<const std::string&>(), author);
+            if ((transport_ && transport_->Cancelled()) || !fs::exists(path)) throw;
+            result = read_cache();
             warn(label + " 目录暂不可用，已使用缓存。");
             return result;
         }
         try {
-            Json cache{{"url", url}, {"catalog", std::move(raw)}};
+            Json cache{{"url", url}, {"catalog", std::move(response.raw)}};
             if (author) cache["public_key"] = author->key;
             StoreLock lock(game_root_, root_);
             AtomicWrite(path, cache.dump());
@@ -1676,7 +1702,7 @@ std::vector<CatalogEntry> Store::ReadCatalog(std::string_view https_url,
         return result;
     };
 
-    auto catalog = fetch(nullptr);
+    auto catalog = fetch(nullptr, {});
     std::vector<CatalogAuthor> registered;
     for (const auto& item : catalog.authors) {
         try {
@@ -1686,25 +1712,59 @@ std::vector<CatalogEntry> Store::ReadCatalog(std::string_view https_url,
         }
     }
 
-    // Reserve flat entries first, even if their author source is unavailable.
-    std::set<std::string> seen;
-    for (const auto& entry : catalog.entries) seen.insert(entry.id);
-    for (const auto& author : registered) {
+    // Only independent HTTP clients can overlap. Injected transports may
+    // maintain request state, so use them on the calling thread exclusively.
+    std::vector<CatalogResponse> responses(registered.size());
+    if (!cache_only && !transport_) {
+        ForEachIndex(registered.size(), [&](std::size_t i) {
+            try {
+                responses[i].raw = updater::MakeHttpTransport()->Get(registered[i].url);
+            } catch (...) {
+                responses[i].error = std::current_exception();
+            }
+        });
+    }
+
+    // Validation, cache writes and diagnostics stay in registration order.
+    // Reserve additions separately: a later migration can free legacy slots.
+    std::map<std::string, CatalogEntry*> legacy;
+    for (auto& entry : catalog.entries) legacy.emplace(entry.id, &entry);
+    std::set<std::string> withdrawn;
+    std::vector<CatalogEntry> additions;
+    bool truncated = false;
+    for (std::size_t i = 0; i < registered.size(); ++i) {
+        const auto& author = registered[i];
         try {
-            auto child = fetch(&author);
-            for (auto& entry : child.entries) {
-                if (!seen.insert(entry.id).second) continue;
-                if (catalog.entries.size() >= kMaxCatalogEntries) {
-                    warn("MOD 目录条目过多，已忽略超出上限的条目。");
-                    return std::move(catalog.entries);
+            auto child = fetch(&author, std::move(responses[i]));
+            // Only a valid document (including a matching cache) may withdraw
+            // flat listings. An empty list is an intentional withdrawal.
+            if (author.migrate_legacy) {
+                for (const auto& [id, entry] : legacy) {
+                    if (entry->public_key == author.key && author.Owns(id)) withdrawn.insert(id);
                 }
-                catalog.entries.push_back(std::move(entry));
+            }
+            for (auto& entry : child.entries) {
+                if (auto found = legacy.find(entry.id); found != legacy.end()) {
+                    if (withdrawn.erase(entry.id)) *found->second = std::move(entry);
+                    continue;
+                }
+                if (additions.size() == kMaxCatalogEntries) truncated = true;
+                else additions.push_back(std::move(entry));
             }
         } catch (const std::exception& error) {
-            if (transport->Cancelled()) throw;
+            if (!cache_only && transport_ && transport_->Cancelled()) throw;
             warn("已跳过 " + author.name + " 的 MOD 目录：" + error.what());
         }
     }
+    std::erase_if(catalog.entries, [&](const auto& entry) { return withdrawn.contains(entry.id); });
+    for (auto& entry : additions) {
+        if (catalog.entries.size() == kMaxCatalogEntries) {
+            truncated = true;
+            break;
+        }
+        catalog.entries.push_back(std::move(entry));
+    }
+    if (truncated) warn("MOD 目录条目过多，已忽略超出上限的条目。");
     return std::move(catalog.entries);
 }
 

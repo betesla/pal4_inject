@@ -151,12 +151,16 @@ public:
     // Optional diagnostics for skipped author sources and cached responses.
     std::vector<CatalogEntry> ReadCatalog(std::string_view https_url,
                                           std::vector<std::string>* warnings = nullptr) const;
+    // Preview the last available documents without network access or writes.
+    std::vector<CatalogEntry> ReadCachedCatalog(std::string_view https_url) const;
     Update ReadCatalogUpdate(const CatalogEntry& entry) const;
     CatalogEntry InspectSource(std::string_view https_url) const;
     void InstallFromCatalog(const CatalogEntry& entry, bool trust_new_native_key = false,
                             const TransferProgress& progress = {});
 
 private:
+    std::vector<CatalogEntry> ReadCatalogImpl(std::string_view https_url,
+                                              std::vector<std::string>* warnings, bool cache_only) const;
     bool InstallBundleImpl(const std::filesystem::path& zip, const std::vector<AuthorApproval>& approvals,
                            bool only_without_state);
     std::filesystem::path game_root_;

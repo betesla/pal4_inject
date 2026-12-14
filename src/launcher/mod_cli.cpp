@@ -87,9 +87,11 @@ Json ManifestJson(const mods::Manifest& mod) {
 }
 
 Json CatalogJson(const mods::CatalogEntry& item) {
-    return {{"id", item.id}, {"name", item.name}, {"version", item.version},
+    Json json{{"id", item.id}, {"name", item.name}, {"version", item.version},
         {"author", item.author}, {"description", item.description}, {"homepage", item.homepage},
         {"update_url", item.update_url}, {"public_key", item.public_key}};
+    if (item.download_size) json["size"] = *item.download_size;
+    return json;
 }
 
 Json UpdateJson(const mods::Update& item) {

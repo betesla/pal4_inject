@@ -1,4 +1,5 @@
 #include "launcher_mods_page.h"
+#include "mod_feed_refresh.h"
 #include "bundled_mods.h"
 #include "imgui_host.h"
 #include "pal4inject/runtime_paths.h"
@@ -20,7 +21,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -57,6 +57,7 @@ using Clock = std::chrono::steady_clock;
 using pal4::mods::kOfficialCatalogUrl;
 
 struct OfficialCatalog {
+    bool needs_refresh = true;
     std::optional<std::vector<CatalogEntry>> entries;
     std::vector<std::string> warnings;
     std::string error;
@@ -114,7 +115,7 @@ enum class JobKind { operation, select_game, initialize, official_catalog, host_
 
 struct JobResult {
     std::filesystem::path selected_executable;
-    std::optional<std::unordered_map<std::string, Update>> updates;
+    std::optional<std::vector<CatalogEntry>> preview;
     std::optional<std::vector<CatalogEntry>> catalog;
     std::vector<std::string> catalog_warnings;
     std::optional<CatalogEntry> source;
@@ -166,12 +167,7 @@ struct InstallFeedback {
     std::string message;
 };
 
-using CatalogReleaseKey = std::tuple<std::string, std::string, std::string, std::string>;
-
-struct CatalogReleases {
-    std::map<CatalogReleaseKey, std::optional<Update>> values;
-    std::future<std::pair<CatalogReleaseKey, std::optional<Update>>> job;
-};
+std::filesystem::path ManagerFolder();
 
 struct ModsPage {
     std::filesystem::path executable;
@@ -184,7 +180,10 @@ struct ModsPage {
     std::vector<std::string> catalog_warnings;
     std::optional<CatalogEntry> author_source;
     OfficialCatalog official;
-    CatalogReleases catalog_releases;
+    ModFeedRefresh feeds{[](const CatalogEntry& entry) {
+        // Only the URL, ID and pinned public key participate in a feed read.
+        return Store(ManagerFolder()).ReadCatalogUpdate(entry);
+    }};
     std::future<JobResult> job;
     std::shared_ptr<TransferState> transfer;
     std::optional<InstallFeedback> install_feedback;
@@ -414,14 +413,17 @@ void CollectJob(ModsPage& page, std::filesystem::path& target) {
         page.resources = std::move(result.local->resources);
         page.edit_id.clear();
     }
-    if (result.updates) page.updates = std::move(*result.updates);
+    if (result.preview) page.official.entries = std::move(result.preview);
     if (!result.erase_update.empty()) page.updates.erase(result.erase_update);
     if (result.catalog) {
         page.catalog = std::move(*result.catalog);
         page.catalog_warnings = std::move(result.catalog_warnings);
     }
     if (result.source) page.author_source = std::move(*result.source);
-    if (result.recheck_updates) page.check_after = Clock::now();
+    if (result.recheck_updates) {
+        page.updates.clear();
+        page.check_after = Clock::now();
+    }
     auto& message = install_finished ? page.install_feedback->message : page.message;
     message = std::move(result.message);
     if (result.review) {
@@ -458,26 +460,8 @@ void SelectGameDirectory(ModsPage& page, const std::filesystem::path& directory)
 }
 
 void CheckUpdates(ModsPage& page) {
-    std::vector<std::string> ids;
-    for (const auto& installed : page.installed) {
-        if (installed.error.empty() && !installed.update_source.empty()) ids.push_back(installed.manifest.id);
-    }
-    if (BeginJob(page, JobKind::operation, "正在检查 MOD 更新…", [ids = std::move(ids)](Store& store) {
-        JobResult result;
-        result.updates.emplace();
-        int failed = 0;
-        for (const auto& id : ids) {
-            try {
-                auto update = store.CheckUpdate(id);
-                if (update) result.updates->emplace(id, std::move(*update));
-            } catch (const std::exception&) {
-                ++failed;
-            }
-        }
-        result.message = "发现 " + std::to_string(result.updates->size()) + " 项更新";
-        if (failed) result.message += "，" + std::to_string(failed) + " 项检查失败";
-        return result;
-    })) page.check_after = Clock::now() + std::chrono::minutes(20);
+    page.feeds.Check(page.installed);
+    page.check_after = Clock::now() + std::chrono::minutes(20);
 }
 
 std::string_view LogField(std::string_view line, const std::string_view key) {
@@ -589,6 +573,11 @@ void ReadGame(ModsPage& page) {
                 }
                 result.local = ReadLocalMods(store, result.game->profile);
                 result.status = ReadStatus(pal4::inject::PackagedPayloadDirectory(executable.parent_path()));
+                try {
+                    result.preview = store.ReadCachedCatalog(kOfficialCatalogUrl);
+                } catch (const std::exception&) {
+                    // First visit or no usable cache. Still fetch when the tab opens.
+                }
             }
             return result;
         });
@@ -693,11 +682,24 @@ void DrawGlobalModsToggle(ModsPage& page, const std::filesystem::path& target) {
 void DrawInstallActions(ModsPage& page) {
     ImGui::Text("游戏版本：%s", std::string(page.game->profile->name).c_str());
     ImGui::TextDisabled("%s", page.status.boot.host_status.c_str());
-    ImGui::BeginDisabled(page.job.valid());
+    ImGui::BeginDisabled(page.job.valid() || page.feeds.Checking());
     if (ImGui::Button("检查 MOD 更新")) {
         CheckUpdates(page);
+        page.message = page.feeds.Total() ? "" : "没有可检查更新的 MOD";
     }
     ImGui::EndDisabled();
+    if (page.feeds.Total()) {
+        ImGui::SameLine();
+        if (page.feeds.Checking()) {
+            ImGui::TextDisabled("正在检查 %zu/%zu", page.feeds.Done(), page.feeds.Total());
+        } else {
+            ImGui::TextDisabled("发现 %zu 项更新", page.updates.size());
+            if (page.feeds.Failures()) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("，%zu 项检查失败", page.feeds.Failures());
+            }
+        }
+    }
 }
 
 std::string FormatFileSize(std::uint64_t bytes) {
@@ -755,34 +757,14 @@ void DrawFileSize(std::optional<std::uint64_t> bytes) {
     else ImGui::TextUnformatted(FormatFileSize(*bytes).c_str());
 }
 
-void CollectCatalogRelease(CatalogReleases& releases) {
-    if (!releases.job.valid() || releases.job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-    auto [key, value] = releases.job.get();
-    releases.values.insert_or_assign(std::move(key), std::move(value));
-}
-
 void DrawCatalogReleaseColumns(ModsPage& page, const CatalogEntry& entry) {
-    auto& releases = page.catalog_releases;
-    CatalogReleaseKey key{entry.id, entry.version, entry.update_url, entry.public_key};
-    const auto cached = releases.values.find(key);
-    const auto* verified = cached != releases.values.end() && cached->second ? &*cached->second : nullptr;
+    const bool visible = ImGui::IsItemVisible();
     ImGui::TableSetColumnIndex(1);
+    const auto* verified = page.feeds.Lookup(entry, visible &&
+        !(page.job.valid() && page.job_kind == JobKind::official_catalog));
     ImGui::TextUnformatted(verified ? verified->version.c_str() : entry.version.c_str());
     ImGui::TableSetColumnIndex(2);
     DrawFileSize(verified ? std::optional{verified->size} : entry.download_size);
-    // Look up legacy directory entries on demand, one visible row at a time.
-    // A slow or unavailable release feed must not block browsing or installing.
-    if (!entry.download_size && cached == releases.values.end() && !releases.job.valid() && ImGui::IsItemVisible()) {
-        releases.job = std::async(std::launch::async, [key = std::move(key), entry, game = page.executable] {
-            std::optional<Update> release;
-            try {
-                release = Store(game.parent_path()).ReadCatalogUpdate(entry);
-            } catch (const std::exception&) {
-                // Display unknown metadata if the release feed cannot be verified.
-            }
-            return std::pair{key, std::move(release)};
-        });
-    }
 }
 
 void DownloadCatalogMod(ModsPage& page, ImGuiID anchor, const CatalogEntry& entry) {
@@ -899,8 +881,11 @@ void DrawCatalogEntries(ModsPage& page, const char* table_id, const std::vector<
 }
 
 void RefreshOfficialCatalog(ModsPage& page) {
+    // The first visit can reuse checks just completed on the installed tab.
+    // An explicit refresh also retries failed feeds.
+    if (!page.official.needs_refresh) page.feeds.RefreshCatalog();
+    page.official.needs_refresh = false;
     page.official.error.clear();
-    page.catalog_releases.values.clear();
     BeginJob(page, JobKind::official_catalog, nullptr, [](Store& store) {
         JobResult result;
         result.catalog = store.ReadCatalog(kOfficialCatalogUrl, &result.catalog_warnings);
@@ -916,7 +901,7 @@ void DrawCatalogWarnings(const std::vector<std::string>& warnings) {
 
 void DrawOfficialCatalog(ModsPage& page) {
     const auto& catalog = page.official;
-    if (!catalog.entries && !page.job.valid() && catalog.error.empty()) {
+    if (catalog.needs_refresh && !page.job.valid()) {
         RefreshOfficialCatalog(page);
     }
     ImGui::BeginDisabled(page.job.valid());
@@ -928,7 +913,7 @@ void DrawOfficialCatalog(ModsPage& page) {
     ImGui::TextLinkOpenURL("Gitee 官方清单", kOfficialCatalogUrl);
 
     if (page.job.valid() && page.job_kind == JobKind::official_catalog) {
-        ImGui::TextDisabled("正在加载官方目录…");
+        ImGui::TextDisabled(catalog.entries ? "正在刷新官方目录，暂时显示上次结果…" : "正在加载官方目录…");
     } else if (!catalog.error.empty()) {
         ImGui::TextWrapped("官方目录加载失败%s。%s",
             catalog.entries ? "，显示上次结果" : "", catalog.error.c_str());
@@ -956,7 +941,7 @@ void DrawOtherSources(ModsPage& page) {
     ImGui::InputTextWithHint("##catalog", "HTTPS 目录地址", page.catalog_url.data(), page.catalog_url.size());
     ImGui::SameLine();
     if (ImGui::Button("读取目录") && page.catalog_url[0]) {
-        page.catalog_releases.values.clear();
+        page.feeds.RefreshCatalog();
         BeginJob(page, JobKind::operation, "正在读取自定义目录…", [url = std::string(page.catalog_url.data())](Store& store) {
             JobResult result;
             result.catalog = store.ReadCatalog(url, &result.catalog_warnings);
@@ -1379,7 +1364,7 @@ void DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog) 
     auto& page = ModPageState();
     try {
         CollectJob(page, game_exe);
-        CollectCatalogRelease(page.catalog_releases);
+        page.feeds.Poll(page.installed, page.updates);
         DrawGlobalModsToggle(page, game_exe);
         ImGui::BeginDisabled(page.job.valid());
         if (ImGui::Button("选择游戏目录")) {
@@ -1400,9 +1385,10 @@ void DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog) 
         ImGui::EndDisabled();
         const auto& target = game_exe;
         if (page.executable != target && !page.job.valid()) {
-            auto catalog_releases = std::move(page.catalog_releases);
+            auto feeds = std::move(page.feeds);
+            feeds.Reset();
             page = ModsPage{};
-            page.catalog_releases = std::move(catalog_releases);
+            page.feeds = std::move(feeds);
             page.executable = target;
             if (!target.empty()) ReadGame(page);
         }

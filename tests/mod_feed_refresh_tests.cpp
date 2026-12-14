@@ -1,0 +1,233 @@
+#include "../src/launcher/mod_feed_refresh.h"
+
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <iostream>
+#include <map>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+namespace mods = pal4::mods;
+using pal4::inject::launcher::ModFeedRefresh;
+using namespace std::chrono_literals;
+
+void Check(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+template <typename Predicate>
+void Until(Predicate predicate, const char* message) {
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (!predicate()) {
+        Check(std::chrono::steady_clock::now() < deadline, message);
+        std::this_thread::sleep_for(1ms);
+    }
+}
+
+mods::Installed Installed(const std::string& id) {
+    mods::Installed row;
+    row.manifest.id = id;
+    row.manifest.version = "1.0.0";
+    row.manifest.public_key = "test-key";
+    row.update_source = "https://mods.invalid/" + id + ".json";
+    return row;
+}
+
+mods::CatalogEntry Entry(const mods::Installed& row) {
+    mods::CatalogEntry entry;
+    entry.id = row.manifest.id;
+    entry.update_url = row.update_source;
+    entry.public_key = row.manifest.public_key;
+    return entry;
+}
+
+class Harness {
+    std::mutex mutex_;
+    std::condition_variable ready_;
+    std::map<std::string, std::size_t> calls_;
+    std::size_t active_ = 0;
+    std::size_t peak_ = 0;
+    bool blocked_ = true;
+
+    mods::Update Fetch(const mods::CatalogEntry& entry) {
+        std::unique_lock lock(mutex_);
+        auto attempt = ++calls_[entry.id];
+        peak_ = std::max(peak_, ++active_);
+        ready_.wait(lock, [this] { return !blocked_; });
+        --active_;
+        if (entry.id == "test.fails" && attempt == 1) throw std::runtime_error("offline");
+        return {.id = entry.id, .version = "2.0.0", .url = entry.update_url, .size = 730 + attempt};
+    }
+
+public:
+    std::vector<mods::Installed> installed;
+    std::unordered_map<std::string, mods::Update> updates;
+    ModFeedRefresh refresh{[this](const mods::CatalogEntry& entry) { return Fetch(entry); }};
+
+    ~Harness() { Release(); }
+
+    void Release() {
+        {
+            std::lock_guard lock(mutex_);
+            blocked_ = false;
+        }
+        ready_.notify_all();
+    }
+
+    std::size_t Peak() {
+        std::lock_guard lock(mutex_);
+        return peak_;
+    }
+
+    std::size_t Calls(const std::string& id) {
+        std::lock_guard lock(mutex_);
+        return calls_[id];
+    }
+
+    void FinishChecks() {
+        Until([&] {
+            refresh.Poll(installed, updates);
+            return !refresh.Checking();
+        }, "installed MOD checks did not finish");
+    }
+};
+
+void TestBoundedChecksAndCatalogSharing() {
+    Harness fixture;
+    for (int i = 0; i < 9; ++i)
+        fixture.installed.push_back(Installed("test.batch" + std::to_string(i)));
+
+    auto visible = Entry(fixture.installed.front());
+    fixture.refresh.Check(fixture.installed);
+    fixture.refresh.Poll(fixture.installed, fixture.updates);
+    Until([&] { return fixture.Peak() >= 4; }, "four installed MOD checks never started");
+    Check(fixture.refresh.Checking() && fixture.refresh.Total() == 9 && fixture.refresh.Done() == 0,
+          "installed check progress is incorrect");
+
+    Check(!fixture.refresh.Lookup(visible, true), "pending feed reported a release");
+    fixture.refresh.RefreshCatalog();
+    fixture.Release();
+    fixture.FinishChecks();
+    Check(fixture.Peak() == 4 && fixture.refresh.Done() == 9 && fixture.updates.size() == 9 &&
+          fixture.refresh.Failures() == 0, "installed MOD checks exceeded the limit or lost queued work");
+
+    const auto* release = fixture.refresh.Lookup(visible, true);
+    Check(release && release->size == 731 && release->version == "2.0.0" &&
+          fixture.Calls(visible.id) == 1, "visible catalog row did not reuse its installed check");
+}
+
+void TestFailureIsolationAndRefreshRetry() {
+    Harness fixture;
+    fixture.installed = {Installed("test.fails"), Installed("test.ok")};
+    const auto bad = Entry(fixture.installed.front());
+    const auto good = Entry(fixture.installed.back());
+    Check(!fixture.refresh.Lookup(bad, true), "visible uncached feed reported a release");
+    Until([&] { return fixture.Calls(bad.id) == 1; }, "visible row did not start a metadata request");
+
+    fixture.refresh.Check(fixture.installed);
+    fixture.refresh.Poll(fixture.installed, fixture.updates);
+    fixture.Release();
+    fixture.FinishChecks();
+    Check(fixture.refresh.Failures() == 1 && !fixture.updates.contains(bad.id) &&
+          fixture.updates.contains(good.id), "one failed request affected another MOD");
+    Check(!fixture.refresh.Lookup(bad, true) && fixture.refresh.Lookup(good, true) &&
+          fixture.Calls(bad.id) == 1, "failed feed was not shared or was retried without a refresh");
+
+    fixture.refresh.RefreshCatalog();
+    Until([&] {
+        fixture.refresh.Poll(fixture.installed, fixture.updates);
+        return fixture.refresh.Lookup(bad, true) != nullptr;
+    }, "catalog refresh did not retry the failed feed");
+    Check(fixture.Calls(bad.id) == 2, "refresh issued duplicate retries for the same catalog row");
+}
+
+void TestStaleInstalledResults() {
+    Harness fixture;
+    fixture.installed = {Installed("test.source"), Installed("test.version"), Installed("test.key")};
+    fixture.refresh.Check(fixture.installed);
+    fixture.refresh.Poll(fixture.installed, fixture.updates);
+    Until([&] { return fixture.Peak() == 3; }, "stale-check requests did not start");
+
+    auto& source = fixture.installed[0];
+    source.update_source = "https://other.invalid/release.json";
+    fixture.installed[1].manifest.version = "1.1.0";
+    fixture.installed[2].manifest.public_key = "different-key";
+    fixture.Release();
+    fixture.FinishChecks();
+
+    Check(fixture.updates.empty() && fixture.refresh.Failures() == 0,
+          "old update results were applied to a changed update source, version, or pinned key");
+    const auto moved = Entry(source);
+    Check(!fixture.refresh.Lookup(moved, false), "new feed URL reused an old feed's metadata");
+    const auto rekeyed = Entry(fixture.installed[2]);
+    Check(!fixture.refresh.Lookup(rekeyed, false), "new pinned key reused old feed metadata");
+}
+
+void TestResetDiscardsPreviousGameWork() {
+    Harness fixture;
+    for (int i = 0; i < 5; ++i)
+        fixture.installed.push_back(Installed("test.reset" + std::to_string(i)));
+    const auto entry = Entry(fixture.installed.front());
+    fixture.refresh.Check(fixture.installed);
+    fixture.refresh.Poll(fixture.installed, fixture.updates);
+    Until([&] { return fixture.Peak() >= 4; }, "previous game's requests did not start");
+
+    fixture.refresh.Reset();
+    Check(!fixture.refresh.Checking() && fixture.refresh.Total() == 0 &&
+          fixture.refresh.Done() == 0 && fixture.refresh.Failures() == 0,
+          "switching games did not reset installed check progress");
+    fixture.installed.resize(1);
+    fixture.refresh.Check(fixture.installed);
+    fixture.Release();
+    fixture.FinishChecks();
+
+    const auto* release = fixture.refresh.Lookup(entry, false);
+    Check(release && release->size == 732 && fixture.Calls(entry.id) == 2 &&
+          fixture.updates.at(entry.id).size == 732 && fixture.updates.size() == 1 &&
+          fixture.Calls("test.reset4") == 0,
+          "previous game's active or queued results leaked into the current game");
+}
+
+void TestSizedAndHiddenRowsDoNotFetch() {
+    std::map<std::string, std::size_t> calls;
+    std::mutex mutex;
+    const auto sized = [] {
+        auto entry = Entry(Installed("test.sized"));
+        entry.download_size = 888;
+        return entry;
+    }();
+    const auto hidden = Entry(Installed("test.hidden"));
+    {
+        ModFeedRefresh refresh{[&](const mods::CatalogEntry& entry) {
+            std::lock_guard lock(mutex);
+            ++calls[entry.id];
+            return mods::Update{.id = entry.id, .version = "2.0.0", .size = 731};
+        }};
+        Check(!refresh.Lookup(sized, true) && !refresh.Lookup(hidden, false),
+              "catalog-only or invisible row unexpectedly found live feed details");
+    }
+    Check(calls.empty(), "catalog row with a download size or hidden row requested live feed details");
+}
+
+}  // namespace
+
+int main() {
+    try {
+        TestBoundedChecksAndCatalogSharing();
+        TestFailureIsolationAndRefreshRetry();
+        TestStaleInstalledResults();
+        TestResetDiscardsPreviousGameWork();
+        TestSizedAndHiddenRowsDoNotFetch();
+        return 0;
+    } catch (const std::exception& ex) {
+        std::cerr << ex.what() << '\n';
+        return 1;
+    }
+}
