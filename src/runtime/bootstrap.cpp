@@ -20,6 +20,7 @@
 #include "pal4inject/main_menu_branding.h"
 #include "ipc_server.h"
 #include "main_menu_branding_patch.h"
+#include "miles_audio_overlay.h"
 #include "pal4inject/launcher.h"
 #include "pal4inject/runtime_paths.h"
 #include "pal4inject/script_mode_override.h"
@@ -216,6 +217,17 @@ DWORD WINAPI RuntimeBootstrapThread(LPVOID) {
 
     if (hooks_ok && (!IsModSession() || ModFeatureEnabled("four_party")) && !InstallFourPartyCombat(&error)) {
         AppendBootstrapLog(std::string("four_party_combat unavailable: ") + error);
+    }
+
+    // 配音/音乐不经过资源管理器，是独立的一层：即使没有内容 MOD 也要装上，
+    // 这样切到 MOD 会话后不用重启进程。
+    {
+        std::string audio_error;
+        if (!InstallMilesAudioOverlay(&audio_error)) {
+            AppendBootstrapLog(std::string("install_miles_audio_overlay failed: ") + audio_error);
+        } else {
+            AppendBootstrapLog("install_miles_audio_overlay ok");
+        }
     }
 
     bool camera_patch_ok = false;

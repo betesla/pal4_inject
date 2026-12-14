@@ -309,6 +309,12 @@ char __fastcall Hook_BinkPlayerOpenVideo(
 
 }  // namespace
 
+// Miles 的 AIL_* 也走 ANSI 文件名；和 Bink 一样，路径转不出 ANSI 时不要静默替换字符，
+// 交给调用方回退到原版文件。
+std::string MediaAnsiPath(const std::filesystem::path& path) {
+    return BinkAnsiPath(path);
+}
+
 ScopedGiTalkVoiceRequest::ScopedGiTalkVoiceRequest() noexcept {
     ++g_gi_talk_voice_request_depth;
 }

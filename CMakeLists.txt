@@ -151,6 +151,7 @@ add_library(pal4_inject_runtime_core STATIC
     src/runtime/loose_file_hooks.cpp
     src/runtime/main_menu_branding_patch.cpp
     src/runtime/media_observation_hooks.cpp
+    src/runtime/miles_audio_overlay.cpp
     src/runtime/memory_debug_runtime.cpp
     src/runtime/minimap_hooks.cpp
     src/runtime/mod_overlay.cpp
