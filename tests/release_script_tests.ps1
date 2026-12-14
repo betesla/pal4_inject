@@ -35,3 +35,13 @@ try {
 } catch { $rejected = $true }
 if (-not $rejected) { throw "Corrupted release notes were accepted." }
 Write-Output "Release notes UTF-8 transport and read-back checks passed."
+
+# Both sites read forms from the default branch. Do not let their required
+# fields or migration instructions drift apart when one template changes.
+$decoder = New-Object System.Text.UTF8Encoding($false, $true)
+$forms = foreach ($site in @(".github", ".gitee")) {
+    $path = Join-Path $repoRoot "$site/ISSUE_TEMPLATE/mod-submission.yml"
+    [IO.File]::ReadAllText($path, $decoder).Replace("`r`n", "`n")
+}
+if ($forms[0] -cne $forms[1]) { throw "MOD author enrollment forms differ between GitHub and Gitee." }
+Write-Output "MOD author enrollment forms match."

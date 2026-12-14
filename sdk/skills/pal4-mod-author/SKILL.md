@@ -175,9 +175,28 @@ $cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
 
 ## 作者入驻与自助发布
 
+首次入驻或申请迁移既有 MOD，任选 [Gitee（新建 Issue）](https://gitee.com/betesla/pal4_inject/issues/new) 或 [GitHub（入驻表单）](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml)，不必重复提交。已经开过入驻 Issue 的作者，可直接在原 Issue 补充迁移名单。
+
+### Gitee 无模板时的填写字段
+
+在 Gitee 新建 Issue 时选择「MOD 作者入驻」。若模板未加载，标题填 `[MOD 作者入驻] 你的显示名`，正文复制下面的字段并填写；无需转到 GitHub。
+
+```text
+作者 ID：
+作者显示名：
+作者主页：
+作者目录 HTTPS 直链：
+MOD ID 前缀（以句点结尾）：
+签名公钥（完整十六进制）：
+要迁移的已收录 MOD（可选，每行一项）：
+MOD ID | 原签名公钥 | 当前更新清单 HTTPS 地址
+```
+
+仅提交公钥，不要提交私钥。
+
 ### 新作者：首次入驻
 
-1. 作者只需[申请入驻](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml)一次，登记作者 ID、显示名、主页、作者目录 HTTPS 直链、以句点结尾的 MOD ID 前缀及签名公钥。不得提交私钥。
+1. 按上方入口申请入驻一次，登记作者 ID、显示名、主页、作者目录 HTTPS 直链、以句点结尾的 MOD ID 前缀及签名公钥。不得提交私钥。
 2. 向已登记的 HTTPS 地址发布 UTF-8 作者目录。格式为 `{"schema":1,"entries":[...]}`；每项填写 `id`、`name`、`description`、`update_url`，建议加 `version` 和 `size`（下载 ZIP 的正整数总字节数，可从 `update.json` 复制），以免管理器逐条查询大小；`homepage` 可选。ID 必须属于登记的前缀，更新地址须是无需登录的 HTTPS 直链；不要在作者目录重复填写作者身份或公钥。目录 JSON 不需要签名。
 3. 发布签名 ZIP 和稳定地址上的 `update.json`、`update.json.sig`，三者对应同一个 MOD；原生包、内容包均用登记的作者私钥签名。先自测，再把条目加到自己的目录，后续新 MOD 不用逐项提 Issue。
 4. 更新时递增版本，保持 ID、公钥和单项更新地址不变，发布新 ZIP、更新清单及其签名；同时更新作者目录中的 `version` 和 `size`。下架从自己的目录移除条目，不会卸载玩家已安装的 MOD。更换登记目录地址、前缀或公钥时联系目录维护者。
@@ -203,7 +222,7 @@ $cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
 ### 已收录作者：接管既有 MOD
 
 1. 把要接管的 MOD 加入作者目录，沿用原 MOD ID、签名公钥、更新地址及已有签名 ZIP；迁移本身无需重打或重签。可参考[北风7P 的作者目录](https://gitee.com/betesla/pal4plus-mods/raw/host-v2/author-catalog.json)。
-2. 在入驻表单的「要迁移的已收录 MOD」或原入驻 Issue 附上逐项的 MOD ID、公钥和更新清单 URL。同一前缀用了多把公钥时，先接管与入驻公钥匹配的 MOD；其他仍保留为中央单项条目，不要更换已安装 MOD 的旧密钥。
+2. 任选上方一个入口填写「要迁移的已收录 MOD」；有原入驻 Issue 的直接补充在那里。附上逐项的 MOD ID、公钥和更新清单 URL。同一前缀用了多把公钥时，先接管与入驻公钥匹配的 MOD；其他仍保留为中央单项条目，不要更换已安装 MOD 的旧密钥。
 3. PAL4Mods 0.3.11 读取 `mod-catalog` 分支的 [`catalog-v3.json`](https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog-v3.json)，格式仍是 `schema: 1`。维护者核对目录、ID、公钥、更新地址及签名前，旧条目仍在 v3 的 `entries`；校验通过才从 v3 移除已接管的条目。冻结的 [`catalog-v2.json`](https://gitee.com/betesla/pal4_inject/raw/mod-catalog/catalog-v2.json) 仅供 0.3.10 及更早版本读取，不随迁移修改。
 4. 接管后直接在作者目录新增、升级或下架。发布升级时先发新 ZIP 与签名更新清单，再同步更新条目的 `version` 和 `size`；从作者目录移除条目只会下架，不会卸载已安装的 MOD。
 

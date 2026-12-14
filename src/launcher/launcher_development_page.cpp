@@ -13,13 +13,17 @@ void DrawDevelopmentPage(void* avatar, void* qq_qr) {
     ImGui::TextWrapped("已收录的 MOD 可沿用原 ID、签名密钥和更新地址。提交作者清单，核对通过后即可自行上架、更新和下架。");
     ImGui::TextLinkOpenURL("发布与迁移指南", kAuthorGuideUrl);
     ImGui::SameLine();
-    ImGui::TextLinkOpenURL("申请入驻或迁移", kAuthorEnrollmentUrl);
+    ImGui::TextLinkOpenURL("Gitee 申请入驻", kGiteeAuthorEnrollmentUrl);
+    ImGui::SameLine();
+    ImGui::TextLinkOpenURL("GitHub 申请入驻", kAuthorEnrollmentUrl);
+    ImGui::TextDisabled("入驻或迁移任选一站即可。Gitee 新建 Issue 时选择「MOD 作者入驻」。");
     ImGui::SeparatorText("AI 开发 Skill");
     ImGui::TextLinkOpenURL("查看 pal4-mod-author Skill", kAuthorSkillUrl);
     ImGui::SameLine();
     if (ImGui::Button("复制给 AI")) {
         const std::string prompt = std::string("按 pal4-mod-author Skill 为 PAL4Mods 开发和测试 MOD。\n") +
             "发布与迁移指南：" + kAuthorGuideUrl + "\n" +
+            "作者入驻或迁移（任选一站）：Gitee " + kGiteeAuthorEnrollmentUrl + " 或 GitHub " + kAuthorEnrollmentUrl + "\n" +
             "自包含作者 Skill：" + kAuthorSkillUrl + "\n" +
             "作者 SDK、函数索引和参考源码（同一个 ZIP）：" + kAuthorSdkUrl + "\n" +
             "Gitee 发行镜像：" + kAuthorMirrorUrl + "\n" +

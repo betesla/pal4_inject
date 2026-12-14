@@ -51,4 +51,4 @@ $cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
 
 `update-host` 下载和校验后由独立安装器切换文件，再启动管理器确认。调用返回的 `queued: true` 表示已交给安装器。
 
-`development` 输出发布与迁移指南、入驻申请入口、作者 Skill、包含参考源码的合并 SDK、Gitee MOD 示例（含《色关：帐里人》）及支持链接。
+`development` 输出发布与迁移指南、Gitee（`author_enrollment_gitee`）及 GitHub（`author_enrollment`）入驻申请入口、作者 Skill、包含参考源码的合并 SDK、Gitee MOD 示例（含《色关：帐里人》）及支持链接。

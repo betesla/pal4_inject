@@ -326,6 +326,7 @@ bool RunLauncherCommand(const fs::path& root, const fs::path& manager, Args args
     if (command == L"development" && args.empty()) {
         PrintJson({{"skill", kAuthorSkillUrl}, {"sdk", kAuthorSdkUrl},
             {"author_guide", kAuthorGuideUrl}, {"author_enrollment", kAuthorEnrollmentUrl},
+            {"author_enrollment_gitee", kGiteeAuthorEnrollmentUrl},
             {"reference_source", kAuthorSdkUrl}, {"gitee_release", kAuthorMirrorUrl},
             {"mod_examples", kModExamplesUrl}, {"dream_trial", kDreamTrialExampleUrl},
             {"developer_bilibili", kDeveloperBilibiliUrl},
