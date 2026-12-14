@@ -45,3 +45,12 @@ $forms = foreach ($site in @(".github", ".gitee")) {
 }
 if ($forms[0] -cne $forms[1]) { throw "MOD author enrollment forms differ between GitHub and Gitee." }
 Write-Output "MOD author enrollment forms match."
+
+# A bare /issues/new opens a blank editor on Gitee, not the template picker.
+foreach ($file in @("src/launcher/development_links.h", "README.md", "docs/mod_author_guide.md", "sdk/skills/pal4-mod-author/SKILL.md")) {
+    $content = [IO.File]::ReadAllText((Join-Path $repoRoot $file), $decoder)
+    foreach ($domain in @("gitee.com", "github.com")) {
+        $url = "https://$domain/betesla/pal4_inject/issues/new?template=mod-submission.yml"
+        if (-not $content.Contains($url)) { throw "Missing direct author form in ${file}: $url" }
+    }
+}

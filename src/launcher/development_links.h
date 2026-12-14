@@ -7,7 +7,7 @@ inline constexpr char kAuthorSkillUrl[] =
 inline constexpr char kAuthorGuideUrl[] =
     "https://gitee.com/betesla/pal4_inject/blob/main/docs/mod_author_guide.md";
 inline constexpr char kGiteeAuthorEnrollmentUrl[] =
-    "https://gitee.com/betesla/pal4_inject/issues/new";
+    "https://gitee.com/betesla/pal4_inject/issues/new?template=mod-submission.yml";
 inline constexpr char kAuthorEnrollmentUrl[] =
     "https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml";
 inline constexpr char kAuthorSdkUrl[] =

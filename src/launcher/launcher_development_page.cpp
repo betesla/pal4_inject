@@ -16,7 +16,7 @@ void DrawDevelopmentPage(void* avatar, void* qq_qr) {
     ImGui::TextLinkOpenURL("Gitee 申请入驻", kGiteeAuthorEnrollmentUrl);
     ImGui::SameLine();
     ImGui::TextLinkOpenURL("GitHub 申请入驻", kAuthorEnrollmentUrl);
-    ImGui::TextDisabled("入驻或迁移任选一站即可。Gitee 新建 Issue 时选择「MOD 作者入驻」。");
+    ImGui::TextDisabled("入驻或迁移任选一站，填写「MOD 作者入驻」表单即可。");
     ImGui::SeparatorText("AI 开发 Skill");
     ImGui::TextLinkOpenURL("查看 pal4-mod-author Skill", kAuthorSkillUrl);
     ImGui::SameLine();

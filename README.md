@@ -3,7 +3,7 @@
 PAL4Plus 是《仙剑奇侠传四》的 MOD 宿主和管理器，支持 SHA-256 为 `9b7f7824b47cb6a06893a544323bb4f9692a79321a052aeabb341ce4035f88c3` 的 RW 1.1 `PAL4.exe`。新版宿主只提供一个宿主安装包，不内置 `PAL4.exe`、游戏资源或 MOD。程序缺失时可从 [Gitee 独立发行](https://gitee.com/betesla/pal4_originalexe/releases/tag/rw-1.1)补装，MOD 从目录联网安装。
 
 - [安装、打包及发行版验收](docs/mod_host.md)
-- [MOD 作者手册](docs/mod_author_guide.md) · [作者 Skill](sdk/skills/pal4-mod-author/SKILL.md) · 作者入驻或迁移：[Gitee（新建 Issue）](https://gitee.com/betesla/pal4_inject/issues/new) / [GitHub（入驻表单）](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml)（任选其一）
+- [MOD 作者手册](docs/mod_author_guide.md) · [作者 Skill](sdk/skills/pal4-mod-author/SKILL.md) · 作者入驻或迁移：[Gitee（入驻表单）](https://gitee.com/betesla/pal4_inject/issues/new?template=mod-submission.yml) / [GitHub（入驻表单）](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml)（任选其一）
 - [v0.3.11 发布说明](docs/release_notes_v0.3.11.md)
 - [v0.3.10 发布说明](docs/release_notes_v0.3.10.md)
 - [v0.3.9 发布说明](docs/release_notes_v0.3.9.md)
@@ -17,7 +17,7 @@ PAL4Plus 是《仙剑奇侠传四》的 MOD 宿主和管理器，支持 SHA-256 
 ## 0.3.11：已收录的 MOD 如何改为作者维护？
 
 1. 在自己的仓库发布一份可匿名访问的 [作者清单示例](https://gitee.com/betesla/pal4plus-mods/blob/host-v2/author-catalog.json)，列出要接管的 MOD。沿用原 ID、公钥和更新地址，已有签名包不用重打。
-2. 新作者和已收录作者均可任选上方 Gitee 或 GitHub 入口，无需重复提交。Gitee 新建 Issue 时选择「MOD 作者入驻」；若模板未加载，直接在 Gitee Issue 粘贴[填写字段](docs/mod_author_guide.md#gitee-无模板时的填写字段)。已开过入驻 Issue 的作者可在原 Issue 补充迁移名单。**不要提交私钥。** 维护者核对通过后，只撤下新版目录里已完成交接的单项记录。未迁移的 MOD 继续展示。
+2. 新作者和已收录作者均可任选上方 Gitee 或 GitHub 入口，无需重复提交。若 Gitee 模板未加载，直接在 Gitee Issue 粘贴[填写字段](docs/mod_author_guide.md#gitee-无模板时的填写字段)。已开过入驻 Issue 的作者可在原 Issue 补充迁移名单。**不要提交私钥。** 维护者核对通过后，只撤下新版目录里已完成交接的单项记录。未迁移的 MOD 继续展示。
 3. 此后发新版，先上传签名 ZIP、更新 `update.json` 和 `update.json.sig`，再同步作者清单的版本和 ZIP 字节数；新增或下架也只需改自己的清单。玩家刷新即可看到。详见[作者指南](docs/mod_author_guide.md#作者入驻与自助发布)。
 
 ## Win32 构建

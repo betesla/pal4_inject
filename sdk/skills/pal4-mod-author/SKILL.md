@@ -175,11 +175,11 @@ $cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
 
 ## 作者入驻与自助发布
 
-首次入驻或申请迁移既有 MOD，任选 [Gitee（新建 Issue）](https://gitee.com/betesla/pal4_inject/issues/new) 或 [GitHub（入驻表单）](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml)，不必重复提交。已经开过入驻 Issue 的作者，可直接在原 Issue 补充迁移名单。
+首次入驻或申请迁移既有 MOD，任选 [Gitee（入驻表单）](https://gitee.com/betesla/pal4_inject/issues/new?template=mod-submission.yml) 或 [GitHub（入驻表单）](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml)，不必重复提交。已经开过入驻 Issue 的作者，可直接在原 Issue 补充迁移名单。
 
 ### Gitee 无模板时的填写字段
 
-在 Gitee 新建 Issue 时选择「MOD 作者入驻」。若模板未加载，标题填 `[MOD 作者入驻] 你的显示名`，正文复制下面的字段并填写；无需转到 GitHub。
+上方链接直达「MOD 作者入驻」表单。若未加载，可[新建普通 Issue](https://gitee.com/betesla/pal4_inject/issues/new)，标题填 `[MOD 作者入驻] 你的显示名`，正文复制下面的字段并填写；无需转到 GitHub。
 
 ```text
 作者 ID：
