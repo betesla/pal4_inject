@@ -1,4 +1,5 @@
 #include "launcher_mods_page.h"
+#include "catalog_groups.h"
 #include "mod_feed_refresh.h"
 #include "bundled_mods.h"
 #include "imgui_host.h"
@@ -179,6 +180,7 @@ struct ModsPage {
     std::vector<CatalogEntry> catalog;
     std::vector<std::string> catalog_warnings;
     std::optional<CatalogEntry> author_source;
+    bool reveal_author_source = false;
     OfficialCatalog official;
     ModFeedRefresh feeds{[](const CatalogEntry& entry) {
         // Only the URL, ID and pinned public key participate in a feed read.
@@ -419,7 +421,10 @@ void CollectJob(ModsPage& page, std::filesystem::path& target) {
         page.catalog = std::move(*result.catalog);
         page.catalog_warnings = std::move(result.catalog_warnings);
     }
-    if (result.source) page.author_source = std::move(*result.source);
+    if (result.source) {
+        page.author_source = std::move(*result.source);
+        page.reveal_author_source = true;
+    }
     if (result.recheck_updates) {
         page.updates.clear();
         page.check_after = Clock::now();
@@ -829,7 +834,7 @@ void DrawCatalogRow(ModsPage& page, const CatalogEntry& entry) {
     ImGui::TextWrapped("%s", entry.name.c_str());
     DrawCatalogReleaseColumns(page, entry);
     ImGui::TableSetColumnIndex(3);
-    DrawAuthor(entry.author, entry.homepage);
+    if (CanOpenHomepage(entry.homepage)) ImGui::TextLinkOpenURL("主页", entry.homepage.c_str());
     if (ImGui::TableSetColumnIndex(4)) DrawCatalogDescription(entry.description);
     ImGui::TableSetColumnIndex(5);
     const auto installed = std::find_if(page.installed.cbegin(), page.installed.cend(),
@@ -863,21 +868,49 @@ void DrawCatalogRow(ModsPage& page, const CatalogEntry& entry) {
 
 void DrawCatalogEntries(ModsPage& page, const char* table_id, const std::vector<CatalogEntry>& entries,
                         const CatalogEntry* author_source = nullptr) {
-    if (!ImGui::BeginTable(table_id, 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) return;
-    ImGui::TableSetupColumn("MOD", ImGuiTableColumnFlags_WidthStretch, 1.0F);
-    ImGui::TableSetupColumn("版本", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 4.8F);
-    ImGui::TableSetupColumn("大小", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 6.0F);
-    ImGui::TableSetupColumn("作者", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 5.4F);
-    ImGui::TableSetupColumn("说明", ImGuiTableColumnFlags_WidthStretch, 2.1F);
-    ImGui::TableSetupColumn("状态 / 操作", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 8.2F);
-    ImGui::TableHeadersRow();
-    if (author_source) {
-        ImGui::PushID("author_source");
-        DrawCatalogRow(page, *author_source);
+    const auto groups = GroupCatalog(entries, author_source);
+    ImGui::PushID(table_id);
+    ImGui::Text("%zu 位作者 · %zu 个 MOD", groups.size(), entries.size() + (author_source ? 1u : 0u));
+    if (groups.empty()) {
         ImGui::PopID();
+        return;
     }
-    for (const auto& entry : entries) DrawCatalogRow(page, entry);
-    ImGui::EndTable();
+    std::optional<bool> expand_all;
+    ImGui::SameLine();
+    if (ImGui::SmallButton("全部展开")) expand_all = true;
+    ImGui::SameLine();
+    if (ImGui::SmallButton("全部折叠")) expand_all = false;
+
+    if (ImGui::BeginTable("mods", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
+        ImGui::TableSetupColumn("MOD", ImGuiTableColumnFlags_WidthStretch, 1.0F);
+        ImGui::TableSetupColumn("版本", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 4.8F);
+        ImGui::TableSetupColumn("大小", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 6.0F);
+        ImGui::TableSetupColumn("链接", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 3.0F);
+        ImGui::TableSetupColumn("说明", ImGuiTableColumnFlags_WidthStretch, 2.1F);
+        ImGui::TableSetupColumn("状态 / 操作", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 8.2F);
+        ImGui::TableHeadersRow();
+        for (const auto& group : groups) {
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            if (expand_all) ImGui::SetNextItemOpen(*expand_all);
+            else if (page.reveal_author_source && group.entries.front() == author_source)
+                ImGui::SetNextItemOpen(true);
+            // Keep the ID independent of row count, position and cache refresh.
+            const auto flags = ImGuiTreeNodeFlags_CollapsingHeader | ImGuiTreeNodeFlags_SpanAllColumns |
+                ImGuiTreeNodeFlags_LabelSpanAllColumns | (groups.size() == 1 ? ImGuiTreeNodeFlags_DefaultOpen : 0);
+            if (!ImGui::TreeNodeEx(group.author.c_str(), flags, "%s    ·    %zu 个 MOD",
+                    group.author.empty() ? "未署名" : group.author.c_str(), group.entries.size())) continue;
+
+            for (const auto* entry : group.entries) {
+                if (entry == author_source) ImGui::PushID("author_source");
+                DrawCatalogRow(page, *entry);
+                if (entry == author_source) ImGui::PopID();
+            }
+        }
+        if (author_source) page.reveal_author_source = false;
+        ImGui::EndTable();
+    }
+    ImGui::PopID();
 }
 
 void RefreshOfficialCatalog(ModsPage& page) {
@@ -919,7 +952,6 @@ void DrawOfficialCatalog(ModsPage& page) {
             catalog.entries ? "，显示上次结果" : "", catalog.error.c_str());
     }
     if (catalog.entries) {
-        ImGui::Text("官方目录 · %zu 个 MOD", catalog.entries->size());
         DrawCatalogWarnings(catalog.warnings);
         DrawCatalogEntries(page, "official_catalog", *catalog.entries);
     }

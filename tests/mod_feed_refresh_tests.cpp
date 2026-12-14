@@ -1,3 +1,4 @@
+#include "../src/launcher/catalog_groups.h"
 #include "../src/launcher/mod_feed_refresh.h"
 
 #include <algorithm>
@@ -15,6 +16,7 @@
 namespace {
 
 namespace mods = pal4::mods;
+using pal4::inject::launcher::GroupCatalog;
 using pal4::inject::launcher::ModFeedRefresh;
 using namespace std::chrono_literals;
 
@@ -216,6 +218,41 @@ void TestSizedAndHiddenRowsDoNotFetch() {
     Check(calls.empty(), "catalog row with a download size or hidden row requested live feed details");
 }
 
+void TestCatalogAuthorGroups() {
+    const std::vector<mods::CatalogEntry> entries = {
+        {.id = "test.zulu.first", .author = "Zulu", .public_key = "key-a"},
+        {.id = "test.unknown.first", .public_key = "key-a"},
+        {.id = "test.alpha", .author = "Alpha", .public_key = "key-a"},
+        {.id = "test.zulu.second", .author = "Zulu", .public_key = "key-b"},
+        {.id = "test.unknown.second", .public_key = "key-c"},
+    };
+    const mods::CatalogEntry source{
+        .id = "test.alpha", .author = "Alpha", .update_url = "https://source.invalid/mod.json",
+        .public_key = "key-d",
+    };
+    using Pointers = std::vector<const mods::CatalogEntry*>;
+
+    const auto groups = GroupCatalog(entries);
+    Check(groups.size() == 3 && groups[0].author == "Zulu" &&
+          groups[1].author.empty() && groups[2].author == "Alpha",
+          "catalog author groups did not retain order of first appearance");
+    Check(groups[0].entries == Pointers{&entries[0], &entries[3]} &&
+          groups[1].entries == Pointers{&entries[1], &entries[4]} &&
+          groups[2].entries == Pointers{&entries[2]},
+          "catalog entries were reordered or grouped by key rather than author display name");
+
+    const auto with_source = GroupCatalog(entries, &source);
+    Check(with_source.size() == 3 && with_source[0].author == "Alpha" &&
+          with_source[0].entries == Pointers{&source, &entries[2]} &&
+          with_source[1].author == "Zulu" && with_source[2].author.empty(),
+          "manual source did not lead the grouping or lost a duplicate catalog ID");
+
+    Check(GroupCatalog({}).empty(), "empty catalog produced an author group");
+    const auto source_only = GroupCatalog({}, &source);
+    Check(source_only.size() == 1 && source_only[0].author == "Alpha" &&
+          source_only[0].entries == Pointers{&source}, "manual source was lost when the catalog was empty");
+}
+
 }  // namespace
 
 int main() {
@@ -225,6 +262,7 @@ int main() {
         TestStaleInstalledResults();
         TestResetDiscardsPreviousGameWork();
         TestSizedAndHiddenRowsDoNotFetch();
+        TestCatalogAuthorGroups();
         return 0;
     } catch (const std::exception& ex) {
         std::cerr << ex.what() << '\n';
