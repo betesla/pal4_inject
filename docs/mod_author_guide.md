@@ -73,6 +73,8 @@ SDK 头文件是 `include/pal4mods/host.h`。Win32 x86 DLL 使用 `__cdecl`，�
 
 面板声明支持多个组，每组写 `title` 和 `fields`。字段使用固定的 `id`，并声明 `label`、`type`、`default` 和可选的 `help`。类型包括 `bool`、`int`、`float`、`slider`、`enum`、`text`、`keybind`。滑条用 `min`、`max` 和 `step`，枚举 `options` 由 `value` 与 `label` 组成。可用 `examples/panel/mod.json` 作示例。
 
+在 Windows 管理器的「MOD 管理 → 设置」中，`text` 字段可加 `"file_picker": ["ttf", "ttc", "otf"]` 显示「浏览…」按钮。数组是文件选择器的扩展名筛选，填写不带点号的扩展名，空数组显示所有文件。选择文件后，以 UTF-8 绝对路径填入现有文本框。路径仍受 `max_length` 约束，点击「保存设置」后随现有设置存档。玩家可以手动填入或清空路径，取消文件选择会保留原值。旧版管理器和游戏内设置面板仍以文本框显示此字段。MOD 按原有字段 ID 读取字符串，并自行打开文件。
+
 默认在下次启动时应用设置。标记 `"live": true` 的字段可由运行中的 MOD 接收。先在设置前置回调验证新值，接受后在后置回调应用。字段 ID 是存档式偏好的键，升级时保留同一字段的兼容值。把超出 SDK 能力的修改点反馈给宿主维护方，使用宿主仲裁注册和独占声明，确保与其他 MOD 共存。
 
 ## 反馈与赞助入口

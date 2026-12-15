@@ -247,6 +247,27 @@ std::filesystem::path BrowseZip() {
     return BrowseFile(L"MOD 压缩包 (*.zip)\0*.zip\0全部文件 (*.*)\0*.*\0");
 }
 
+std::string BrowseModSettingFile(const nlohmann::json& extensions) {
+    std::wstring filter;
+    if (!extensions.empty()) {
+        std::wstring pattern;
+        for (const auto& extension : extensions) {
+            if (!pattern.empty()) pattern += L';';
+            pattern += L"*.";
+            const auto& ascii = extension.get_ref<const std::string&>();
+            pattern.append(ascii.begin(), ascii.end());
+        }
+        filter = L"指定文件 (" + pattern + L")";
+        filter.push_back(L'\0');
+        filter += pattern;
+        filter.push_back(L'\0');
+    }
+    constexpr wchar_t all_files[] = L"全部文件 (*.*)\0*.*\0";
+    filter.append(all_files, std::size(all_files));
+    const auto path = BrowseFile(filter.c_str()).u8string();
+    return {path.begin(), path.end()};
+}
+
 std::filesystem::path ManagerFolder() {
     std::array<wchar_t, 32768> path{};
     const auto length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
@@ -1097,7 +1118,7 @@ void DrawModSettingsWindow(ModsPage& page) {
         if (ImGui::BeginChild("settings_fields", {0, -footer}, ImGuiChildFlags_Borders)) {
             if (available) {
                 ImGui::BeginDisabled(saving);
-                pal4::mods::DrawModPanel(mod->manifest.panel, window.draft, window.panel);
+                pal4::mods::DrawModPanel(mod->manifest.panel, window.draft, window.panel, BrowseModSettingFile);
                 ImGui::EndDisabled();
             } else {
                 ImGui::TextWrapped("MOD 版本已变化，请重新打开设置。");
