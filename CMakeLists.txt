@@ -105,6 +105,7 @@ add_library(pal4_inject_common STATIC
     src/common/input_logic.cpp
     src/common/input_queue.cpp
     src/common/launcher.cpp
+    src/common/database_merge.cpp
     src/common/loose_file_overlay.cpp
     src/common/memory_debug.cpp
     src/common/protocol.cpp
@@ -278,6 +279,9 @@ pal4_inject_add_dev_publish(
 
 if(PAL4_INJECT_BUILD_TESTS)
     enable_testing()
+    add_executable(pal4_database_merge_tests tests/database_merge_tests.cpp)
+    target_link_libraries(pal4_database_merge_tests PRIVATE pal4_inject_common)
+    add_test(NAME pal4_database_merge_tests COMMAND pal4_database_merge_tests)
     add_executable(pal4_game_config_tests tests/game_config_tests.cpp src/launcher/game_config.cpp)
     target_include_directories(pal4_game_config_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/launcher)
     target_link_libraries(pal4_game_config_tests PRIVATE pal4_inject_common)
