@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
+#include <string>
 #include <string_view>
 #include <Windows.h>
 
@@ -17,7 +19,13 @@ bool ModFeatureEnabled(std::string_view feature) noexcept;
 std::filesystem::path ActiveModDirectory(std::string_view feature);
 bool ModSessionNeedsHook(HookId id) noexcept;
 void PrepareModPreferences(InjectPersistedSettings& settings);
-std::optional<std::filesystem::path> ResolveModResource(std::string_view path, bool text_script);
+std::optional<std::filesystem::path> ResolveModResource(
+    std::string_view path, bool text_script, bool* is_pal4_database = nullptr);
+struct ModDatabaseSource {
+    std::string mod_id;
+    std::filesystem::path file;
+};
+std::span<const ModDatabaseSource> ModDatabaseSources() noexcept;
 bool ModSessionHasListeners(std::uint32_t id) noexcept;
 bool DispatchModEvent(std::uint32_t id, std::uint32_t phase,
                       std::int32_t code = 0, std::int32_t value = 0,
