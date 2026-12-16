@@ -51,6 +51,15 @@ python tools/p4mod.py inspect ./my-mod.p4mod.zip
 
 用 `content` 包，把可在原版播放的 Bink 视频按原名放到 `files/gamedata/video/`，例如 `files/gamedata/video/END1.bik`。这里使用游戏要播放的文件名，不用原 CPK 名，也无需附带或重打 `videob.cpk`。一个包可以替换多段；同名资源按启用 MOD 的优先级选取，未找到或打开失败时继续使用原版。配额按媒体计算。非系统编码路径如无法取得可用的短路径，会回退到原版视频。
 
+### 替换配音
+
+包含 Miles 音频覆盖层的宿主支持用内容包替换配音。把文件按游戏请求的原名放到
+`files/gamedata/PALSound/`，例如 `files/gamedata/PALSound/40858.mp3`；只接受 `.mp3`
+和 `.wav`，路径规则与其他 `gamedata/` 覆盖相同。命中时宿主把 Miles 的文件名指向包内文件，
+游戏目录里的原版 mp3 不会被改写；停用 MOD 后恢复原版配音。旧宿主没有这一层，包内 mp3
+不会生效。BGM 使用的虚拟文件名不适用这种按路径覆盖，音乐仍按原版播放。音频不做内容
+校验，损坏文件只会让对应声音缺失，不会自动回退。
+
 ## 原生和配置接口
 
 ### 宽屏实现
