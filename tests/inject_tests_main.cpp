@@ -2217,17 +2217,25 @@ void TestLauncherNaming() {
     pal4::inject::ConfigureProcessStartupInfo(options, &startup);
     assert((startup.dwFlags & STARTF_USESHOWWINDOW) != 0);
     assert(startup.wShowWindow == SW_HIDE);
+    const auto fixture_root = std::filesystem::temp_directory_path() /
+        ("pal4_inject_launcher_test_" + std::to_string(GetCurrentProcessId()) + "_" +
+         std::to_string(GetTickCount64()));
+    assert(std::filesystem::create_directory(fixture_root));
+    const auto launch_exe = fixture_root / "launch.exe";
+    {
+        std::ofstream output(launch_exe, std::ios::binary);
+        output << "stub";
+    }
     options.background_window = false;
-    options.game_root = "I:\\Games\\PAL4_game";
+    options.game_root = fixture_root;
     std::filesystem::path exe_path;
     std::filesystem::path workdir;
     std::string error;
     assert(pal4::inject::ResolveLaunchPaths(options, &exe_path, &workdir, &error));
-    assert(exe_path == std::filesystem::path("I:\\Games\\PAL4_game\\launch.exe"));
-    assert(workdir == std::filesystem::path("I:\\Games\\PAL4_game"));
+    assert(exe_path == launch_exe);
+    assert(workdir == fixture_root);
 
-    const auto direct_exe =
-        std::filesystem::temp_directory_path() / "pal4_inject_launcher_target.exe";
+    const auto direct_exe = fixture_root / "direct.exe";
     {
         std::ofstream output(direct_exe, std::ios::binary | std::ios::trunc);
         output << "stub";
@@ -2238,6 +2246,8 @@ void TestLauncherNaming() {
     assert(exe_path == direct_exe);
     assert(workdir == direct_exe.parent_path());
     std::filesystem::remove(direct_exe);
+    std::filesystem::remove(launch_exe);
+    std::filesystem::remove(fixture_root);
 }
 
 void TestCameraYawGuardScope() {
