@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "imgui.h"
@@ -120,6 +121,15 @@ bool ValidFieldId(const std::string& id) {
         });
 }
 
+bool IsFileExtension(const Json& value) {
+    if (!value.is_string()) return false;
+    const auto& extension = value.get_ref<const std::string&>();
+    return !extension.empty() && std::all_of(extension.begin(), extension.end(), [](unsigned char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '_' || c == '-';
+    });
+}
+
 bool ValidateFieldDefinition(const Json& field, std::string& error) {
     const auto id = Text(field, "id");
     const auto type = Text(field, "type");
@@ -138,6 +148,12 @@ bool ValidateFieldDefinition(const Json& field, std::string& error) {
         (!Member(field, "min") || !Member(field, "max") ||
          Number(field, "min", 0) >= Number(field, "max", 0))) {
         error = "滑条 " + id + " 需要有效的最小值和最大值";
+        return false;
+    }
+    if (const Json* extensions = Member(field, "file_picker"); extensions &&
+        (type != "text" || !extensions->is_array() ||
+         !std::all_of(extensions->begin(), extensions->end(), IsFileExtension))) {
+        error = "字段 " + id + " 的文件选择扩展名无效";
         return false;
     }
     if (const Json* live = Member(field, "live"); live && !live->is_boolean()) {
@@ -243,7 +259,45 @@ bool DrawKeybind(const std::string& id, const std::string& label, Json& value, P
     return false;
 }
 
-bool DrawField(const Json& field, Json& value, PanelState& state) {
+bool DrawTextField(const Json& field, const std::string& id, const std::string& label,
+                   Json& value, PanelState& state, PanelFilePicker pick_file) {
+    const auto& current = value.get_ref<const std::string&>();
+    std::vector<char> buffer(MaxLength(field) + 1, 0);
+    std::copy_n(current.data(), (std::min)(current.size(), buffer.size() - 1), buffer.data());
+
+    const auto* extensions = Member(field, "file_picker");
+    const bool can_browse = extensions && pick_file;
+    constexpr char browse[] = "浏览…";
+    if (can_browse) {
+        const auto& style = ImGui::GetStyle();
+        const float button_width = ImGui::CalcTextSize(browse).x + style.FramePadding.x * 2;
+        ImGui::SetNextItemWidth((std::max)(1.0F, ImGui::CalcItemWidth() - button_width - style.ItemSpacing.x));
+    }
+    bool changed = ImGui::InputText(label.c_str(), buffer.data(), buffer.size()) && current != buffer.data();
+    if (changed) {
+        value = std::string(buffer.data());
+        if (state.file_pick_error == id) state.file_pick_error.clear();
+    }
+    if (can_browse) {
+        ImGui::SameLine();
+        if (ImGui::Button(browse)) {
+            std::string selected = pick_file(*extensions);
+            if (!selected.empty()) {
+                if (selected.size() > MaxLength(field)) {
+                    state.file_pick_error = id;
+                } else {
+                    changed |= value != selected;
+                    value = std::move(selected);
+                    if (state.file_pick_error == id) state.file_pick_error.clear();
+                }
+            }
+        }
+        if (state.file_pick_error == id) ImGui::TextWrapped("文件路径超出此字段的长度限制。");
+    }
+    return changed;
+}
+
+bool DrawField(const Json& field, Json& value, PanelState& state, PanelFilePicker pick_file) {
     const auto type = Text(field, "type");
     const auto id = Text(field, "id");
     const auto label = Text(field, "label", id);
@@ -254,13 +308,7 @@ bool DrawField(const Json& field, Json& value, PanelState& state) {
             return true;
         }
     } else if (type == "text") {
-        const auto current = value.get<std::string>();
-        std::vector<char> buffer(MaxLength(field) + 1, 0);
-        std::copy_n(current.data(), (std::min)(current.size(), buffer.size() - 1), buffer.data());
-        if (ImGui::InputText(label.c_str(), buffer.data(), buffer.size()) && current != buffer.data()) {
-            value = std::string(buffer.data());
-            return true;
-        }
+        return DrawTextField(field, id, label, value, state, pick_file);
     } else if (type == "enum") {
         const auto& options = *Member(field, "options");
         const auto current = std::find_if(options.begin(), options.end(), [&value](const Json& row) {
@@ -355,7 +403,7 @@ Json ResolvePanelValues(const Json& panel, const Json& saved) {
     return effective;
 }
 
-bool DrawModPanel(const Json& panel, Json& values, PanelState& state) {
+bool DrawModPanel(const Json& panel, Json& values, PanelState& state, PanelFilePicker pick_file) {
     if (!panel.is_array() || !values.is_object()) {
         return false;
     }
@@ -374,7 +422,7 @@ bool DrawModPanel(const Json& panel, Json& values, PanelState& state) {
                 const auto it = values.find(id);
                 if (it == values.end() || !ValidFieldValue(field, *it)) continue;
                 ImGui::PushID(id.c_str());
-                changed |= DrawField(field, *it, state);
+                changed |= DrawField(field, *it, state, pick_file);
                 const auto help_text = Text(field, "help");
                 if (!help_text.empty()) ImGui::TextDisabled("%s", help_text.c_str());
                 ImGui::TextDisabled("%s", Flag(field, "live") ? "支持游戏内实时应用" : "下次启动生效");

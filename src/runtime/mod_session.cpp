@@ -17,6 +17,7 @@
 #include "feature_providers.h"
 #include "legacy_mod_adapters.h"
 #include "mod_overlay.h"
+#include "pal4inject/database_merge.h"
 #include "pal4inject/loose_file_overlay.h"
 #include "pal4inject/hook_inventory.h"
 #include "pal4inject/host_display_settings.h"
@@ -65,6 +66,7 @@ struct ModSession {
     std::set<std::string> claims;
     std::set<HookId> required_hooks;
     std::map<std::wstring, fs::path, std::less<>> resources;
+    std::vector<ModDatabaseSource> database_sources;
     std::set<std::string_view, std::less<>> active_ids;
     std::atomic<bool> activation_complete{false};
     std::atomic<bool> bootstrap_dispatched{false};
@@ -355,7 +357,12 @@ bool StartModSession(HMODULE system_d3d9) noexcept {
             for (const auto& file : mod.manifest.files) {
                 if (file.path.starts_with("gamedata/")) {
                     const auto path = PathFromUtf8(file.path);
-                    g_session->resources.try_emplace(ResourceKey(path), mod.directory / path);
+                    const auto key = ResourceKey(path);
+                    const auto installed = mod.directory / path;
+                    g_session->resources.try_emplace(key, installed);
+                    if (key == kPal4DatabasePath) {
+                        g_session->database_sources.push_back({mod.manifest.id, installed});
+                    }
                 }
             }
             entries.push_back({mod.manifest.id, mod.manifest.name, mod.manifest.panel, mod.settings});
@@ -431,7 +438,9 @@ void RecordModPhase(std::string_view phase) {
     }
 }
 
-std::optional<fs::path> ResolveModResource(std::string_view resource, bool text_script) {
+std::optional<fs::path> ResolveModResource(
+    std::string_view resource, bool text_script, bool* is_pal4_database) {
+    if (is_pal4_database) *is_pal4_database = false;
     const auto normalized = NormalizeLooseResourcePath(resource);
     if (!g_session || !normalized) {
         return std::nullopt;
@@ -440,8 +449,15 @@ std::optional<fs::path> ResolveModResource(std::string_view resource, bool text_
     if (text_script && ResourceKey(relative.extension()) == L".csb") {
         relative.replace_extension(L".cs");
     }
-    const auto found = g_session->resources.find(ResourceKey(relative));
+    const auto key = ResourceKey(relative);
+    if (is_pal4_database) *is_pal4_database = key == kPal4DatabasePath;
+    const auto found = g_session->resources.find(key);
     return found == g_session->resources.end() ? std::nullopt : std::optional<fs::path>(found->second);
+}
+
+std::span<const ModDatabaseSource> ModDatabaseSources() noexcept {
+    if (!g_session || !g_session->activation_complete.load(std::memory_order_acquire)) return {};
+    return g_session->database_sources;
 }
 
 bool SaveModSetting(std::string_view id, std::string_view key, std::string_view value_json,

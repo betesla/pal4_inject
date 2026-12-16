@@ -91,6 +91,7 @@ inline constexpr std::uint32_t kBinkUpdateVideo = 0x65CA40;
 inline constexpr std::uint32_t kBinkPlayerCloseVideo = 0x65D0A0;
 inline constexpr std::uint32_t kDrawTexturedRectangle = 0x419A60;
 inline constexpr std::uint32_t kOpenPackageResourceFile = 0x66E820;
+inline constexpr std::uint32_t kCloseCpkFile = 0x793C10;
 inline constexpr std::uint32_t kPackageResourceFileExists = 0x66E950;
 inline constexpr std::uint32_t kTextScriptInterpreterInitialize = 0x7E0DA0;
 inline constexpr std::uint32_t kCombatHandleAction = 0x57C4B0;

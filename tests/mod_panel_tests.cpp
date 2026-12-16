@@ -48,5 +48,24 @@ int main() {
     malformed = panel;
     malformed[0]["fields"][0]["max"] = 10;
     passed &= Check(!pal4::mods::ValidatePanelSchema(malformed, error), "invalid default accepted");
+    auto with_file_picker = panel;
+    auto& path_field = with_file_picker[0]["fields"][4];
+    path_field["file_picker"] = {"ttf", "ttc", "otf"};
+    const std::string font_path = R"(C:\游戏字体\测试字体.ttc)";
+    passed &= Check(pal4::mods::ValidatePanelSchema(with_file_picker, error) &&
+                    pal4::mods::ValidatePanelValue(with_file_picker, "author", font_path, error) &&
+                    pal4::mods::ResolvePanelValues(with_file_picker, json{{"author", font_path}})
+                        .at("author") == font_path,
+                    "file picker did not preserve a saved UTF-8 string");
+    path_field["file_picker"] = json::array();
+    passed &= Check(pal4::mods::ValidatePanelSchema(with_file_picker, error),
+                    "file picker without filters rejected");
+    path_field["file_picker"] = {"ttf;*.exe"};
+    passed &= Check(!pal4::mods::ValidatePanelSchema(with_file_picker, error),
+                    "file picker accepted an invalid extension");
+    path_field.erase("file_picker");
+    with_file_picker[0]["fields"][2]["file_picker"] = {"ttf"};
+    passed &= Check(!pal4::mods::ValidatePanelSchema(with_file_picker, error),
+                    "file picker accepted on a non-text field");
     return passed ? EXIT_SUCCESS : EXIT_FAILURE;
 }
