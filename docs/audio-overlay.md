@@ -68,11 +68,13 @@ AIL_file_read(name, dest)
 - 只改 `.idata` 一个槽位，出问题就是「不生效」而不是「崩在别人代码里」。
 
 开关复用现有的 `HookId::loose_file_overlay` 模式 —— 语义一致：
-**MOD 覆盖游戏文件生效时，音频也一起生效**；`replace_strict` 和 `observe_only` 下不接管。
+**MOD 覆盖游戏文件生效时，音频也一起生效**；只有 `observe_only` 下不接管。
 
 安装时机在 `bootstrap.cpp`，`InstallBootstrapHooks` 之后。注意 `DllMain` 起的
-bootstrap 线程与加载器是并发的，`launch.exe` 的导入表可能还没绑定完，所以对
-「槽位为 0」这一种情况最多重试 2 秒（200 × 10ms），不把竞态当成失败。
+bootstrap 线程与加载器是并发的，`launch.exe` 的导入表可能还没绑定完：槽位可能是
+0，也可能还是 hint/name 表的 RVA。这两种值都小于主模块映像大小，安装器会等待
+最多 2 秒（200 × 10ms），不把竞态当成失败。写入槽位后会回读校验；任何一步失败，
+都已经写入的槽位会按原值复原，不会留下「read 换了、size 没换」的半安装状态。
 
 ## 4. 日志与验证
 
@@ -164,10 +166,11 @@ hook=miles_audio_overlay media=audio event=installed seams=3 patched=3
 2. **只改游戏主模块的导入表。** 如果有第三方模块自己 `LoadLibrary("mss32")` 再直接调用，
    绕开主模块的 IAT，这里管不到。实测 Path 4 的对白与 BGM 都走主模块，够用。
 
-3. **返回的指针指向栈上的 `std::string`。** 只在本次调用内有效。Miles 这三个入口都是
-   「拿到文件名立刻读掉」，实测成立；**这是整个改动里最需要盯的一条假设** —— 哪天
-   Mss32 版本把文件名存进流结构体，就会变成悬垂指针。若出现「播放几句后随机崩」，
-   先查这里，改用 `thread_local` 的静态缓冲即可。
+3. **返回的指针指向本次调用的 `std::string`。** 这一条已经用当前 `Mss32.dll` 反汇编查实：
+   `file_read` / `file_size` 在入口调用内部打开函数并立即读取；`open_stream` 在入口用文件名
+   打开句柄，随后只把句柄和文件位置保存在流对象里，`0x2111CE00` 及后续格式解析不再访问
+   传入的文件名指针。因此当前版本不存在跨调用保存指针的问题。换 Mss32 版本后若出现
+   「播放几句后随机崩」，仍需重新确认这一点，临时对策是改用 `thread_local` 缓冲。
 
 4. **音频线程上做文件系统调用。** `EffectiveAudioPath` 里有 `file_size`、`generic_string`、
    `WideCharToMultiByte`，极端情况下还有 `GetShortPathNameW`。单次很轻（对白一句一次），

@@ -1,6 +1,7 @@
 #include "miles_audio_overlay.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdint>
 #include <cstring>
@@ -249,6 +250,13 @@ struct ImportBinding {
     void** original = nullptr;
 };
 
+struct SlotPatch {
+    void** slot = nullptr;
+    void* original = nullptr;
+    void* replacement = nullptr;
+    void** original_pointer = nullptr;
+};
+
 struct PatchOutcome {
     int patched = 0;
     bool unresolved = false;
@@ -257,6 +265,56 @@ struct PatchOutcome {
     bool already_overlaid = false;
     std::string error;
 };
+
+// 重试跨越多个 attempt，记录必须也是全局的，否则最后一次 attempt 会忘掉先前写过的槽位。
+std::array<SlotPatch, 3> g_applied_slots{};
+int g_applied_slot_count = 0;
+
+void RecordSlotPatch(const SlotPatch& patch) {
+    for (int index = 0; index < g_applied_slot_count; ++index) {
+        if (g_applied_slots[static_cast<std::size_t>(index)].slot == patch.slot) {
+            return;
+        }
+    }
+    if (g_applied_slot_count < static_cast<int>(g_applied_slots.size())) {
+        g_applied_slots[static_cast<std::size_t>(g_applied_slot_count)] = patch;
+        ++g_applied_slot_count;
+    }
+}
+
+// 安装中止时必须把已经写入的槽位复原：只换 read 不换 size 会让内容和长度错配。
+// 若别的宿主已改写了同一个槽位，就不覆盖它的新值。
+bool RestorePatchedImports() {
+    bool restored = true;
+    for (int index = g_applied_slot_count - 1; index >= 0; --index) {
+        const SlotPatch& patch = g_applied_slots[static_cast<std::size_t>(index)];
+        void* current = *reinterpret_cast<void**>(patch.slot);
+        if (current == patch.replacement) {
+            DWORD protect = 0;
+            if (!VirtualProtect(patch.slot, sizeof(void*), PAGE_READWRITE, &protect)) {
+                restored = false;
+                continue;
+            }
+            *reinterpret_cast<void**>(patch.slot) = patch.original;
+            DWORD ignored = 0;
+            VirtualProtect(patch.slot, sizeof(void*), protect, &ignored);
+            current = *reinterpret_cast<void**>(patch.slot);
+            if (current != patch.original) {
+                restored = false;
+            }
+        }
+        // 槽位已经不再指向本模块：可能是复原成功，也可能被另一个宿主接管。
+        // 两种情况下本模块都不应再保留一个会被调用的原始函数指针。
+        if (current != patch.replacement && patch.original_pointer) {
+            *patch.original_pointer = nullptr;
+        }
+    }
+    if (restored) {
+        g_applied_slot_count = 0;
+        g_applied_slots = {};
+    }
+    return restored;
+}
 
 // 槽位里的函数是否已经不在 mss32 的映像范围内 —— 只有这种情况才说明被别人先钩了；
 // 也顺手排除了「槽位指向某个转发桩」之外的误判。
@@ -322,17 +380,20 @@ bool PatchImportSlot(
             }
             auto& slot = iat[index].u1.Function;
             const auto current = reinterpret_cast<void*>(slot);
+            const HMODULE miles = GetModuleHandleA(module_name);
             if (current == binding.replacement) {
                 ++outcome->patched;
                 return true;
             }
-            if (!current) {
-                // 导入表还没绑定：DllMain 里起的线程与加载器是并发的。
+            // 未绑定的 IAT 槽位可能是 0，也可能是 hint/name 表的 RVA。两个数都小于
+            // 主模块映像大小；真实函数地址在 mss32 的映像基址附近，不会落在这个范围。
+            const auto current_address = reinterpret_cast<std::uintptr_t>(current);
+            if (!current || !miles || current_address < nt->OptionalHeader.SizeOfImage) {
+                // DllMain 里起的线程与加载器是并发的：还在绑定，等下一轮再看。
                 outcome->unresolved = true;
                 return true;
             }
-            const HMODULE miles = GetModuleHandleA(module_name);
-            if (miles && !PointsInsideModule(current, miles)) {
+            if (!PointsInsideModule(current, miles)) {
                 // 已经指向别的模块：同进程里的另一个宿主副本（runtime.dll / modhost.dll）
                 // 先装上了。让位，不要再套一层。
                 outcome->already_overlaid = true;
@@ -345,6 +406,16 @@ bool PatchImportSlot(
             }
             *binding.original = current;
             slot = reinterpret_cast<std::uintptr_t>(binding.replacement);
+            if (reinterpret_cast<void*>(slot) != binding.replacement) {
+                slot = reinterpret_cast<std::uintptr_t>(current);
+                DWORD restore = 0;
+                VirtualProtect(&slot, sizeof(slot), protect, &restore);
+                *binding.original = nullptr;
+                outcome->error = std::string("write verification failed for ") + binding.symbol;
+                return false;
+            }
+            RecordSlotPatch({
+                reinterpret_cast<void**>(&slot), current, binding.replacement, binding.original});
             DWORD ignored = 0;
             VirtualProtect(&slot, sizeof(slot), protect, &ignored);
             ++outcome->patched;
@@ -369,6 +440,7 @@ PatchOutcome PatchAllBindings(const HMODULE module) {
     };
     for (const auto& binding : bindings) {
         if (!PatchImportSlot(module, binding, kMilesModule, &outcome)) {
+            RestorePatchedImports();
             return outcome;
         }
         if (outcome.unresolved || outcome.already_overlaid) {
@@ -410,6 +482,16 @@ bool InstallMilesAudioOverlay(std::string* const error) {
 
     auto& state = GetRuntimeState();
     if (outcome.already_overlaid) {
+        // 另一个宿主副本已经接管，本模块不重复挂钩；如果先前轮次已写入自己的槽位，
+        // 先复原，避免留下一条指向本模块的半安装链。
+        if (!RestorePatchedImports()) {
+            const std::string reason = "miles audio import rollback failed after shared seam";
+            state.SetLastError("miles_audio_overlay: " + reason);
+            if (error) {
+                *error = reason;
+            }
+            return false;
+        }
         // 另一个宿主副本已经接管，本模块不重复挂钩，但仍算「这一层在生效」。
         g_installed = true;
         AppendCriticalHookEventLog(
@@ -422,9 +504,12 @@ bool InstallMilesAudioOverlay(std::string* const error) {
     }
     // file_read + file_size 是能工作的下限（读得到 + 探测得到），open_stream 只影响 BGM。
     if (!g_original_file_read || !g_original_file_size) {
-        const std::string reason = outcome.error.empty()
+        std::string reason = outcome.error.empty()
             ? "miles audio imports are not resolvable in the game module"
             : outcome.error;
+        if (!RestorePatchedImports()) {
+            reason += "; import rollback failed";
+        }
         state.SetLastError("miles_audio_overlay: " + reason);
         if (error) {
             *error = reason;
