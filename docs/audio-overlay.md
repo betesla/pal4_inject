@@ -151,7 +151,7 @@ hook=miles_audio_overlay media=audio event=installed seams=3 patched=3
 上游 0.3.11 没有这一层（它只加了 BIK 的 `BinkPlayer::OpenFile`）。做成通用能力还缺两处配套，
 不在本改动范围内：
 
-- 媒体配额已经覆盖 `gamedata/PALSound/*.mp3`（4 GiB 独立额度），不用改；
+- 媒体配额已经覆盖 `gamedata/PALSound/*.mp3` / `*.wav`（独立额度现为 8 GiB），不用改；
 - 需要改的是作者文档和 `p4mod.py inspect` 的提示语，告诉作者这些文件从这一版起会被自动读到。
 
 ## 7. 已知限制与隐患

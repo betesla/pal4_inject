@@ -5,6 +5,7 @@
 
 #include "development_links.h"
 #include "imgui.h"
+#include "imgui_host.h"
 
 namespace pal4::inject::launcher {
 
@@ -49,7 +50,7 @@ void DrawDevelopmentPage(void* avatar, void* qq_qr) {
     ImGui::TextLinkOpenURL("加入 QQ 群「仙剑4研究所」", kSupportGroupUrl);
     ImGui::Text("群号 %s", kSupportGroupNumber);
 
-    const float image_side = std::min({272.0F, avatar_width, ImGui::GetContentRegionAvail().x});
+    const float image_side = std::min({272.0F * ImGuiHostDpiScale(), avatar_width, ImGui::GetContentRegionAvail().x});
     if (image_side > 0.0F) {
         const ImVec2 image_size(image_side, image_side);
         ImGui::TableNextRow();

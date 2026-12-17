@@ -28,6 +28,11 @@ struct ImGuiImage {
 
 ImGuiImage LoadModSupportImage(std::string_view bytes);
 
+// Scale factor applied to fonts and style sizes for the monitor the launcher
+// opens on. Fixed pixel sizes in the launcher UI multiply by this so the
+// layout grows together with the text on scaled Windows desktops.
+float ImGuiHostDpiScale();
+
 using ImGuiFrameCallback = bool (*)(std::span<void* const> images, void* context);
 
 bool RunImGuiHost(

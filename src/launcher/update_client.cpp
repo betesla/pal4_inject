@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <cstdio>
 #include <fstream>
 #include <functional>
 #include <mutex>
@@ -19,6 +21,15 @@ constexpr std::array kSources{
     "https://api.github.com/repos/betesla/pal4_inject/releases/latest",
 };
 
+// Network interruption that is worth retrying from the current offset.
+struct TransientError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+// The server ignored a Range request and started over from byte zero.
+struct RangeIgnored {};
+// Writing the local file failed; retrying would not help.
+struct LocalWriteError {};
+
 class Http final : public Transport {
 public:
     void Cancel() {
@@ -31,22 +42,67 @@ public:
 
     std::string Get(const std::string& url) {
         std::string text;
-        Read(url, 2 * 1024 * 1024, [&](const char* bytes, std::size_t count, std::uint64_t) { text.append(bytes, count); });
+        Read(url, 2 * 1024 * 1024, 0, [&](const char* bytes, std::size_t count, std::uint64_t) { text.append(bytes, count); });
         return text;
     }
 
     void Download(const std::string& url, const std::filesystem::path& path, std::uint64_t size,
         const std::function<void(std::uint64_t)>& progress) {
-        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        std::error_code ec;
+        std::uint64_t offset = 0;
+        if (std::filesystem::is_regular_file(path, ec)) {
+            const auto existing = std::filesystem::file_size(path, ec);
+            if (!ec && existing > 0 && existing <= size) offset = existing;
+        }
+        if (offset == size) {
+            progress(size);
+            return;
+        }
+        std::ofstream output(path, std::ios::binary | (offset ? std::ios::app : std::ios::trunc));
         if (!output) throw std::runtime_error("无法创建下载文件，请检查游戏目录写入权限。");
-        const auto downloaded = Read(url, size, [&](const char* bytes, std::size_t count, std::uint64_t total) {
-            output.write(bytes, static_cast<std::streamsize>(count));
-            if (!output) throw std::runtime_error("写入下载文件失败。");
-            progress(total);
-        });
+        if (offset) progress(offset);
+        // Resume with Range from the bytes already on disk so a dropped
+        // connection does not restart a multi-gigabyte download. Give up after
+        // three consecutive attempts that make no progress at all, or if the
+        // server repeatedly ignores Range.
+        int stalled = 0;
+        int restarts = 0;
+        while (offset < size) {
+            if (cancelled_) throw std::runtime_error("更新已取消。");
+            const auto before = offset;
+            try {
+                Read(url, size - offset, offset, [&](const char* bytes, std::size_t count, std::uint64_t) {
+                    output.write(bytes, static_cast<std::streamsize>(count));
+                    if (!output) throw LocalWriteError{};
+                    offset += count;
+                    progress(offset);
+                });
+                if (offset < size) throw TransientError("下载连接中断，请重试。");
+            } catch (const LocalWriteError&) {
+                throw std::runtime_error("写入下载文件失败。");
+            } catch (const RangeIgnored&) {
+                if (cancelled_) throw std::runtime_error("更新已取消。");
+                if (++restarts > 2) throw std::runtime_error("下载连接中断且服务器不支持断点续传，请重试。");
+                offset = 0;
+                stalled = 0;
+                output.close();
+                output.open(path, std::ios::binary | std::ios::trunc);
+                if (!output) throw std::runtime_error("无法创建下载文件，请检查游戏目录写入权限。");
+                progress(0);
+            } catch (const TransientError&) {
+                if (cancelled_) throw std::runtime_error("更新已取消。");
+                output.flush();
+                if (!output) throw std::runtime_error("写入下载文件失败。");
+                if (offset > before) stalled = 0;
+                else if (++stalled > 3) throw std::runtime_error("下载连接中断，请重试。");
+                for (int slice = 0; slice < 10; ++slice) {
+                    if (cancelled_) throw std::runtime_error("更新已取消。");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                }
+            }
+        }
         output.close();
         if (!output) throw std::runtime_error("保存下载文件失败。");
-        if (downloaded != size) throw std::runtime_error("下载未完成，收到的数据少于清单大小。请重试。");
     }
 
 private:
@@ -76,7 +132,7 @@ private:
         return session;
     }
 
-    std::uint64_t Read(const std::string& url, std::uint64_t limit,
+    std::uint64_t Read(const std::string& url, std::uint64_t limit, std::uint64_t offset,
         const std::function<void(const char*, std::size_t, std::uint64_t)>& consume) {
         if (!IsHttpsUrl(url)) throw std::runtime_error("更新地址必须使用 HTTPS。");
         if (cancelled_) throw std::runtime_error("更新已取消。");
@@ -116,22 +172,41 @@ private:
             throw std::runtime_error("无法初始化更新请求。");
         DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
         WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect));
-        if (!WinHttpSendRequest(request, L"Accept: application/json, application/octet-stream\r\n", static_cast<DWORD>(-1),
+        std::wstring headers = L"Accept: application/json, application/octet-stream\r\n";
+        if (offset > 0) headers += L"Range: bytes=" + std::to_wstring(offset) + L"-\r\n";
+        if (!WinHttpSendRequest(request, headers.c_str(), static_cast<DWORD>(-1),
                 WINHTTP_NO_REQUEST_DATA, 0, 0, 0) || !WinHttpReceiveResponse(request, nullptr))
-            throw std::runtime_error(cancelled_ ? "更新已取消。" : "更新服务器连接失败或超时。");
+            throw TransientError(cancelled_ ? "更新已取消。" : "更新服务器连接失败或超时。");
         DWORD status = 0, length = sizeof(status);
         if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                WINHTTP_HEADER_NAME_BY_INDEX, &status, &length, WINHTTP_NO_HEADER_INDEX) || status != 200)
+                WINHTTP_HEADER_NAME_BY_INDEX, &status, &length, WINHTTP_NO_HEADER_INDEX))
+            throw TransientError("无法读取更新服务器响应。");
+        if (offset > 0 && (status == 200 || status == 416)) throw RangeIgnored{};
+        if (status != 200 && status != 206)
             throw std::runtime_error("更新服务器返回 HTTP " + std::to_string(status) + "。");
+        if (status == 206) {
+            std::array<wchar_t, 128> range{};
+            DWORD range_length = static_cast<DWORD>(sizeof(range));
+            if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_RANGE, WINHTTP_HEADER_NAME_BY_INDEX,
+                    range.data(), &range_length, WINHTTP_NO_HEADER_INDEX))
+                throw std::runtime_error("更新服务器未返回续传范围。");
+            unsigned long long start = 0, end = 0, total_size = 0;
+            if (swscanf_s(range.data(), L"bytes %llu-%llu/%llu", &start, &end, &total_size) != 3 ||
+                start != offset || total_size != offset + limit || end < start || end >= total_size)
+                throw std::runtime_error("更新服务器返回的续传范围与清单不一致。");
+        }
         std::array<char, 65536> buffer{};
         std::uint64_t total = 0;
         const auto start = GetTickCount64();
+        // Scale the deadline with the expected size (10 minutes plus about
+        // 64 KiB/s) so a slow multi-gigabyte download is not cut off mid-way.
+        const auto timeout = 10ULL * 60 * 1000 + limit * 1000 / (64 * 1024);
         for (;;) {
             if (cancelled_) throw std::runtime_error("更新已取消。");
-            if (GetTickCount64() - start > 10 * 60 * 1000) throw std::runtime_error("下载超时，请重试。");
+            if (GetTickCount64() - start > timeout) throw TransientError("下载超时，请重试。");
             DWORD received = 0;
             if (!WinHttpReadData(request, buffer.data(), static_cast<DWORD>(buffer.size()), &received))
-                throw std::runtime_error(cancelled_ ? "更新已取消。" : "下载连接中断，请重试。");
+                throw TransientError(cancelled_ ? "更新已取消。" : "下载连接中断，请重试。");
             if (!received) break;
             total += received;
             if (total > limit) throw std::runtime_error("服务器返回的数据超过清单大小。");
@@ -222,7 +297,14 @@ struct Client::Impl {
                         std::scoped_lock lock(mutex);
                         status.progress = static_cast<float>(static_cast<double>(downloaded) / manifest.package_size);
                     });
-                    VerifyFile(stage / L"package.zip", manifest.package_size, manifest.package_sha256);
+                    try {
+                        VerifyFile(stage / L"package.zip", manifest.package_size, manifest.package_sha256);
+                    } catch (...) {
+                        // Do not resume the next mirror from bytes that failed verification.
+                        std::error_code ignored;
+                        std::filesystem::remove(stage / L"package.zip", ignored);
+                        throw;
+                    }
                     break;
                 } catch (...) {
                     if (http->Cancelled() || i + 1 == package_urls.size()) throw;

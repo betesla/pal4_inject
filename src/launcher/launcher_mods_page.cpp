@@ -57,6 +57,12 @@ using Clock = std::chrono::steady_clock;
 
 using pal4::mods::kOfficialCatalogUrl;
 
+// Fixed layout sizes are authored at 96 DPI; scale them with the host so they
+// stay proportional to the DPI-scaled fonts on scaled Windows desktops.
+float Px(const float value) {
+    return value * ImGuiHostDpiScale();
+}
+
 struct OfficialCatalog {
     bool needs_refresh = true;
     std::optional<std::vector<CatalogEntry>> entries;
@@ -156,6 +162,14 @@ struct TransferStatus {
     Store::TransferPhase phase;
     std::uint64_t downloaded;
     std::uint64_t total;
+    std::string item;
+    std::size_t item_index = 0;
+    std::size_t item_count = 0;
+};
+
+struct CatalogBatchItem {
+    CatalogEntry entry;
+    bool trust_new_key = false;
 };
 
 struct TransferState {
@@ -752,6 +766,10 @@ void DrawInstallFeedback(const ModsPage& page, ImGuiID anchor) {
         ImGui::TextWrapped("%s", page.install_feedback->message.c_str());
         return;
     }
+    if (transfer->item_count > 0 && !transfer->item.empty()) {
+        ImGui::TextWrapped("正在安装 %zu/%zu：%s",
+            transfer->item_index, transfer->item_count, transfer->item.c_str());
+    }
 
     switch (transfer->phase) {
     case Store::TransferPhase::downloading: {
@@ -887,8 +905,134 @@ void DrawCatalogRow(ModsPage& page, const CatalogEntry& entry) {
     ImGui::PopID();
 }
 
+bool IsCatalogEntryInstalled(const ModsPage& page, const CatalogEntry& entry) {
+    const auto installed = std::find_if(page.installed.cbegin(), page.installed.cend(),
+        [&](const auto& mod) { return mod.manifest.id == entry.id; });
+    return installed != page.installed.cend() && installed->error.empty();
+}
+
+void BeginCatalogBatchInstall(ModsPage& page, ImGuiID anchor, std::vector<CatalogBatchItem> items) {
+    auto state = std::make_shared<TransferState>();
+    const bool started = BeginJob(page, JobKind::operation, nullptr,
+        [state, items = std::move(items), profile = page.game->profile](Store& store) {
+            JobResult result;
+            std::vector<std::string> failures;
+            std::size_t installed = 0;
+            for (std::size_t index = 0; index < items.size(); ++index) {
+                const auto& item = items[index];
+                const auto report = [&](Store::TransferPhase phase, std::uint64_t downloaded, std::uint64_t total) {
+                    std::scoped_lock lock(state->mutex);
+                    state->status = TransferStatus{phase, downloaded, total,
+                        item.entry.name, index + 1, items.size()};
+                };
+                report(Store::TransferPhase::downloading, 0, 0);
+                try {
+                    store.InstallFromCatalog(item.entry, item.trust_new_key, report);
+                    ++installed;
+                } catch (const std::exception& error) {
+                    failures.push_back(item.entry.name + "：" + error.what());
+                }
+            }
+            result.local = ReadLocalMods(store, profile);
+            result.recheck_updates = true;
+            if (failures.empty()) {
+                result.message = "已安装 " + std::to_string(installed) + " 个 MOD，下一次启动生效。";
+            } else {
+                auto message = "已安装 " + std::to_string(installed) + " 个 MOD，" +
+                    std::to_string(failures.size()) + " 个安装失败：";
+                for (const auto& failure : failures) message += "\n• " + failure;
+                result.message = std::move(message);
+            }
+            return result;
+        });
+    if (started) {
+        page.transfer = std::move(state);
+        page.install_feedback = InstallFeedback{anchor, "正在准备批量安装…"};
+        page.message.clear();
+    }
+}
+
+std::string SanitizeSingleLine(std::string_view text) {
+    std::string result;
+    result.reserve(text.size());
+    for (const unsigned char ch : text) {
+        result.push_back(ch < 0x20 || ch == 0x7f ? ' ' : static_cast<char>(ch));
+    }
+    return result;
+}
+
+void InstallCatalogBatch(ModsPage& page, ImGuiID anchor, const std::vector<const CatalogEntry*>& entries,
+                         const std::string& scope) {
+    struct ChangedKeyEntry {
+        std::string name;
+        std::string author;
+        std::string key;
+    };
+    std::vector<CatalogBatchItem> items;
+    std::vector<std::pair<std::string, std::string>> untrusted;
+    std::vector<ChangedKeyEntry> changed_keys;
+    std::uint64_t known_size = 0;
+    bool has_unknown_size = false;
+    try {
+        const Store store(page.executable.parent_path());
+        for (const auto* entry : entries) {
+            if (!entry || IsCatalogEntryInstalled(page, *entry)) continue;
+            const auto pinned = store.PinnedKey(entry->id);
+            const bool key_changed = !entry->public_key.empty() && !pinned.empty() && pinned != entry->public_key;
+            const bool trust = !entry->public_key.empty() && pinned != entry->public_key;
+            items.push_back(CatalogBatchItem{*entry, trust});
+            if (entry->download_size) known_size += *entry->download_size;
+            else has_unknown_size = true;
+            if (key_changed) {
+                changed_keys.push_back(ChangedKeyEntry{
+                    SanitizeSingleLine(entry->name),
+                    SanitizeSingleLine(entry->author),
+                    entry->public_key});
+            } else if (trust && std::none_of(untrusted.begin(), untrusted.end(),
+                    [&](const auto& known) { return known.second == entry->public_key; })) {
+                untrusted.emplace_back(SanitizeSingleLine(entry->author), entry->public_key);
+            }
+        }
+    } catch (const std::exception& error) {
+        page.message = std::string("无法读取 MOD 信任状态：") + error.what();
+        return;
+    }
+    if (items.empty()) {
+        page.message = scope + "的 MOD 已全部安装。";
+        return;
+    }
+
+    auto prompt = "即将依次下载并安装" + scope + "的 " + std::to_string(items.size()) + " 个 MOD";
+    if (known_size > 0) {
+        prompt += "（约 " + FormatFileSize(known_size) +
+            (has_unknown_size ? "，部分 MOD 大小未知" : "") + "）";
+    }
+    prompt += "。\n\n下载和安装可能耗时较久，期间请保持网络连接，不要关闭启动器。\n\n";
+    if (!changed_keys.empty()) {
+        prompt += "警告：以下已安装 MOD 的公钥与本地已确认的公钥不同，继续安装将信任新公钥并允许其代码在游戏进程中执行：\n";
+        for (const auto& entry : changed_keys) {
+            const auto author = entry.author.empty() ? std::string("未署名") : entry.author;
+            prompt += "- " + entry.name + "（" + author + "）：" + entry.key + "\n";
+        }
+        prompt += "\n请务必先向作者确认公钥变更原因。\n\n";
+    }
+    if (!untrusted.empty()) {
+        prompt += "以下作者的公钥尚未确认，继续安装将允许其代码在游戏进程中执行：\n";
+        for (const auto& [author, key] : untrusted) {
+            prompt += "- " + (author.empty() ? std::string("未署名") : author) + "：" + key + "\n";
+        }
+        prompt += "\n请先向作者确认上述公钥。后续更新使用该公钥验证。\n\n";
+    }
+    prompt += "是否继续？";
+    if (!ConfirmModAction(prompt, L"确认批量安装 MOD")) {
+        page.message = "已取消安装";
+        return;
+    }
+    BeginCatalogBatchInstall(page, anchor, std::move(items));
+}
+
 void DrawCatalogEntries(ModsPage& page, const char* table_id, const std::vector<CatalogEntry>& entries,
-                        const CatalogEntry* author_source = nullptr) {
+                        const CatalogEntry* author_source = nullptr, ImGuiID batch_anchor = 0) {
     const auto groups = GroupCatalog(entries, author_source);
     ImGui::PushID(table_id);
     ImGui::Text("%zu 位作者 · %zu 个 MOD", groups.size(), entries.size() + (author_source ? 1u : 0u));
@@ -897,10 +1041,28 @@ void DrawCatalogEntries(ModsPage& page, const char* table_id, const std::vector<
         return;
     }
     std::optional<bool> expand_all;
+    if (batch_anchor) {
+        const auto pending = std::count_if(entries.cbegin(), entries.cend(),
+            [&](const CatalogEntry& entry) { return !IsCatalogEntryInstalled(page, entry); });
+        ImGui::SameLine();
+        ImGui::BeginDisabled(page.job.valid() || pending == 0);
+        if (ImGui::SmallButton("一键安装全部")) {
+            std::vector<const CatalogEntry*> targets;
+            targets.reserve(entries.size());
+            for (const auto& entry : entries) targets.push_back(&entry);
+            InstallCatalogBatch(page, batch_anchor, targets, "官方目录中尚未安装");
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            if (pending == 0) ImGui::SetTooltip("目录中的 MOD 已全部安装");
+            else ImGui::SetTooltip("依次下载并安装尚未安装的 %zu 个 MOD，可能耗时较久", pending);
+        }
+    }
     ImGui::SameLine();
     if (ImGui::SmallButton("全部展开")) expand_all = true;
     ImGui::SameLine();
     if (ImGui::SmallButton("全部折叠")) expand_all = false;
+    if (batch_anchor) DrawInstallFeedback(page, batch_anchor);
 
     if (ImGui::BeginTable("mods", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
         ImGui::TableSetupColumn("MOD", ImGuiTableColumnFlags_WidthStretch, 1.0F);
@@ -918,9 +1080,38 @@ void DrawCatalogEntries(ModsPage& page, const char* table_id, const std::vector<
                 ImGui::SetNextItemOpen(true);
             // Keep the ID independent of row count, position and cache refresh.
             const auto flags = ImGuiTreeNodeFlags_CollapsingHeader | ImGuiTreeNodeFlags_SpanAllColumns |
-                ImGuiTreeNodeFlags_LabelSpanAllColumns | (groups.size() == 1 ? ImGuiTreeNodeFlags_DefaultOpen : 0);
-            if (!ImGui::TreeNodeEx(group.author.c_str(), flags, "%s    ·    %zu 个 MOD",
-                    group.author.empty() ? "未署名" : group.author.c_str(), group.entries.size())) continue;
+                ImGuiTreeNodeFlags_LabelSpanAllColumns | (groups.size() == 1 ? ImGuiTreeNodeFlags_DefaultOpen : 0) |
+                (batch_anchor ? ImGuiTreeNodeFlags_AllowOverlap : 0);
+            const bool group_open = ImGui::TreeNodeEx(group.author.c_str(), flags, "%s    ·    %zu 个 MOD",
+                group.author.empty() ? "未署名" : group.author.c_str(), group.entries.size());
+            if (batch_anchor) {
+                const auto pending = std::count_if(group.entries.cbegin(), group.entries.cend(),
+                    [&](const CatalogEntry* entry) { return !IsCatalogEntryInstalled(page, *entry); });
+                const ImVec2 header_min = ImGui::GetItemRectMin();
+                const ImVec2 header_max = ImGui::GetItemRectMax();
+                const float button_width =
+                    ImGui::CalcTextSize("安装全部").x + ImGui::GetStyle().FramePadding.x * 2.0F;
+                ImGui::PushID(group.author.c_str());
+                // The header spans all columns, so submit the button through the
+                // background channel that owns that full-width clip rect.
+                ImGui::TablePushBackgroundChannel();
+                ImGui::SameLine();
+                ImGui::SetCursorScreenPos(ImVec2(
+                    header_max.x - button_width - ImGui::GetStyle().ItemSpacing.x, header_min.y));
+                ImGui::BeginDisabled(page.job.valid() || pending == 0);
+                if (ImGui::SmallButton("安装全部")) {
+                    const auto author = group.author.empty() ? std::string("未署名") : group.author;
+                    InstallCatalogBatch(page, batch_anchor, group.entries, "「" + author + "」");
+                }
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                    if (pending == 0) ImGui::SetTooltip("该作者的 MOD 已全部安装");
+                    else ImGui::SetTooltip("依次下载并安装该作者的 %zu 个 MOD，可能耗时较久", pending);
+                }
+                ImGui::TablePopBackgroundChannel();
+                ImGui::PopID();
+            }
+            if (!group_open) continue;
 
             for (const auto* entry : group.entries) {
                 if (entry == author_source) ImGui::PushID("author_source");
@@ -974,7 +1165,8 @@ void DrawOfficialCatalog(ModsPage& page) {
     }
     if (catalog.entries) {
         DrawCatalogWarnings(catalog.warnings);
-        DrawCatalogEntries(page, "official_catalog", *catalog.entries);
+        DrawCatalogEntries(page, "official_catalog", *catalog.entries, nullptr,
+            ImGui::GetID("##official_catalog_batch_status"));
     }
 }
 
@@ -1109,8 +1301,8 @@ void DrawModSettingsWindow(ModsPage& page) {
         mod->manifest.version == window.version && !mod->manifest.panel.empty();
     const bool saving = page.job.valid() && page.job_kind == JobKind::settings;
     const auto viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowSize({(std::min)(600.0F, viewport->WorkSize.x * 0.92F),
-                              (std::min)(530.0F, viewport->WorkSize.y * 0.88F)}, ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize({(std::min)(Px(600.0F), viewport->WorkSize.x * 0.92F),
+                              (std::min)(Px(530.0F), viewport->WorkSize.y * 0.88F)}, ImGuiCond_Appearing);
 
     bool open = true;
     if (ImGui::BeginPopupModal(window.title.c_str(), &open)) {
@@ -1179,9 +1371,9 @@ void DrawSupportSection(const char* title, const char* link_label, const ModSupp
     if (section.image.texture) {
         const float width = static_cast<float>(section.image.width);
         const float height = static_cast<float>(section.image.height);
-        const float display_width = (std::min)(232.0F, ImGui::GetContentRegionAvail().x);
+        const float display_width = (std::min)(Px(232.0F), ImGui::GetContentRegionAvail().x);
         if (display_width > 0.0F) {
-            const float scale = (std::min)(display_width / width, 214.0F / height);
+            const float scale = (std::min)(display_width / width, Px(214.0F) / height);
             ImGui::Image(section.image.texture.get(), {width * scale, height * scale});
         }
     } else if (!section.action.image.empty()) {
@@ -1195,8 +1387,8 @@ void DrawModSupportWindow(ModsPage& page) {
     const auto viewport = ImGui::GetMainViewport();
     const bool has_image = (window.feedback && window.feedback->image.texture) ||
         (window.sponsor && window.sponsor->image.texture);
-    ImGui::SetNextWindowSize({(std::min)(490.0F, viewport->WorkSize.x * 0.92F),
-                              (std::min)(has_image ? 510.0F : 280.0F, viewport->WorkSize.y * 0.88F)},
+    ImGui::SetNextWindowSize({(std::min)(Px(490.0F), viewport->WorkSize.x * 0.92F),
+                              (std::min)(has_image ? Px(510.0F) : Px(280.0F), viewport->WorkSize.y * 0.88F)},
                              ImGuiCond_Appearing);
     bool open = true;
     if (ImGui::BeginPopupModal(window.title.c_str(), &open)) {

@@ -31,8 +31,16 @@ namespace fs = std::filesystem;
 namespace updater = pal4::inject::update;
 using Json = nlohmann::json;
 
-constexpr std::uint64_t kMaxPackage = 3072ULL * 1024 * 1024;
-constexpr std::uint64_t kMaxExpanded = 6144ULL * 1024 * 1024;
+constexpr std::uint64_t kMaxPayload = 512ULL * 1024 * 1024;
+constexpr std::uint64_t kMaxMedia = 8ULL * 1024 * 1024 * 1024;
+constexpr std::uint64_t kMaxExpanded = kMaxMedia + kMaxPayload;
+// A stored archive is slightly larger than its payload; leave room for ZIP
+// headers, mod.json and mod.sig.
+constexpr std::uint64_t kMaxPackage = kMaxExpanded + 64ULL * 1024 * 1024;
+constexpr std::uint64_t kMaxBundleExpanded = 6144ULL * 1024 * 1024;
+// Keep in sync with MEDIA_RE in sdk/tools/p4mod.py.
+constexpr wchar_t kMediaPattern[] =
+    LR"RE((?:\.cpk\z|\Agamedata/PALSound/.+\.(?:mp3|wav)\z|\Agamedata/video/[^/]+\.bik\z))RE";
 constexpr std::size_t kMaxDocument = 2 * 1024 * 1024;
 constexpr std::size_t kMaxSupportImage = 2 * 1024 * 1024;
 constexpr std::size_t kMaxEntries = 10000;
@@ -593,7 +601,7 @@ std::string PriorityOrderError(const Manifest& first, const Manifest& second) {
 
 namespace {
 
-constexpr char kZipScript[] = R"PS(param([string]$Package,[string]$Destination,[string]$Kind,[string]$SpaceReport)
+constexpr char kZipScript[] = R"PS(param([string]$Package,[string]$Destination,[string]$Kind,[string]$SpaceReport,[string]$MediaPattern,[long]$MediaLimit,[long]$PayloadLimit)
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -lt 5) { exit 27 }
 try {
@@ -634,15 +642,16 @@ try {
             !$name.StartsWith('assets/',[StringComparison]::Ordinal)) { throw 'Unexpected package entry' }
         # Resource-heavy payloads (video archives and voice recordings) get their own
         # quota so a content MOD can ship real assets without raising the limit for
-        # everything else.
-        $isMedia = $name -match '(?i)(?:\.cpk\z|\Agamedata/PALSound/.+\.mp3\z|\Agamedata/video/[^/]+\.bik\z)'
+        # everything else. The pattern and both limits come from the host so they
+        # stay in sync with the SDK.
+        $isMedia = $name -match $MediaPattern
         $limit = if ($name -ceq 'mod.json' -or $name -ceq 'bundle.json') { 2097152 }
             elseif ($name -ceq 'mod.sig') { 64 }
             elseif ($name.StartsWith('assets/',[StringComparison]::Ordinal)) { 2097152 }
-            elseif ($isMedia) { 4294967296 } else { 536870912 }
+            elseif ($isMedia) { $MediaLimit } else { $PayloadLimit }
         if ($entry.Length -lt 0 -or $entry.Length -gt $limit -or
-            ($isMedia -and $mediaTotal -gt (4294967296 - $entry.Length)) -or
-            (!$isMedia -and $total -gt (536870912 - $entry.Length))) {
+            ($isMedia -and $mediaTotal -gt ($MediaLimit - $entry.Length)) -or
+            (!$isMedia -and $total -gt ($PayloadLimit - $entry.Length))) {
             throw 'Expanded ZIP limit'
         }
         if ($isMedia) { $mediaTotal += $entry.Length } else { $total += $entry.Length }
@@ -664,8 +673,12 @@ public static class Pal4StageSpace {
     if (![Pal4StageSpace]::GetDiskFreeSpaceEx([IO.Path]::GetDirectoryName($Destination),
             [ref]$available, [ref]$capacity, [ref]$free)) { exit 29 }
     $required = $total + $mediaTotal
+    # Always report the expanded size first: the host scales the extraction
+    # timeout with it instead of using a fixed deadline.
+    $spaceTmp = "$SpaceReport.tmp"
+    [IO.File]::WriteAllText($spaceTmp, "$required $available`n")
+    Move-Item -LiteralPath $spaceTmp -Destination $SpaceReport -Force
     if ($available -lt $required) {
-        try { [IO.File]::WriteAllText($SpaceReport, "$required $available") } catch {}
         exit 28
     }
     $buffer = New-Object byte[] 65536
@@ -680,7 +693,7 @@ public static class Pal4StageSpace {
             try {
                 $remaining = $entry.Length
                 while ($remaining -gt 0) {
-                    $read = $inputStream.Read($buffer,0,[int][Math]::Min($buffer.Length,$remaining))
+                    $read = $inputStream.Read($buffer,0,[int][Math]::Min([long]$buffer.Length,$remaining))
                     if ($read -le 0) { throw 'Truncated ZIP entry' }
                     $outputStream.Write($buffer,0,$read)
                     $remaining -= $read
@@ -728,21 +741,52 @@ public:
         Require(count && count < system.size(), "无法确定系统 PowerShell 路径。");
         const auto powershell = fs::path(system.data()) / L"WindowsPowerShell/v1.0/powershell.exe";
         const auto space_report = directory / L"space.txt";
+        std::error_code ignored;
+        fs::remove(space_report, ignored);
         std::wstring args = updater::QuoteArgument(powershell.wstring()) +
             L" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + updater::QuoteArgument(script.wstring()) +
             L" -Package " + updater::QuoteArgument(fs::absolute(zip).wstring()) +
             L" -Destination " + updater::QuoteArgument(output.wstring()) + L" -Kind " + updater::QuoteArgument(kind) +
-            L" -SpaceReport " + updater::QuoteArgument(space_report.wstring());
+            L" -SpaceReport " + updater::QuoteArgument(space_report.wstring()) +
+            L" -MediaPattern " + updater::QuoteArgument(kMediaPattern) +
+            L" -MediaLimit " + std::to_wstring(kMaxMedia) +
+            L" -PayloadLimit " + std::to_wstring(kMaxPayload);
         STARTUPINFOW startup{};
         startup.cb = sizeof(startup);
         PROCESS_INFORMATION process{};
         Require(CreateProcessW(powershell.c_str(), args.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
             directory.c_str(), &startup, &process), "无法启动 MOD 解压程序。");
         const Handle child{process.hProcess}, thread{process.hThread};
-        if (WaitForSingleObject(child.value, 600000) != WAIT_OBJECT_0) {
-            TerminateProcess(child.value, 1);
-            WaitForSingleObject(child.value, 5000);
-            throw std::runtime_error("MOD 解压超时。");
+        // The script reports the expanded size before extracting. Scale the
+        // deadline with it (10 minutes plus about 2 MiB/s) so a large video
+        // package is not cut off on a slow disk.
+        constexpr std::uint64_t kBaseTimeout = 10 * 60 * 1000;
+        constexpr std::uint64_t kExtractBytesPerSecond = 2 * 1024 * 1024;
+        const auto started = GetTickCount64();
+        std::uint64_t timeout = kBaseTimeout;
+        bool reported = false;
+        for (;;) {
+            const auto wait = WaitForSingleObject(child.value, 500);
+            if (wait == WAIT_OBJECT_0) break;
+            if (wait == WAIT_FAILED) {
+                TerminateProcess(child.value, 1);
+                WaitForSingleObject(child.value, 5000);
+                throw std::runtime_error("无法等待 MOD 解压程序。");
+            }
+            if (!reported) {
+                std::uint64_t required = 0, available = 0;
+                char newline = '\0';
+                if (std::ifstream report{space_report, std::ios::binary};
+                    (report >> required >> available) && report.get(newline) && newline == '\n') {
+                    reported = true;
+                    timeout = kBaseTimeout + required * 1000 / kExtractBytesPerSecond;
+                }
+            }
+            if (GetTickCount64() - started > timeout) {
+                TerminateProcess(child.value, 1);
+                WaitForSingleObject(child.value, 5000);
+                throw std::runtime_error("MOD 解压超时。");
+            }
         }
         DWORD exit = 1;
         Require(GetExitCodeProcess(child.value, &exit), "无法读取 MOD 解压结果。");
@@ -1504,7 +1548,7 @@ BundledPackages ReadBundle(const fs::path& base, const fs::path& zip, const Stag
         Require(seen.insert(verified.manifest.id).second && verified.manifest.kind == "official",
             "推荐套装必须只包含各不相同的官方功能。");
         for (const auto& file : verified.manifest.files) {
-            Require(file.size <= kMaxExpanded - expanded, "MOD 套装解压大小超过限制。");
+            Require(file.size <= kMaxBundleExpanded - expanded, "MOD 套装解压大小超过限制。");
             expanded += file.size;
         }
         packages.emplace_back(destination, std::move(verified));
