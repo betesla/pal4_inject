@@ -60,6 +60,10 @@ python tools/p4mod.py inspect ./my-mod.p4mod.zip
 不会生效。BGM 使用的虚拟文件名不适用这种按路径覆盖，音乐仍按原版播放。音频不做内容
 校验，损坏文件只会让对应声音缺失，不会自动回退。
 
+### 媒体配额
+
+`*.cpk`、`gamedata/PALSound/` 下的 `.mp3` / `.wav` 和 `gamedata/video/*.bik` 共用 8 GiB 媒体配额，按 ZIP 展开后大小累计；其余文件合计仍限 512 MiB。压缩包文件本身不超过 8768 MiB。
+
 ## 原生和配置接口
 
 ### 宽屏实现

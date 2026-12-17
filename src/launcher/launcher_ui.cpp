@@ -56,6 +56,12 @@ float AccentScale() {
     return std::clamp(ImGui::GetFontSize() / 18.0F, 0.75F, 1.75F);
 }
 
+// Fixed layout sizes are authored at 96 DPI; scale them with the host so they
+// stay proportional to the DPI-scaled fonts on scaled Windows desktops.
+float Px(const float value) {
+    return value * ImGuiHostDpiScale();
+}
+
 void DrawFlowingBorder(ImVec2 min, ImVec2 max, bool primary, bool emphasized) {
     const float scale = AccentScale();
     const float inset = 2.0F * scale;
@@ -290,7 +296,7 @@ std::string PathText(const std::filesystem::path& path) {
 
 void DrawPathRow(const char* const label, const std::filesystem::path& path) {
     ImGui::TextDisabled("%s", label);
-    ImGui::SameLine(105.0F);
+    ImGui::SameLine(Px(105.0F));
     const auto text = PathText(path);
     ImGui::TextUnformatted(text.c_str());
 }
@@ -302,7 +308,7 @@ void DrawResolutionCombo(
     const std::string preview =
         std::to_string(config.width) + " × " + std::to_string(config.height);
     ImGui::TextUnformatted("分辨率");
-    ImGui::SameLine(135.0F);
+    ImGui::SameLine(Px(135.0F));
     if (ImGui::BeginCombo("##resolution", preview.c_str())) {
         for (const auto& resolution : available) {
             const std::string item =
@@ -328,7 +334,7 @@ void DrawResolutionCombo(
 
 void DrawDisplayModeSetting(LauncherUiState* state) {
     ImGui::TextUnformatted("显示模式");
-    ImGui::SameLine(135.0F);
+    ImGui::SameLine(Px(135.0F));
     constexpr const char* modes[]{"普通窗口", "无边框窗口", "独占全屏"};
     int mode = state->host_display.borderless ? 1 : (state->display.fullscreen ? 2 : 0);
     if (ImGui::Combo("##display_mode", &mode, modes, IM_ARRAYSIZE(modes))) {
@@ -361,7 +367,7 @@ std::span<const Resolution> DrawDisplayMonitorSetting(LauncherUiState* state) {
         MonitorLabel(*selected, static_cast<std::size_t>(selected - state->monitors.begin()) + 1);
 
     ImGui::TextUnformatted("显示器");
-    ImGui::SameLine(135.0F);
+    ImGui::SameLine(Px(135.0F));
     if (ImGui::BeginCombo("##display_monitor", preview.c_str())) {
         if (ImGui::Selectable(automatic, requested.empty())) {
             requested.clear();
@@ -385,13 +391,13 @@ std::span<const Resolution> DrawDisplayMonitorSetting(LauncherUiState* state) {
 
 void DrawCustomResolution(LauncherUiState* const state) {
     ImGui::TextUnformatted("自定义分辨率");
-    ImGui::SameLine(135.0F);
-    ImGui::SetNextItemWidth(140.0F);
+    ImGui::SameLine(Px(135.0F));
+    ImGui::SetNextItemWidth(Px(140.0F));
     ImGui::InputInt("##custom_width", &state->display.width, 0, 0);
     ImGui::SameLine();
     ImGui::TextUnformatted("×");
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(140.0F);
+    ImGui::SetNextItemWidth(Px(140.0F));
     ImGui::InputInt("##custom_height", &state->display.height, 0, 0);
     state->display.width = std::clamp(state->display.width, 320, 20000);
     state->display.height = std::clamp(state->display.height, 240, 20000);
@@ -400,7 +406,7 @@ void DrawCustomResolution(LauncherUiState* const state) {
 void DrawVisualOptions(LauncherUiState* const state) {
     bool vsync = state->display.sync != 0;
     ImGui::TextUnformatted("画面选项");
-    ImGui::SameLine(135.0F);
+    ImGui::SameLine(Px(135.0F));
     if (ImGui::Checkbox("垂直同步", &vsync)) {
         state->display.sync = vsync ? 1 : 0;
     }
@@ -409,7 +415,7 @@ void DrawVisualOptions(LauncherUiState* const state) {
 void DrawDisplaySettings(LauncherUiState* const state) {
     ImGui::BeginChild(
         "display_settings",
-        ImVec2(0.0F, 300.0F),
+        ImVec2(0.0F, Px(300.0F)),
         ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
     DrawDisplayModeSetting(state);
     const auto available = DrawDisplayMonitorSetting(state);
@@ -487,7 +493,7 @@ void DrawGamePage(LauncherViewState* const view) {
     ImGui::SameLine();
     DrawDirectoryButton(view);
     if (!view->directory_feedback.empty()) ImGui::TextWrapped("%s", view->directory_feedback.c_str());
-    ImGui::BeginChild("game_paths", ImVec2(0.0F, 105.0F), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("game_paths", ImVec2(0.0F, Px(105.0F)), ImGuiChildFlags_Borders);
     DrawPathRow("游戏程序", state->game_exe);
     DrawPathRow("游戏配置", state->config_path);
     DrawPathRow("运行库", state->runtime_dll);
@@ -535,7 +541,7 @@ void DrawSidebarPageItem(
     LauncherViewState* const view,
     const char* const label,
     const LauncherPage page) {
-    constexpr float kRowHeight = 38.0F;
+    const float kRowHeight = Px(38.0F);
     const bool selected = view->page == page;
     const auto min = ImGui::GetCursorScreenPos();
     const ImVec2 max(min.x + ImGui::GetContentRegionAvail().x, min.y + kRowHeight);
@@ -578,11 +584,11 @@ bool IsUpdateBusy(const update::Phase phase) {
 
 void DrawUpdateDialog(LauncherViewState* const view) {
     const auto status = view->updater->Snapshot();
-    ImGui::SetNextWindowSize(ImVec2(580.0F, 430.0F), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(Px(580.0F), Px(430.0F)), ImGuiCond_Appearing);
     if (!ImGui::BeginPopupModal("更新 PAL4Plus", nullptr, ImGuiWindowFlags_NoResize)) return;
     ImGui::Text("当前版本 %s  →  新版本 %s", kPal4InjectVersion, status.version.c_str());
     ImGui::Separator();
-    ImGui::BeginChild("update_notes", ImVec2(0.0F, 210.0F), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("update_notes", ImVec2(0.0F, Px(210.0F)), ImGuiChildFlags_Borders);
     ImGui::TextWrapped("%s", status.notes.empty() ? "此版本未提供更新说明。" : status.notes.c_str());
     ImGui::EndChild();
     if (!status.message.empty()) ImGui::TextWrapped("%s", status.message.c_str());
@@ -591,15 +597,15 @@ void DrawUpdateDialog(LauncherViewState* const view) {
         ImGui::TextDisabled("正在取消更新…");
     } else if (status.phase == update::Phase::available || status.phase == update::Phase::failed) {
         ImGui::TextWrapped("更新前保存当前设置，完成后重新打开启动器。游戏存档将保留。");
-        if (ImGui::Button(status.phase == update::Phase::failed ? "重试更新" : "更新并重启", ImVec2(150, 32)))
+        if (ImGui::Button(status.phase == update::Phase::failed ? "重试更新" : "更新并重启", ImVec2(Px(150.0F), Px(32.0F))))
             view->updater->Download();
         ImGui::SameLine();
-        if (ImGui::Button("稍后", ImVec2(90, 32))) ImGui::CloseCurrentPopup();
+        if (ImGui::Button("稍后", ImVec2(Px(90.0F), Px(32.0F)))) ImGui::CloseCurrentPopup();
     } else if (status.phase == update::Phase::ready) {
         view->launcher->update_stage = view->updater->TakeReadyStage();
         view->keep_open = false;
     } else if (IsUpdateBusy(status.phase)) {
-        if (ImGui::Button("取消更新", ImVec2(150, 32))) {
+        if (ImGui::Button("取消更新", ImVec2(Px(150.0F), Px(32.0F)))) {
             view->cancel_update = std::async(std::launch::async, [updater = view->updater] {
                 updater->Cancel();
             });
@@ -617,7 +623,7 @@ void DrawSidebar(LauncherViewState* const view) {
     if (!update_status.version.empty() && update_status.phase != update::Phase::checking &&
         update_status.phase != update::Phase::idle) {
         ImGui::SameLine();
-        const float size = ImGui::GetFontSize() + 6.0F;
+        const float size = ImGui::GetFontSize() + Px(6.0F);
         if (DrawUpdateArrowButton("##update_available", size)) {
             ImGui::OpenPopup("更新 PAL4Plus");
         }
@@ -633,7 +639,7 @@ void DrawSidebar(LauncherViewState* const view) {
     DrawSidebarPageItem(view, "MOD 开发", LauncherPage::development);
     DrawSidebarPageItem(view, "使用说明", LauncherPage::usage);
 
-    ImGui::SetCursorPosY(ImGui::GetWindowHeight() - 86.0F);
+    ImGui::SetCursorPosY(ImGui::GetWindowHeight() - Px(86.0F));
     ImGui::TextDisabled("build %s", kPal4InjectBuildId);
 }
 
@@ -645,7 +651,7 @@ bool DrawLaunchButton(bool disabled) {
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.185F, 0.176F, 0.191F, 1.0F));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 9.0F * AccentScale());
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0F);
-    const bool pressed = ImGui::Button("启动游戏 [Start]", ImVec2(164.0F, 38.0F));
+    const bool pressed = ImGui::Button("启动游戏 [Start]", ImVec2(Px(164.0F), Px(38.0F)));
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(4);
     if (!disabled && ImGui::IsItemVisible()) {
@@ -689,11 +695,11 @@ bool DrawLauncherFrame(const std::span<void* const> images, void* const context)
             ImGuiWindowFlags_NoResize |
             ImGuiWindowFlags_NoSavedSettings);
 
-    ImGui::BeginChild("sidebar", ImVec2(190.0F, -58.0F), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("sidebar", ImVec2(Px(190.0F), -Px(58.0F)), ImGuiChildFlags_Borders);
     DrawSidebar(view);
     ImGui::EndChild();
     ImGui::SameLine();
-    ImGui::BeginChild("content", ImVec2(0.0F, -58.0F), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("content", ImVec2(0.0F, -Px(58.0F)), ImGuiChildFlags_Borders);
     if (view->focus_content) {
         FocusCurrentWindowFirstItem();
         view->focus_content = false;
@@ -727,8 +733,8 @@ bool DrawLauncherFrame(const std::span<void* const> images, void* const context)
     } else {
         ImGui::TextDisabled("尚未选择游戏目录");
     }
-    ImGui::SameLine(ImGui::GetWindowWidth() - 310.0F);
-    if (ImGui::Button("退出 [Back]", ImVec2(128.0F, 38.0F))) {
+    ImGui::SameLine(ImGui::GetWindowWidth() - Px(310.0F));
+    if (ImGui::Button("退出 [Back]", ImVec2(Px(128.0F), Px(38.0F)))) {
         view->keep_open = false;
     }
     ImGui::SameLine();
@@ -776,7 +782,7 @@ bool RunLauncherUi(
     }
     return RunImGuiHost(
         kLauncherWindowTitle,
-        1060,
+        1240,
         720,
         kLauncherImages,
         &DrawLauncherFrame,

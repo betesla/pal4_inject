@@ -19,10 +19,15 @@ MOD_ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,95}\Z")
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
 PRIVATE_MAGIC = b"ECS2"
 PUBLIC_MAGIC = b"ECS1"
-MAX_PACKAGE = 3072 * 1024 * 1024
 MAX_PAYLOAD = 512 * 1024 * 1024
-MAX_MEDIA = 4096 * 1024 * 1024
-MEDIA_RE = re.compile(r"(?i)(?:\.cpk\Z|\Agamedata/PALSound/.+\.mp3\Z|\Agamedata/video/[^/]+\.bik\Z)")
+MAX_MEDIA = 8 * 1024 * 1024 * 1024
+# The archive may be stored, slightly larger than its payload plus ZIP headers
+# and the manifest/signature entries.
+MAX_PACKAGE = MAX_MEDIA + MAX_PAYLOAD + 64 * 1024 * 1024
+MEDIA_RE = re.compile(
+    r"(?:\.cpk\Z|\Agamedata/PALSound/.+\.(?:mp3|wav)\Z|\Agamedata/video/[^/]+\.bik\Z)",
+    re.I,
+)
 MAX_ENTRIES = 10_000
 MAX_SUPPORT_IMAGE = 2 * 1024 * 1024
 OFFICIAL_FEATURES = {

@@ -6,6 +6,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <vector>
 #include "launcher_resources.h"
@@ -31,6 +32,7 @@ bool g_device_lost = false;
 UINT g_resize_width = 0;
 UINT g_resize_height = 0;
 D3DPRESENT_PARAMETERS g_present_parameters{};
+float g_dpi_scale = 1.0F;
 
 class ComApartment {
 public:
@@ -374,6 +376,10 @@ void LoadLauncherFont(ImGuiIO& io) {
 
 }  // namespace
 
+float ImGuiHostDpiScale() {
+    return g_dpi_scale;
+}
+
 void ImGuiImage::ReleaseTexture::operator()(void* value) const noexcept {
     static_cast<IDirect3DTexture9*>(value)->Release();
 }
@@ -405,8 +411,9 @@ bool RunImGuiHost(
     }
 
     ImGui_ImplWin32_EnableDpiAwareness();
-    const float dpi_scale = ImGui_ImplWin32_GetDpiScaleForMonitor(
-        MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY));
+    const HMONITOR primary_monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    const float dpi_scale = ImGui_ImplWin32_GetDpiScaleForMonitor(primary_monitor);
+    g_dpi_scale = dpi_scale;
     const auto module = GetModuleHandleW(nullptr);
     const auto icon = LoadIconW(module, MAKEINTRESOURCEW(IDI_PAL4_INJECT_ICON));
     WNDCLASSEXW window_class{
@@ -425,16 +432,38 @@ bool RunImGuiHost(
     };
     RegisterClassExW(&window_class);
 
-    RECT window_rect{0, 0, client_width, client_height};
-    AdjustWindowRect(&window_rect, WS_OVERLAPPEDWINDOW, FALSE);
-    const int width = window_rect.right - window_rect.left;
-    const int height = window_rect.bottom - window_rect.top;
+    // The process is DPI aware, so CreateWindowW takes physical pixels. The
+    // fonts and style are scaled by dpi_scale inside ImGui, which means the
+    // initial client area must be scaled by the same factor or the layout is
+    // squeezed on desktops using Windows display scaling.
+    MONITORINFO monitor_info{};
+    monitor_info.cbSize = sizeof(monitor_info);
+    RECT work_area{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    if (GetMonitorInfoW(primary_monitor, &monitor_info)) {
+        work_area = monitor_info.rcWork;
+    }
+    RECT window_rect{0, 0,
+        static_cast<LONG>(std::lround(static_cast<double>(client_width) * dpi_scale)),
+        static_cast<LONG>(std::lround(static_cast<double>(client_height) * dpi_scale))};
+    using AdjustWindowRectExForDpiFn = BOOL (WINAPI*)(LPRECT, DWORD, BOOL, DWORD, UINT);
+    const auto adjust_for_dpi = reinterpret_cast<AdjustWindowRectExForDpiFn>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "AdjustWindowRectExForDpi"));
+    if (adjust_for_dpi) {
+        adjust_for_dpi(&window_rect, WS_OVERLAPPEDWINDOW, FALSE, 0,
+            static_cast<UINT>(std::lround(dpi_scale * 96.0F)));
+    } else {
+        AdjustWindowRect(&window_rect, WS_OVERLAPPEDWINDOW, FALSE);
+    }
+    const int work_width = work_area.right - work_area.left;
+    const int work_height = work_area.bottom - work_area.top;
+    const int width = (std::min)(static_cast<int>(window_rect.right - window_rect.left), work_width);
+    const int height = (std::min)(static_cast<int>(window_rect.bottom - window_rect.top), work_height);
     const HWND hwnd = CreateWindowW(
         window_class.lpszClassName,
         title,
         WS_OVERLAPPEDWINDOW,
-        (GetSystemMetrics(SM_CXSCREEN) - width) / 2,
-        (GetSystemMetrics(SM_CYSCREEN) - height) / 2,
+        work_area.left + (work_width - width) / 2,
+        work_area.top + (work_height - height) / 2,
         width,
         height,
         nullptr,
