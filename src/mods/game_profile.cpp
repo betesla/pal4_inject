@@ -20,6 +20,11 @@ constexpr std::array kVerifiedProfiles{
     kOriginalGameProfile,
 };
 
+// Same code and RVAs, with just IMAGE_FILE_LARGE_ADDRESS_AWARE set.
+constexpr GameProfile kLaaProfile{kOriginalGameProfile.id, "PAL4 RW 1.1 LAA",
+    "cb43d617bbb473b0fbfd67acbb7067a74004109adc6ca3388b93af4f16e04858", true};
+constexpr wchar_t kLaaName[] = L"PAL4-LAA.exe";
+
 constexpr char kGameExecutableUrl[] =
     "https://gitee.com/betesla/pal4_originalexe/releases/download/rw-1.1/PAL4.exe";
 constexpr std::uint64_t kGameExecutableSize = 5406720;
@@ -143,6 +148,46 @@ const GameProfile* IdentifyGame(const fs::path& executable) noexcept {
         }
     } catch (...) {}
     return nullptr;
+}
+
+const GameProfile* IdentifyRunningGame(const fs::path& executable) noexcept {
+    try {
+        if (CompareStringOrdinal(executable.filename().c_str(), -1, kLaaName, -1, TRUE) == CSTR_EQUAL)
+            return updater::Sha256(executable) == kLaaProfile.sha256 ? &kLaaProfile : nullptr;
+        return IdentifyGame(executable);
+    } catch (...) { return nullptr; }
+}
+
+fs::path LaunchExecutable(const fs::path& original, bool laa) {
+    if (!laa) return original;
+    BOOL wow64 = FALSE;
+    if (!IsWow64Process(GetCurrentProcess(), &wow64) || !wow64)
+        throw std::runtime_error("4GB 内存支持需要 64 位 Windows。");
+    if (!IdentifyGame(original)) throw std::runtime_error("原版 RW 1.1 程序校验失败。");
+    const auto target = original.parent_path() / kLaaName;
+    if (fs::symlink_status(target).type() == fs::file_type::not_found) {
+        const TemporaryExecutable temp(original.parent_path());
+        // Read the verified build into memory. Never open the source or a pre-existing
+        // destination for writing, even when another launcher starts concurrently.
+        std::ifstream input(original, std::ios::binary);
+        std::string image(kGameExecutableSize, 0);
+        if (!input.read(image.data(), image.size()))
+            throw std::runtime_error("无法读取原版游戏程序。");
+        // The allowlisted RW 1.1 PE header begins at 0x150.
+        constexpr size_t flags = 0x150 + sizeof(DWORD) + offsetof(IMAGE_FILE_HEADER, Characteristics);
+        image[flags] |= IMAGE_FILE_LARGE_ADDRESS_AWARE;
+        std::ofstream out(temp.path, std::ios::binary | std::ios::trunc);
+        out.write(image.data(), image.size());
+        out.close();
+        if (!out || updater::Sha256(temp.path) != kLaaProfile.sha256)
+            throw std::runtime_error("4GB 副本生成或校验失败，请检查写入权限和磁盘空间。");
+        if (!MoveFileExW(temp.path, target.c_str(), MOVEFILE_WRITE_THROUGH) && !fs::exists(target))
+            throw std::runtime_error("无法在游戏目录保存 PAL4-LAA.exe。");
+    }
+    if (fs::symlink_status(target).type() != fs::file_type::regular ||
+        IdentifyRunningGame(target) != &kLaaProfile)
+        throw std::runtime_error("PAL4-LAA.exe 校验失败，已保留该文件。请将其移走重试，或关闭 4GB 内存支持。");
+    return target;
 }
 
 bool HasGameResources(const fs::path& directory) {

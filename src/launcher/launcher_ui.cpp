@@ -410,6 +410,11 @@ void DrawVisualOptions(LauncherUiState* const state) {
     if (ImGui::Checkbox("垂直同步", &vsync)) {
         state->display.sync = vsync ? 1 : 0;
     }
+    ImGui::TextUnformatted("内存选项");
+    ImGui::SameLine(Px(135.0F));
+    ImGui::Checkbox("启用 4GB 内存支持（实验性）", &state->host_display.large_address_aware);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("64 位 Windows 下，游戏可用虚拟地址空间上限从 2 GiB 提升至 4 GiB。\n启动独立的 PAL4-LAA.exe。若出现异常，请取消勾选并重新启动游戏。");
 }
 
 void DrawDisplaySettings(LauncherUiState* const state) {
@@ -422,12 +427,12 @@ void DrawDisplaySettings(LauncherUiState* const state) {
     DrawResolutionCombo(*state, available);
     if (state->show_custom_resolution) DrawCustomResolution(state);
     DrawVisualOptions(state);
-    if (ImGui::Button("保存显示设置")) {
+    if (ImGui::Button("保存启动设置")) {
         std::wstring error;
         if (!pal4::mods::IdentifyGame(state->game_exe)) {
             error = L"请选择已验证的 RW 1.1 游戏程序。";
         } else if (SaveLauncherDisplaySettings(*state, &error)) {
-            state->display_feedback = "显示设置已保存，下次启动生效。";
+            state->display_feedback = "启动设置已保存，下次启动生效。";
         }
         if (!error.empty()) state->display_feedback = Utf8FromWide(error);
     }
@@ -498,7 +503,7 @@ void DrawGamePage(LauncherViewState* const view) {
     DrawPathRow("游戏配置", state->config_path);
     DrawPathRow("运行库", state->runtime_dll);
     ImGui::EndChild();
-    ImGui::SeparatorText("显示设置");
+    ImGui::SeparatorText("启动设置");
     ImGui::BeginDisabled(view->directory_task.valid());
     DrawDisplaySettings(state);
     ImGui::EndDisabled();
@@ -529,7 +534,7 @@ void DrawUsagePage() {
 
     ImGui::Spacing();
     ImGui::SeparatorText("显示与 MOD 总开关");
-    item("在「游戏 → 显示设置」选择普通窗口、无边框窗口或独占全屏。保存后重启游戏生效。");
+    item("在「游戏 → 启动设置」选择普通窗口、无边框窗口或独占全屏。保存后重启游戏生效。");
     item("关闭「MOD 管理」顶部的「启用 MOD」，各项勾选会变灰并保留原状。下次启动不加载 MOD。重新打开总开关并重启即可恢复。");
 
     ImGui::Spacing();

@@ -135,7 +135,12 @@ void Run() {
     const HostDisplaySettings borderless{true, R"(\\.\DISPLAY2)"};
     Check(SaveHostDisplaySettings(directory.path, borderless, &error), "save borderless mode");
     Check(LoadHostDisplaySettings(directory.path) == borderless, "load selected display");
-    const HostDisplaySettings plain{false, borderless.monitor};
+    const auto ini = directory.path / "mods/display.ini";
+    std::ofstream(ini) << "[display]\nborderless=1\nmonitor=" << borderless.monitor << "\n";
+    Check(LoadHostDisplaySettings(directory.path) == borderless, "legacy config must default to LAA off");
+    std::ofstream(ini, std::ios::app) << "laa=invalid\n";
+    Check(LoadHostDisplaySettings(directory.path) == borderless, "malformed LAA option must stay off");
+    const HostDisplaySettings plain{false, borderless.monitor, true};
     Check(SaveHostDisplaySettings(directory.path, plain, &error), "switch to a native display mode");
     Check(LoadHostDisplaySettings(directory.path) == plain, "retain selected display for borderless mode");
     Check(!SaveHostDisplaySettings(directory.path, {true, "bad\nmonitor"}, &error),

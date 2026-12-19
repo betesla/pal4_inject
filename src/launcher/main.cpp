@@ -281,7 +281,12 @@ bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options, LauncherStar
         ShowGuiError(error);
         return false;
     }
-    options->executable_path = state.game_exe;
+    try {
+        options->executable_path = pal4::mods::LaunchExecutable(state.game_exe, state.host_display.large_address_aware);
+    } catch (const std::exception& problem) {
+        ShowGuiError(WideFromUtf8(problem.what()));
+        return false;
+    }
     return true;
 }
 

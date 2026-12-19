@@ -244,7 +244,7 @@ bool IsGameRunning(const fs::path& root) {
     entry.dwSize = sizeof(entry);
     if (!Process32FirstW(snapshot.value, &entry)) return false;
     do {
-        if (_wcsicmp(entry.szExeFile, L"PAL4.exe") && _wcsicmp(entry.szExeFile, L"launch.exe")) continue;
+        if (_wcsicmp(entry.szExeFile, L"PAL4.exe") && _wcsicmp(entry.szExeFile, L"PAL4-LAA.exe") && _wcsicmp(entry.szExeFile, L"launch.exe")) continue;
         Handle process{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID)};
         if (!process.value) return true; // Do not assume an inaccessible game is safe to overwrite.
         std::wstring path(32768, 0);

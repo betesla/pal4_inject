@@ -26,7 +26,7 @@ constexpr DWORD kMaxManifestBytes = 8 * 1024 * 1024;
 constexpr std::wstring_view kKeptDirectories[]{L"save", L"mss", L"mods", L"gamedata"};
 constexpr std::wstring_view kKeptFiles[]{
     L"OIRAMLOOK.dll", L"Mss32.dll", L"d3d9.dll", L"CEGUIBase.dll", L"binkw32.dll",
-    L"PAL4Mods.exe", L"PAL4.exe", L"pal4Logfile.log", L"pal4Exception.log",
+    L"PAL4Mods.exe", L"PAL4.exe", L"PAL4-LAA.exe", L"pal4Logfile.log", L"pal4Exception.log",
     L"CombatNSkill.log", L"CEGUI.log", L"pal4.set", L"config.cfg", L"config.cfg.bak",
 };
 
@@ -156,7 +156,7 @@ void RequireStoppedGame(const fs::path& executable) {
     if (!Process32FirstW(snapshot.get(), &entry)) throw std::runtime_error("无法读取游戏进程列表。");
     do {
         if (!EqualName(entry.szExeFile, name) && !EqualName(entry.szExeFile, L"PAL4.exe")
-            && !EqualName(entry.szExeFile, L"launch.exe")) continue;
+            && !EqualName(entry.szExeFile, L"PAL4-LAA.exe") && !EqualName(entry.szExeFile, L"launch.exe")) continue;
         const Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID));
         if (!process) {
             if (GetLastError() == ERROR_INVALID_PARAMETER) continue; // The process exited after the snapshot.

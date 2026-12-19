@@ -49,6 +49,8 @@ $cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
 
 `mode` 可取 `window`、`borderless` 或 `fullscreen`。`monitors` 输出的 `device` 可直接用于 `monitor`。启动后在 `boot-status` 查看宿主和 MOD 加载结果。`launch --wait` 等待游戏退出并输出退出码。
 
+实验性 4GB 内存支持默认关闭。在 64 位 Windows 上，可通过「游戏 → 启动设置」或 `set-display` 的 `{"laa":true}` 启用。`launch` 每次都会核对原版 RW 1.1 和同目录的 `PAL4-LAA.exe`。副本缺失时自动生成，指纹不符时停止启动并保留文件。CLI 的游戏路径仍传原版 `PAL4.exe`。设为 `{"laa":false}` 后重新启动即可恢复原版，退出游戏后可删除副本。请配套更新管理器、CLI 与 modhost.dll。4 GiB 是虚拟地址空间上限，实际可用量受映射和碎片影响。
+
 `update-host` 下载和校验后由独立安装器切换文件，再启动管理器确认。调用返回的 `queued: true` 表示已交给安装器。
 
 `development` 输出发布与迁移指南、Gitee（`author_enrollment_gitee`）及 GitHub（`author_enrollment`）入驻申请入口、作者 Skill、包含参考源码的合并 SDK、Gitee MOD 示例（含《色关：帐里人》）及支持链接。
