@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.19)
-project(pal4_inject VERSION 0.3.15 LANGUAGES CXX)
+project(pal4_inject VERSION 0.3.16 LANGUAGES CXX)
 
 # Public branding is separate from stable internal target, payload, config, and IPC names.
 set(PAL4PLUS_LAUNCHER_BASENAME "PAL4Mods")
@@ -150,6 +150,7 @@ add_library(pal4_inject_runtime_core STATIC
     src/runtime/legacy_mod_adapters.cpp
     src/runtime/loose_file_load_log.cpp
     src/runtime/loose_file_hooks.cpp
+    src/runtime/laa_shader_name_fix.cpp
     src/runtime/main_menu_branding_patch.cpp
     src/runtime/media_observation_hooks.cpp
     src/runtime/miles_audio_overlay.cpp
@@ -307,6 +308,12 @@ if(PAL4_INJECT_BUILD_TESTS)
     target_link_libraries(pal4_sdl_gamepad_tests PRIVATE pal4_sdl_gamepad)
     target_compile_definitions(pal4_sdl_gamepad_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     add_test(NAME pal4_sdl_gamepad_tests COMMAND pal4_sdl_gamepad_tests)
+    add_executable(pal4_laa_shader_tests tests/laa_shader_tests.cpp)
+    target_include_directories(pal4_laa_shader_tests PRIVATE src/runtime src/mods)
+    target_link_libraries(pal4_laa_shader_tests PRIVATE pal4_inject_runtime_core)
+    target_link_options(pal4_laa_shader_tests PRIVATE /LARGEADDRESSAWARE)
+    add_test(NAME pal4_laa_shader_tests COMMAND pal4_laa_shader_tests)
+    set_tests_properties(pal4_laa_shader_tests PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(pal4_inject_tests
         tests/inject_tests_main.cpp
     )
@@ -340,6 +347,7 @@ foreach(target
     pal4_update_tests
     pal4_launcher_cli
     pal4_game_config_tests
+    pal4_laa_shader_tests
     pal4_inject_imgui
     pal4_inject_common
     pal4_inject_runtime_core
