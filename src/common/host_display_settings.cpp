@@ -26,7 +26,9 @@ HostDisplaySettings LoadHostDisplaySettings(const std::filesystem::path& game_ro
     }
     auto name = monitor.substr(std::string_view("monitor=").size());
     if (!ValidMonitor(name)) return {};
-    return {mode == "borderless=1", std::move(name)};
+    std::string laa;
+    std::getline(file, laa);
+    return {mode == "borderless=1", std::move(name), laa == "laa=1"};
 }
 
 bool SaveHostDisplaySettings(const std::filesystem::path& game_root,
@@ -45,7 +47,7 @@ bool SaveHostDisplaySettings(const std::filesystem::path& game_root,
     if (!io_error) {
         std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
         file << "[display]\nborderless=" << (settings.borderless ? '1' : '0')
-             << "\nmonitor=" << settings.monitor << '\n';
+             << "\nmonitor=" << settings.monitor << "\nlaa=" << (settings.large_address_aware ? '1' : '0') << '\n';
         file.close();
         if (file && MoveFileExW(temporary.c_str(), target.c_str(),
                 MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {

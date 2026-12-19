@@ -84,6 +84,7 @@ Json DisplayJson(const Display& display) {
         {"width", display.native.width},
         {"height", display.native.height},
         {"vsync", display.native.sync != 0},
+        {"laa", display.host.large_address_aware},
         {"mode", display.host.borderless ? "borderless" : display.native.fullscreen ? "fullscreen" : "window"},
         {"monitor", display.host.monitor},
     };
@@ -108,6 +109,9 @@ void MergeDisplay(Display& display, const Json& update) {
             display.native.width = Resolution(value, 320, "width must be an integer from 320 to 20000.");
         } else if (name == "height") {
             display.native.height = Resolution(value, 240, "height must be an integer from 240 to 20000.");
+        } else if (name == "laa") {
+            Require(value.is_boolean(), "laa must be a JSON boolean.");
+            display.host.large_address_aware = value.get<bool>();
         } else if (name == "vsync") {
             Require(value.is_boolean(), "vsync must be a JSON boolean.");
             display.native.sync = value.get<bool>() ? 1 : 0;
@@ -235,11 +239,12 @@ Json StartGame(const fs::path& game, const fs::path& manager_root, bool wait) {
     }
     Install(game, manager_root);
 
-    std::wstring command = L"\"" + game.native() + L"\"";
+    const auto executable = mods::LaunchExecutable(game, display.host.large_address_aware);
+    std::wstring command = L"\"" + executable.native() + L"\"";
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION info{};
-    if (!CreateProcessW(game.c_str(), command.data(), nullptr, nullptr, FALSE, 0,
+    if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, 0,
                         nullptr, game_root.c_str(), &startup, &info)) {
         ThrowWin32("Cannot start the original PAL4 executable");
     }

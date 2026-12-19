@@ -8,6 +8,7 @@ namespace pal4::inject {
 struct HostDisplaySettings {
     bool borderless = false;
     std::string monitor;
+    bool large_address_aware = false;
 
     bool operator==(const HostDisplaySettings&) const = default;
 };

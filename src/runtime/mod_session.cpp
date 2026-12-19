@@ -286,7 +286,7 @@ bool StartModSession(HMODULE system_d3d9) noexcept {
             return false;
         }
         const fs::path exe(std::wstring_view(buffer, len));
-        const auto* profile = mods::IdentifyGame(exe);
+        const auto* profile = mods::IdentifyRunningGame(exe);
         if (!profile) {
             Log("mod_host_passthrough unknown_game_build");
             return false;
@@ -306,6 +306,7 @@ bool StartModSession(HMODULE system_d3d9) noexcept {
         }
         g_session = session.release();
         Log("mod_host_start build=" + g_session->profile +
+        " laa=" + std::to_string(profile->large_address_aware) +
         " safe=" + std::to_string(g_session->safe) +
         " pid=" + std::to_string(GetCurrentProcessId()));
         std::map<std::string_view, mods::Installed*, std::less<>> candidates;
