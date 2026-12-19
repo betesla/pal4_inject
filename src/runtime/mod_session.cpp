@@ -15,6 +15,7 @@
 #include "../mods/panel.h"
 #include "../mods/store.h"
 #include "feature_providers.h"
+#include "laa_shader_name_fix.h"
 #include "legacy_mod_adapters.h"
 #include "mod_overlay.h"
 #include "pal4inject/database_merge.h"
@@ -309,6 +310,12 @@ bool StartModSession(HMODULE system_d3d9) noexcept {
         " laa=" + std::to_string(profile->large_address_aware) +
         " safe=" + std::to_string(g_session->safe) +
         " pid=" + std::to_string(GetCurrentProcessId()));
+        // Host compatibility fix, independent of installed MODs and safe mode.
+        if (profile->large_address_aware) {
+            const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+            Log(InstallLaaShaderNameFix(base) ? "laa_shader_name_fix=installed"
+                                              : "laa_shader_name_fix=unavailable");
+        }
         std::map<std::string_view, mods::Installed*, std::less<>> candidates;
         for (auto& mod : g_session->mods) candidates.emplace(mod.manifest.id, &mod);
         std::set<std::string_view> attempted;

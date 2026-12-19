@@ -131,17 +131,13 @@ void Run() {
     const GameDisplayConfig saved{0, 1, 1920, 1080, 0};
     std::wstring error;
     using namespace pal4::inject;
-    BOOL wow64 = FALSE;
-    const bool default_laa = IsWow64Process(GetCurrentProcess(), &wow64) && wow64;
-    Check(LoadHostDisplaySettings(directory.path) == HostDisplaySettings{false, {}, default_laa},
-          "new installs should default to LAA only on 64-bit Windows");
+    Check(LoadHostDisplaySettings(directory.path) == HostDisplaySettings{}, "missing host display settings");
     const HostDisplaySettings borderless{true, R"(\\.\DISPLAY2)"};
     Check(SaveHostDisplaySettings(directory.path, borderless, &error), "save borderless mode");
-    Check(LoadHostDisplaySettings(directory.path) == borderless, "preserve explicit LAA opt-out");
+    Check(LoadHostDisplaySettings(directory.path) == borderless, "load selected display");
     const auto ini = directory.path / "mods/display.ini";
     std::ofstream(ini) << "[display]\nborderless=1\nmonitor=" << borderless.monitor << "\n";
-    Check(LoadHostDisplaySettings(directory.path) == HostDisplaySettings{true, borderless.monitor, default_laa},
-          "legacy config should use the OS default and keep display settings");
+    Check(LoadHostDisplaySettings(directory.path) == borderless, "legacy config must default to LAA off");
     std::ofstream(ini, std::ios::app) << "laa=invalid\n";
     Check(LoadHostDisplaySettings(directory.path) == borderless, "malformed LAA option must stay off");
     const HostDisplaySettings plain{false, borderless.monitor, true};

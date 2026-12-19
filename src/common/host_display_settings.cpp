@@ -17,16 +17,7 @@ bool ValidMonitor(std::string_view name) {
 }  // namespace
 
 HostDisplaySettings LoadHostDisplaySettings(const std::filesystem::path& game_root) {
-    // The launcher is Win32. Only default to LAA on a 64-bit OS, and only
-    // when the setting is absent (fresh install or pre-0.3.15 display.ini).
-    BOOL wow64 = FALSE;
-    const bool default_laa = IsWow64Process(GetCurrentProcess(), &wow64) && wow64;
-    const auto path = PackagedPayloadDirectory(game_root) / L"display.ini";
-    std::ifstream file(path);
-    if (!file) {
-        std::error_code error;
-        return {false, {}, default_laa && !std::filesystem::exists(path, error) && !error};
-    }
+    std::ifstream file(PackagedPayloadDirectory(game_root) / L"display.ini");
     std::string section, mode, monitor;
     if (!std::getline(file, section) || section != "[display]" ||
         !std::getline(file, mode) || (mode != "borderless=0" && mode != "borderless=1") ||
@@ -36,8 +27,8 @@ HostDisplaySettings LoadHostDisplaySettings(const std::filesystem::path& game_ro
     auto name = monitor.substr(std::string_view("monitor=").size());
     if (!ValidMonitor(name)) return {};
     std::string laa;
-    const bool enabled = std::getline(file, laa) ? laa == "laa=1" : file.eof() && default_laa;
-    return {mode == "borderless=1", std::move(name), enabled};
+    std::getline(file, laa);
+    return {mode == "borderless=1", std::move(name), laa == "laa=1"};
 }
 
 bool SaveHostDisplaySettings(const std::filesystem::path& game_root,
