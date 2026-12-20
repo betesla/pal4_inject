@@ -54,13 +54,6 @@ struct LauncherUiState {
 
 bool SaveLauncherDisplaySettings(const LauncherUiState& state, std::wstring* error);
 
-// Windows display scaling read for the selected borderless monitor, or the
-// primary monitor when the game uses an ordinary window or exclusive fullscreen.
-int AutoWindowScalePercent(const LauncherUiState& state);
-// Scale applied to the resolution written to config.cfg. Borderless and
-// exclusive fullscreen modes use physical pixels and never convert.
-int ConfigScalePercent(const LauncherUiState& state);
-
 using SelectGameCallback = void (*)(LauncherUiState*, const std::filesystem::path&);
 
 bool RunLauncherUi(

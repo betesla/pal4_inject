@@ -23,7 +23,7 @@
 #include "../mods/game_profile.h"
 #include "update_client.h"
 #include "update_installer.h"
-#include "pal4inject/display_scaling.h"
+#include "pal4inject/dpi_override.h"
 #include "pal4inject/runtime_paths.h"
 #include "pal4inject/product_identity.h"
 #include "pal4inject_build_info.h"
@@ -32,43 +32,18 @@ namespace pal4::inject::launcher {
 
 namespace {
 
-bool IsOrdinaryWindowMode(const LauncherUiState& state) {
-    return !state.host_display.borderless && state.display.fullscreen == 0;
+bool SaveLauncherDisplaySettingsImpl(const LauncherUiState& state, std::wstring* error) {
+    if (!pal4::inject::SetGameDpiAwareness(state.game_exe, state.host_display.high_dpi, error)) return false;
+    auto native = state.display;
+    if (state.host_display.borderless) native.fullscreen = 0;
+    return SaveGameConfig(state.config_path, native, error) &&
+        SaveHostDisplaySettings(state.game_exe.parent_path(), state.host_display, error);
 }
 
 }  // namespace
 
-int AutoWindowScalePercent(const LauncherUiState& state) {
-    if (state.monitors.empty()) {
-        return 100;
-    }
-    if (state.host_display.borderless && !state.host_display.monitor.empty()) {
-        for (const auto& monitor : state.monitors) {
-            if (monitor.device_name == state.host_display.monitor) {
-                return monitor.scale_percent;
-            }
-        }
-    }
-    return state.monitors.front().scale_percent;
-}
-
-int ConfigScalePercent(const LauncherUiState& state) {
-    if (!IsOrdinaryWindowMode(state)) {
-        return 100;
-    }
-    return EffectiveScalePercent(state.host_display.window_scale, AutoWindowScalePercent(state));
-}
-
 bool SaveLauncherDisplaySettings(const LauncherUiState& state, std::wstring* error) {
-    auto native = state.display;
-    if (state.host_display.borderless) native.fullscreen = 0;
-    const int scale = ConfigScalePercent(state);
-    native.width = PhysicalToLogicalPixels(native.width, scale);
-    native.height = PhysicalToLogicalPixels(native.height, scale);
-    auto host = state.host_display;
-    host.config_scale = scale;
-    return SaveGameConfig(state.config_path, native, error) &&
-        SaveHostDisplaySettings(state.game_exe.parent_path(), host, error);
+    return SaveLauncherDisplaySettingsImpl(state, error);
 }
 
 namespace {
@@ -519,74 +494,6 @@ std::span<const Resolution> DrawDisplayMonitorSetting(LauncherUiState* state) {
     return current == state->monitors.end() ? primary : std::span<const Resolution>{current->resolutions};
 }
 
-void DrawWindowScaleSetting(LauncherUiState* const state) {
-    const bool applies = IsOrdinaryWindowMode(*state);
-    const int windows_scale = AutoWindowScalePercent(*state);
-    const int chosen = state->host_display.window_scale;
-    const std::string preview = chosen > 0
-        ? std::to_string(chosen) + "%"
-        : "自动（Windows " + std::to_string(windows_scale) + "%）";
-    ImGui::TextUnformatted("窗口缩放");
-    ImGui::SameLine(Px(135.0F));
-    ImGui::BeginDisabled(!applies);
-    ImGui::SetNextItemWidth(Px(250.0F));
-    if (ImGui::BeginCombo("##window_scale", preview.c_str())) {
-        const auto option = [&](const int value, const std::string& label) {
-            const bool selected = chosen == value;
-            if (ImGui::Selectable(label.c_str(), selected)) {
-                state->host_display.window_scale = value;
-                state->display_feedback.clear();
-            }
-            if (selected) ImGui::SetItemDefaultFocus();
-        };
-        option(0, "自动（跟随 Windows：" + std::to_string(windows_scale) + "%）");
-        constexpr int kScales[]{100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 500};
-        for (const int scale : kScales) {
-            option(scale, std::to_string(scale) + "%");
-        }
-        if (chosen > 0 &&
-            std::find(std::begin(kScales), std::end(kScales), chosen) == std::end(kScales)) {
-            option(chosen, std::to_string(chosen) + "%（当前）");
-        }
-        ImGui::EndCombo();
-    }
-    const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-    ImGui::EndDisabled();
-    if (hovered) {
-        ImGui::BeginTooltip();
-        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 26.0F);
-        ImGui::TextUnformatted(
-            "Windows 在显示缩放（如 150%）下会把未声明 DPI 感知的老游戏窗口再放大 1.5 倍，"
-            "选择与桌面相同的分辨率时窗口会超出屏幕。\n\n"
-            "自动：读取 Windows 的缩放比例，把分辨率换算为游戏窗口尺寸后再写入 config.cfg。"
-            "例如 2560 × 1600、缩放 150% 会写入 1707 × 1067，窗口经 Windows 放大后正好覆盖 "
-            "2560 × 1600 个物理像素。\n\n"
-            "也可以手动指定比例；选 100% 则原样写入分辨率，不做换算。\n\n"
-            "仅对「普通窗口」生效：无边框窗口和独占全屏直接使用显示器物理分辨率，不换算。");
-        ImGui::PopTextWrapPos();
-        ImGui::EndTooltip();
-    }
-}
-
-void DrawResolutionConversionHint(const LauncherUiState& state) {
-    const int scale = ConfigScalePercent(state);
-    const int width = PhysicalToLogicalPixels(state.display.width, scale);
-    const int height = PhysicalToLogicalPixels(state.display.height, scale);
-    ImGui::PushTextWrapPos(0.0F);
-    if (!IsOrdinaryWindowMode(state)) {
-        ImGui::TextDisabled("写入 config.cfg：%d × %d（无边框/独占全屏直接使用物理分辨率，不换算）",
-            width, height);
-    } else if (scale == 100) {
-        ImGui::TextDisabled("写入 config.cfg：%d × %d（不缩放）", width, height);
-    } else {
-        ImGui::TextDisabled(
-            "写入 config.cfg：%d × %d（%d × %d ÷ Windows 缩放 %d%%，屏幕上对应 %d × %d 物理像素）",
-            width, height, state.display.width, state.display.height, scale,
-            LogicalToPhysicalPixels(width, scale), LogicalToPhysicalPixels(height, scale));
-    }
-    ImGui::PopTextWrapPos();
-}
-
 void DrawCustomResolution(LauncherUiState* const state) {
     ImGui::TextUnformatted("自定义分辨率");
     ImGui::SameLine(Px(135.0F));
@@ -616,6 +523,20 @@ void DrawVisualOptions(LauncherUiState* const state) {
     if (ImGui::Checkbox("垂直同步", &vsync)) {
         state->display.sync = vsync ? 1 : 0;
     }
+    ImGui::SameLine(Px(245.0F));
+    ImGui::Checkbox("启用高 DPI，兼容 Windows 缩放（实验性）", &state->host_display.high_dpi);
+    if (ImGui::IsItemHovered()) {
+        ImGui::BeginTooltip();
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 26.0F);
+        ImGui::TextUnformatted(
+            "为游戏程序（PAL4.exe 与 PAL4-LAA.exe）设置「替代高 DPI 缩放行为：应用程序」兼容标志，"
+            "让游戏按物理像素创建窗口；普通窗口、无边框窗口和独占全屏都不再被 Windows 显示缩放放大，"
+            "分辨率按原值写入 config.cfg。\n\n"
+            "若遇到窗口位置异常等兼容问题，可取消勾选恢复 Windows 默认缩放；"
+            "关闭后在高缩放下普通窗口可能超出桌面，可把 Windows 缩放设为 100% 或选择较低分辨率。");
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
     ImGui::TextUnformatted("内存选项");
     ImGui::SameLine(Px(135.0F));
     ImGui::Checkbox("启用 4GB 内存支持（实验性）", &state->host_display.large_address_aware);
@@ -626,14 +547,15 @@ void DrawVisualOptions(LauncherUiState* const state) {
 void DrawDisplaySettings(LauncherUiState* const state) {
     ImGui::BeginChild(
         "display_settings",
-        ImVec2(0.0F, Px(360.0F)),
+        ImVec2(0.0F, Px(330.0F)),
         ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
     DrawDisplayModeSetting(state);
     const auto available = DrawDisplayMonitorSetting(state);
     DrawResolutionCombo(*state, available);
     if (state->show_custom_resolution) DrawCustomResolution(state);
-    DrawWindowScaleSetting(state);
-    DrawResolutionConversionHint(*state);
+    ImGui::PushTextWrapPos(0.0F);
+    ImGui::TextDisabled("启用「高 DPI」后游戏按物理像素显示，Windows 缩放不会放大窗口；关闭后请把 Windows 缩放设为 100% 或选择较低分辨率。");
+    ImGui::PopTextWrapPos();
     DrawVisualOptions(state);
     if (ImGui::Button("保存启动设置")) {
         std::wstring error;

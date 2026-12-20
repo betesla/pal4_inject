@@ -18,12 +18,7 @@ bool ValidMonitor(std::string_view name) {
         name.find('\0') == name.npos;
 }
 
-bool ValidConfiguredScale(const int percent) {
-    return percent == 0 ||
-        (percent >= kMinimumScalePercent && percent <= kMaximumScalePercent);
-}
-
-bool ValidAppliedScale(const int percent) {
+bool ValidLegacyScale(const int percent) {
     return percent >= kMinimumScalePercent && percent <= kMaximumScalePercent;
 }
 
@@ -56,15 +51,15 @@ HostDisplaySettings LoadHostDisplaySettings(const std::filesystem::path& game_ro
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.starts_with("laa=")) {
             settings.large_address_aware = line == "laa=1";
-        } else if (line.starts_with("scale=")) {
-            int value = 0;
-            if (ParseInteger(std::string_view(line).substr(6), &value) && ValidConfiguredScale(value)) {
-                settings.window_scale = value;
-            }
+        } else if (line.starts_with("dpi_aware=")) {
+            if (line == "dpi_aware=1") settings.high_dpi = true;
+            else if (line == "dpi_aware=0") settings.high_dpi = false;
         } else if (line.starts_with("config_scale=")) {
+            // Preview builds divided config.cfg by this scale; keep it only so
+            // the launcher can recover the user's physical resolution once.
             int value = 0;
-            if (ParseInteger(std::string_view(line).substr(13), &value) && ValidAppliedScale(value)) {
-                settings.config_scale = value;
+            if (ParseInteger(std::string_view(line).substr(13), &value) && ValidLegacyScale(value)) {
+                settings.legacy_config_scale = value;
             }
         }
     }
@@ -78,10 +73,6 @@ bool SaveHostDisplaySettings(const std::filesystem::path& game_root,
         if (error) *error = L"显示器标识无效。";
         return false;
     }
-    if (!ValidConfiguredScale(settings.window_scale) || !ValidAppliedScale(settings.config_scale)) {
-        if (error) *error = L"显示缩放比例无效。";
-        return false;
-    }
     const auto directory = PackagedPayloadDirectory(game_root);
     std::error_code io_error;
     std::filesystem::create_directories(directory, io_error);
@@ -91,9 +82,9 @@ bool SaveHostDisplaySettings(const std::filesystem::path& game_root,
     if (!io_error) {
         std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
         file << "[display]\nborderless=" << (settings.borderless ? '1' : '0')
-             << "\nmonitor=" << settings.monitor << "\nlaa=" << (settings.large_address_aware ? '1' : '0')
-             << "\nscale=" << settings.window_scale
-             << "\nconfig_scale=" << settings.config_scale << '\n';
+             << "\nmonitor=" << settings.monitor
+             << "\nlaa=" << (settings.large_address_aware ? '1' : '0')
+             << "\ndpi_aware=" << (settings.high_dpi ? '1' : '0') << '\n';
         file.close();
         if (file && MoveFileExW(temporary.c_str(), target.c_str(),
                 MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {

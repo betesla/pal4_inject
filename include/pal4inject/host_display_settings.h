@@ -9,12 +9,13 @@ struct HostDisplaySettings {
     bool borderless = false;
     std::string monitor;
     bool large_address_aware = false;
-    // Windows display scaling preference for ordinary windowed mode:
-    // 0 follows the Windows setting, otherwise a fixed percent (100 = no conversion).
-    int window_scale = 0;
-    // Scale actually applied the last time the manager wrote config.cfg.
-    // 100 means the stored resolution is already a physical game window size.
-    int config_scale = 100;
+    // Write the per-application HIGHDPIAWARE compatibility layer so Windows
+    // display scaling no longer enlarges the game window in any display mode.
+    bool high_dpi = true;
+    // Legacy value written by preview builds that scaled config.cfg down for
+    // Windows DPI. Read once to recover the selected physical resolution; new
+    // files omit it because the game now runs with a per-app DPI override.
+    int legacy_config_scale = 100;
 
     bool operator==(const HostDisplaySettings&) const = default;
 };
