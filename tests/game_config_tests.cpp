@@ -133,13 +133,13 @@ void Run() {
     const GameDisplayConfig saved{0, 1, 1920, 1080, 0};
     std::wstring error;
     using namespace pal4::inject;
-    Check(LoadHostDisplaySettings(directory.path) == HostDisplaySettings{}, "missing host display settings");
+    Check(LoadHostDisplaySettings(directory.path) == HostDisplaySettings{}, "missing settings must keep high DPI off");
     const HostDisplaySettings borderless{true, R"(\\.\DISPLAY2)"};
     Check(SaveHostDisplaySettings(directory.path, borderless, &error), "save borderless mode");
     Check(LoadHostDisplaySettings(directory.path) == borderless, "load selected display");
     const auto ini = directory.path / "mods/display.ini";
     std::ofstream(ini) << "[display]\nborderless=1\nmonitor=" << borderless.monitor << "\n";
-    Check(LoadHostDisplaySettings(directory.path) == borderless, "legacy config must default to LAA off");
+    Check(LoadHostDisplaySettings(directory.path) == borderless, "legacy config must default LAA and high DPI off");
     std::ofstream(ini, std::ios::app) << "laa=invalid\n";
     Check(LoadHostDisplaySettings(directory.path) == borderless, "malformed LAA option must stay off");
     const HostDisplaySettings plain{false, borderless.monitor, true};
@@ -150,10 +150,11 @@ void Run() {
     Check(LoadHostDisplaySettings(directory.path) == plain, "failed save disturbed the previous display choice");
 
     const HostDisplaySettings no_high_dpi{false, borderless.monitor, true, false};
-    Check(SaveHostDisplaySettings(directory.path, no_high_dpi, &error), "save without high DPI option");
-    Check(LoadHostDisplaySettings(directory.path) == no_high_dpi, "load high DPI option");
-    Check(SaveHostDisplaySettings(directory.path, plain, &error), "restore default high DPI option");
-    Check(LoadHostDisplaySettings(directory.path) == plain, "default high DPI option must stay enabled");
+    Check(SaveHostDisplaySettings(directory.path, no_high_dpi, &error), "save with high DPI disabled");
+    Check(LoadHostDisplaySettings(directory.path) == no_high_dpi, "disabled high DPI must survive save/load");
+    const HostDisplaySettings with_high_dpi{false, borderless.monitor, true, true};
+    Check(SaveHostDisplaySettings(directory.path, with_high_dpi, &error), "save with high DPI enabled");
+    Check(LoadHostDisplaySettings(directory.path) == with_high_dpi, "explicit high DPI choice must survive save/load");
 
     std::ofstream(ini) << "[display]\nborderless=1\nmonitor=" << borderless.monitor
                        << "\nlaa=0\nscale=0\nconfig_scale=150\n";
@@ -161,7 +162,8 @@ void Run() {
     Check(LoadHostDisplaySettings(directory.path) == legacy_settings,
           "legacy config scale was not read for migration");
     Check(SaveHostDisplaySettings(directory.path, legacy_settings, &error), "save without legacy scale");
-    Check(LoadHostDisplaySettings(directory.path) == borderless, "saved display file kept legacy scale fields");
+    const HostDisplaySettings migrated_legacy{true, borderless.monitor, false, true};
+    Check(LoadHostDisplaySettings(directory.path) == migrated_legacy, "saved display file kept legacy scale fields");
     std::ofstream(ini) << "[display]\nborderless=1\nmonitor=" << borderless.monitor
                        << "\nlaa=0\ndpi_aware=0\nscale=abc\nconfig_scale=1\n";
     const HostDisplaySettings explicit_no_dpi{true, borderless.monitor, false, false};

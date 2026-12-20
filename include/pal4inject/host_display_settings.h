@@ -9,9 +9,11 @@ struct HostDisplaySettings {
     bool borderless = false;
     std::string monitor;
     bool large_address_aware = false;
-    // Write the per-application HIGHDPIAWARE compatibility layer so Windows
-    // display scaling no longer enlarges the game window in any display mode.
-    bool high_dpi = true;
+    // Opt-in compatibility layer: write HIGHDPIAWARE for the game executable so
+    // Windows display scaling no longer enlarges the window. Off by default;
+    // the launcher's window scaling already adapts to Windows DPI, and this
+    // compatibility layer can break window placement on some systems.
+    bool high_dpi = false;
     // Legacy value written by preview builds that scaled config.cfg down for
     // Windows DPI. Read once to recover the selected physical resolution; new
     // files omit it because the game now runs with a per-app DPI override.
