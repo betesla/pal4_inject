@@ -3,6 +3,7 @@
 #include "mod_feed_refresh.h"
 #include "bundled_mods.h"
 #include "imgui_host.h"
+#include "transfer_control.h"
 #include "pal4inject/runtime_paths.h"
 
 #include <algorithm>
@@ -48,6 +49,7 @@ namespace {
 
 using pal4::mods::AuthorApproval;
 using pal4::mods::CatalogEntry;
+using pal4::mods::EnablePlan;
 using pal4::mods::Installed;
 using pal4::mods::Manifest;
 using pal4::mods::ModSupport;
@@ -133,6 +135,7 @@ struct JobResult {
     std::string erase_update;
     std::string message;
     std::string error;
+    std::string enable_after_install;
     bool recheck_updates = false;
 };
 
@@ -175,6 +178,8 @@ struct CatalogBatchItem {
 struct TransferState {
     std::mutex mutex;
     std::optional<TransferStatus> status;
+    std::shared_ptr<TransferControl> control;
+    bool batch = false;
 };
 
 struct InstallFeedback {
@@ -183,6 +188,17 @@ struct InstallFeedback {
 };
 
 std::filesystem::path ManagerFolder();
+
+struct ModsPage;
+
+struct PendingConfirm {
+    std::string title;
+    std::string message;
+    std::string confirm_label = "确认";
+    std::string cancel_label = "取消";
+    std::function<void(ModsPage&)> on_confirm;
+    std::function<void(ModsPage&)> on_cancel;
+};
 
 struct ModsPage {
     std::filesystem::path executable;
@@ -195,6 +211,10 @@ struct ModsPage {
     std::vector<std::string> catalog_warnings;
     std::optional<CatalogEntry> author_source;
     bool reveal_author_source = false;
+    std::string reveal_catalog_id;
+    bool request_official_catalog = false;
+    std::string pending_enable;
+    std::optional<PendingConfirm> confirm;
     OfficialCatalog official;
     ModFeedRefresh feeds{[](const CatalogEntry& entry) {
         // Only the URL, ID and pinned public key participate in a feed read.
@@ -219,6 +239,15 @@ struct ModsPage {
 ModsPage& ModPageState() {
     static ModsPage page;
     return page;
+}
+
+void AskConfirm(ModsPage& page, std::string title, std::string message,
+                std::function<void(ModsPage&)> on_confirm,
+                std::function<void(ModsPage&)> on_cancel = {},
+                std::string confirm_label = "确认", std::string cancel_label = "取消") {
+    page.confirm = PendingConfirm{std::move(title), std::move(message),
+        std::move(confirm_label), std::move(cancel_label),
+        std::move(on_confirm), std::move(on_cancel)};
 }
 
 std::filesystem::path BrowseFile(const wchar_t* filter) {
@@ -302,19 +331,6 @@ void DrawAuthor(const std::string& name, const std::string& homepage) {
     }
 }
 
-bool ConfirmModAction(const std::string& prompt, const wchar_t* title) {
-    const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, prompt.data(),
-                                         static_cast<int>(prompt.size()), nullptr, 0);
-    if (size <= 0) return false;
-    std::wstring wide(static_cast<std::size_t>(size), L'\0');
-    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, prompt.data(), static_cast<int>(prompt.size()),
-                             wide.data(), size)) {
-        return false;
-    }
-    return MessageBoxW(GetActiveWindow(), wide.c_str(), title,
-                       MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES;
-}
-
 std::string AuthorPrompt(const std::string& name, const std::string& public_key) {
     return "允许 " + name + " 的代码在游戏进程中执行？\n\n"
         "请先向作者确认下面的公钥。后续更新使用该公钥验证。\n\n" + public_key;
@@ -336,7 +352,7 @@ LocalMods ReadLocalMods(const Store& store, const pal4::mods::GameProfile* profi
     for (const auto& mod : local.installed) {
         const auto& manifest = mod.manifest;
         if (!mod.enabled || !mod.error.empty() || !mod.dependency_issue.empty() ||
-            !pal4::mods::IsCompatible(manifest, profile->id)) {
+            !mod.conflict_issue.empty() || !pal4::mods::IsCompatible(manifest, profile->id)) {
             continue;
         }
         for (const auto& file : mod.manifest.files) {
@@ -366,23 +382,53 @@ bool StartJob(ModsPage& page, JobKind kind, const char* progress, Action action)
 }
 
 template<class Action>
-bool BeginJob(ModsPage& page, JobKind kind, const char* progress, Action action) {
+bool BeginJob(ModsPage& page, JobKind kind, const char* progress,
+              std::shared_ptr<pal4::inject::update::Transport> transport, Action action) {
     if (page.executable.empty()) return false;
-    return StartJob(page, kind, progress, [executable = page.executable, action = std::move(action)]() mutable {
-        auto store = Store::ForGame(executable, ManagerFolder());
-        return action(store);
-    });
+    return StartJob(page, kind, progress,
+        [executable = page.executable, transport = std::move(transport), action = std::move(action)]() mutable {
+            auto store = Store::ForGame(executable, ManagerFolder(), std::move(transport));
+            return action(store);
+        });
+}
+
+template<class Action>
+bool BeginJob(ModsPage& page, JobKind kind, const char* progress, Action action) {
+    return BeginJob(page, kind, progress, std::shared_ptr<pal4::inject::update::Transport>{},
+        std::move(action));
+}
+
+// Store::TransferProgress that also honors pause / skip / cancel at phase
+// boundaries. Downloads are interrupted by the transport itself; the
+// remaining phases only check between steps.
+Store::TransferProgress TransferReporter(const std::shared_ptr<TransferState>& state) {
+    return [state](Store::TransferPhase phase, std::uint64_t downloaded, std::uint64_t total) {
+        {
+            std::scoped_lock lock(state->mutex);
+            state->status = TransferStatus{phase, downloaded, total};
+        }
+        if (phase != Store::TransferPhase::downloading) state->control->Checkpoint();
+    };
 }
 
 template<class Action>
 void BeginTransferJob(ModsPage& page, ImGuiID anchor, const char* message, Action action) {
     auto state = std::make_shared<TransferState>();
-    const bool started = BeginJob(page, JobKind::operation, nullptr,
+    state->control = std::make_shared<TransferControl>();
+    const auto transport = std::shared_ptr<pal4::inject::update::Transport>(state->control);
+    const bool started = BeginJob(page, JobKind::operation, nullptr, transport,
         [state, action = std::move(action)](Store& store) {
-            return action(store, [state](Store::TransferPhase phase, std::uint64_t downloaded, std::uint64_t total) {
-                std::scoped_lock lock(state->mutex);
-                state->status = TransferStatus{phase, downloaded, total};
-            });
+            try {
+                return action(store, TransferReporter(state), *state->control);
+            } catch (const TransferCancelled&) {
+                JobResult result;
+                result.message = "已取消安装";
+                return result;
+            } catch (const TransferSkipped&) {
+                JobResult result;
+                result.message = "已跳过此 MOD";
+                return result;
+            }
         });
     if (started) {
         page.transfer = std::move(state);
@@ -392,9 +438,10 @@ void BeginTransferJob(ModsPage& page, ImGuiID anchor, const char* message, Actio
 }
 
 template<class Action>
-void Perform(ModsPage& page, Action action, const char* success, bool recheck_updates = false) {
+void Perform(ModsPage& page, Action action, std::string success, bool recheck_updates = false) {
     BeginJob(page, JobKind::operation, "正在保存 MOD 更改…",
-        [action = std::move(action), profile = page.game->profile, success, recheck_updates](Store& store) {
+        [action = std::move(action), profile = page.game->profile,
+         success = std::move(success), recheck_updates](Store& store) {
             action(store);
             JobResult result;
             result.local = ReadLocalMods(store, profile);
@@ -468,20 +515,31 @@ void CollectJob(ModsPage& page, std::filesystem::path& target) {
     message = std::move(result.message);
     if (result.review) {
         const auto anchor = page.install_feedback->anchor;
-        if (ConfirmModAction(result.review->prompt, L"确认 MOD 作者")) {
-            BeginTransferJob(page, anchor, "正在准备安装…",
-                [review = std::move(*result.review), profile = page.game->profile]
-                (Store& store, const Store::TransferProgress& progress) {
-                    review.install(store, progress);
-                    JobResult installed;
-                    installed.local = ReadLocalMods(store, profile);
-                    installed.message = review.success;
-                    installed.recheck_updates = true;
-                    return installed;
-                });
-        } else {
-            message = "已取消安装";
-        }
+        const bool feedback = install_finished;
+        auto review = std::move(*result.review);
+        auto prompt = review.prompt;
+        const auto profile = page.game->profile;
+        AskConfirm(page, "确认 MOD 作者", std::move(prompt),
+            [anchor, profile, review = std::move(review)](ModsPage& page) {
+                BeginTransferJob(page, anchor, "正在准备安装…",
+                    [review, profile](Store& store, const Store::TransferProgress& progress, TransferControl&) {
+                        review.install(store, progress);
+                        JobResult installed;
+                        installed.local = ReadLocalMods(store, profile);
+                        installed.message = review.success;
+                        installed.recheck_updates = true;
+                        return installed;
+                    });
+            },
+            [feedback, anchor](ModsPage& page) {
+                if (feedback && page.install_feedback && page.install_feedback->anchor == anchor)
+                    page.install_feedback->message = "已取消安装";
+                else page.message = "已取消安装";
+            });
+    }
+    if (!result.enable_after_install.empty()) {
+        page.pending_enable = std::move(result.enable_after_install);
+        if (page.install_feedback && page.install_feedback->anchor == 0) page.install_feedback.reset();
     }
 }
 
@@ -611,6 +669,11 @@ void ReadGame(ModsPage& page) {
                 } catch (const std::exception& error) {
                     result.message = std::string("预装官方 MOD 失败：") + error.what();
                 }
+                try {
+                    store.ReadConflicts();
+                } catch (const std::exception&) {
+                    // Offline or registry unavailable: keep using the cached copy.
+                }
                 result.local = ReadLocalMods(store, result.game->profile);
                 result.status = ReadStatus(pal4::inject::PackagedPayloadDirectory(executable.parent_path()));
                 try {
@@ -666,7 +729,7 @@ void ImportPackage(ModsPage& page, ImGuiID anchor, std::filesystem::path archive
     if (archive.empty()) return;
     BeginTransferJob(page, anchor, "正在校验 MOD 压缩包…",
         [archive = std::move(archive), profile = page.game->profile]
-        (Store& store, const Store::TransferProgress& report) {
+        (Store& store, const Store::TransferProgress& report, TransferControl&) {
             JobResult result;
             const auto manifest = store.InspectPackage(archive);
             if (!manifest.public_key.empty() && store.PinnedKey(manifest.id) != manifest.public_key) {
@@ -754,16 +817,45 @@ std::string FormatFileSize(std::uint64_t bytes) {
     return text;
 }
 
-void DrawInstallFeedback(const ModsPage& page, ImGuiID anchor) {
+void DrawTransferButtons(TransferState& state) {
+    if (!state.control) return;
+    auto& control = *state.control;
+    if (control.Cancelling()) return;
+    const bool paused = control.Paused();
+    ImGui::PushID("##transfer_controls");
+    if (paused) {
+        if (ImGui::SmallButton("继续")) control.Resume();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("从已下载的进度继续");
+    } else {
+        if (ImGui::SmallButton("暂停")) control.Pause();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("暂停下载；继续时从已下载的部分恢复");
+    }
+    ImGui::SameLine();
+    if (state.batch) {
+        if (ImGui::SmallButton("跳过这个")) control.Skip();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("放弃当前 MOD，继续安装后面的 MOD");
+        ImGui::SameLine();
+    }
+    if (ImGui::SmallButton("取消")) control.Cancel();
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(state.batch ? "停止批量安装，已经装好的 MOD 会保留"
+                                     : "取消这次安装，不保留未完成的部分");
+    }
+    ImGui::PopID();
+}
+
+void DrawInstallFeedback(ModsPage& page, ImGuiID anchor) {
     if (!page.install_feedback || page.install_feedback->anchor != anchor) return;
 
+    const auto state = page.transfer;
     std::optional<TransferStatus> transfer;
-    if (page.transfer) {
-        std::scoped_lock lock(page.transfer->mutex);
-        transfer = page.transfer->status;
+    if (state) {
+        std::scoped_lock lock(state->mutex);
+        transfer = state->status;
     }
     if (!transfer) {
         ImGui::TextWrapped("%s", page.install_feedback->message.c_str());
+        if (state && state->control) DrawTransferButtons(*state);
         return;
     }
     if (transfer->item_count > 0 && !transfer->item.empty()) {
@@ -771,29 +863,36 @@ void DrawInstallFeedback(const ModsPage& page, ImGuiID anchor) {
             transfer->item_index, transfer->item_count, transfer->item.c_str());
     }
 
-    switch (transfer->phase) {
-    case Store::TransferPhase::downloading: {
+    const bool paused = state && state->control && state->control->Paused();
+    if (transfer->phase == Store::TransferPhase::downloading) {
         if (!transfer->total) {
             ImGui::TextWrapped("已下载 %s", FormatFileSize(transfer->downloaded).c_str());
+        } else {
+            const auto completed = std::min(transfer->downloaded, transfer->total);
+            const double fraction = static_cast<double>(completed) / transfer->total;
+            const auto percent = std::to_string(static_cast<int>(fraction * 100)) + "%";
+            ImGui::ProgressBar(static_cast<float>(fraction), ImVec2(-1.0F, 0.0F), percent.c_str());
+            ImGui::TextWrapped("%s / %s", FormatFileSize(completed).c_str(), FormatFileSize(transfer->total).c_str());
+        }
+        if (paused) ImGui::TextWrapped("已暂停下载，点击「继续」从已下载的进度恢复。");
+    } else if (paused) {
+        ImGui::TextWrapped("已请求暂停，当前步骤结束后停止；点击「继续」继续安装。");
+    } else {
+        switch (transfer->phase) {
+        case Store::TransferPhase::verifying:
+            ImGui::TextWrapped("正在校验…");
+            break;
+        case Store::TransferPhase::extracting:
+            ImGui::TextWrapped("正在解压…");
+            break;
+        case Store::TransferPhase::installing:
+            ImGui::TextWrapped("正在安装…");
+            break;
+        case Store::TransferPhase::downloading:
             break;
         }
-        const auto completed = std::min(transfer->downloaded, transfer->total);
-        const double fraction = static_cast<double>(completed) / transfer->total;
-        const auto percent = std::to_string(static_cast<int>(fraction * 100)) + "%";
-        ImGui::ProgressBar(static_cast<float>(fraction), ImVec2(-1.0F, 0.0F), percent.c_str());
-        ImGui::TextWrapped("%s / %s", FormatFileSize(completed).c_str(), FormatFileSize(transfer->total).c_str());
-        break;
     }
-    case Store::TransferPhase::verifying:
-        ImGui::TextWrapped("正在校验…");
-        break;
-    case Store::TransferPhase::extracting:
-        ImGui::TextWrapped("正在解压…");
-        break;
-    case Store::TransferPhase::installing:
-        ImGui::TextWrapped("正在安装…");
-        break;
-    }
+    if (state && state->control) DrawTransferButtons(*state);
 }
 
 void DrawFileSize(std::optional<std::uint64_t> bytes) {
@@ -813,17 +912,18 @@ void DrawCatalogReleaseColumns(ModsPage& page, const CatalogEntry& entry) {
 
 void DownloadCatalogMod(ModsPage& page, ImGuiID anchor, const CatalogEntry& entry) {
     BeginTransferJob(page, anchor, "正在检查 MOD 作者…",
-        [entry, profile = page.game->profile](Store& store, const Store::TransferProgress& progress) {
+        [entry, profile = page.game->profile](Store& store, const Store::TransferProgress& progress,
+                                              TransferControl&) {
         JobResult result;
         if (!entry.public_key.empty() && store.PinnedKey(entry.id) != entry.public_key) {
             result.review = InstallReview{AuthorPrompt(entry.author + " · " + entry.name, entry.public_key),
                 [entry](Store& target, const Store::TransferProgress& report) {
                     target.InstallFromCatalog(entry, true, report);
-                }, "MOD 已安装"};
+                }, "MOD 已安装，尚未启用。"};
         } else {
             store.InstallFromCatalog(entry, false, progress);
             result.local = ReadLocalMods(store, profile);
-            result.message = "MOD 已安装";
+            result.message = "MOD 已安装，尚未启用。";
             result.recheck_updates = true;
         }
         return result;
@@ -870,7 +970,15 @@ void DrawCatalogRow(ModsPage& page, const CatalogEntry& entry) {
     ImGui::PushID(entry.id.c_str());
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
-    ImGui::TextWrapped("%s", entry.name.c_str());
+    const bool reveal = !page.reveal_catalog_id.empty() && entry.id == page.reveal_catalog_id;
+    if (reveal) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0F, 0.80F, 0.35F, 1.0F));
+        ImGui::TextWrapped("%s", entry.name.c_str());
+        ImGui::PopStyleColor();
+        ImGui::SetScrollHereY(0.35F);
+    } else {
+        ImGui::TextWrapped("%s", entry.name.c_str());
+    }
     DrawCatalogReleaseColumns(page, entry);
     ImGui::TableSetColumnIndex(3);
     if (CanOpenHomepage(entry.homepage)) ImGui::TextLinkOpenURL("主页", entry.homepage.c_str());
@@ -883,6 +991,7 @@ void DrawCatalogRow(ModsPage& page, const CatalogEntry& entry) {
     ImGui::BeginDisabled(page.job.valid());
     if (installed == page.installed.cend()) {
         if (ImGui::SmallButton("安装")) DownloadCatalogMod(page, install_anchor, entry);
+        ImGui::SetItemTooltip("下载并安装，不会自动启用");
     } else if (!installed->error.empty()) {
         ImGui::TextDisabled("需修复");
         if (ImGui::SmallButton("重新安装")) DownloadCatalogMod(page, install_anchor, entry);
@@ -911,38 +1020,71 @@ bool IsCatalogEntryInstalled(const ModsPage& page, const CatalogEntry& entry) {
     return installed != page.installed.cend() && installed->error.empty();
 }
 
+std::string BatchInstallMessage(std::size_t installed, std::size_t skipped, std::size_t remaining,
+                                bool cancelled, const std::vector<std::string>& failures) {
+    std::string message;
+    if (cancelled) {
+        message = "已取消批量安装：已安装 " + std::to_string(installed) + " 个";
+        if (skipped) message += "，跳过 " + std::to_string(skipped) + " 个";
+        if (!failures.empty()) message += "，" + std::to_string(failures.size()) + " 个安装失败";
+        if (remaining) message += "，剩余 " + std::to_string(remaining) + " 个未安装";
+        message += "。";
+    } else {
+        message = "已安装 " + std::to_string(installed) + " 个 MOD";
+        if (skipped) message += "，跳过 " + std::to_string(skipped) + " 个";
+        if (!failures.empty()) message += "，" + std::to_string(failures.size()) + " 个安装失败";
+        message += "。";
+    }
+    if (installed) message += "已安装的 MOD 不会自动启用，请在「已安装」中按需勾选。";
+    if (!failures.empty()) {
+        message += "\n以下 MOD 安装失败：";
+        for (const auto& failure : failures) message += "\n• " + failure;
+    }
+    return message;
+}
+
 void BeginCatalogBatchInstall(ModsPage& page, ImGuiID anchor, std::vector<CatalogBatchItem> items) {
     auto state = std::make_shared<TransferState>();
-    const bool started = BeginJob(page, JobKind::operation, nullptr,
+    state->control = std::make_shared<TransferControl>();
+    state->batch = true;
+    const auto transport = std::shared_ptr<pal4::inject::update::Transport>(state->control);
+    const bool started = BeginJob(page, JobKind::operation, nullptr, transport,
         [state, items = std::move(items), profile = page.game->profile](Store& store) {
             JobResult result;
             std::vector<std::string> failures;
             std::size_t installed = 0;
+            std::size_t skipped = 0;
+            bool cancelled = false;
+            auto& control = *state->control;
             for (std::size_t index = 0; index < items.size(); ++index) {
                 const auto& item = items[index];
                 const auto report = [&](Store::TransferPhase phase, std::uint64_t downloaded, std::uint64_t total) {
-                    std::scoped_lock lock(state->mutex);
-                    state->status = TransferStatus{phase, downloaded, total,
-                        item.entry.name, index + 1, items.size()};
+                    {
+                        std::scoped_lock lock(state->mutex);
+                        state->status = TransferStatus{phase, downloaded, total,
+                            item.entry.name, index + 1, items.size()};
+                    }
+                    if (phase != Store::TransferPhase::downloading) control.Checkpoint();
                 };
-                report(Store::TransferPhase::downloading, 0, 0);
                 try {
+                    report(Store::TransferPhase::downloading, 0, 0);
+                    control.Checkpoint();
                     store.InstallFromCatalog(item.entry, item.trust_new_key, report);
                     ++installed;
+                } catch (const TransferSkipped&) {
+                    ++skipped;
+                } catch (const TransferCancelled&) {
+                    cancelled = true;
+                    break;
                 } catch (const std::exception& error) {
                     failures.push_back(item.entry.name + "：" + error.what());
                 }
             }
             result.local = ReadLocalMods(store, profile);
             result.recheck_updates = true;
-            if (failures.empty()) {
-                result.message = "已安装 " + std::to_string(installed) + " 个 MOD，下一次启动生效。";
-            } else {
-                auto message = "已安装 " + std::to_string(installed) + " 个 MOD，" +
-                    std::to_string(failures.size()) + " 个安装失败：";
-                for (const auto& failure : failures) message += "\n• " + failure;
-                result.message = std::move(message);
-            }
+            const auto handled = installed + skipped + failures.size();
+            const auto remaining = items.size() > handled ? items.size() - handled : 0;
+            result.message = BatchInstallMessage(installed, skipped, remaining, cancelled, failures);
             return result;
         });
     if (started) {
@@ -1007,7 +1149,15 @@ void InstallCatalogBatch(ModsPage& page, ImGuiID anchor, const std::vector<const
         prompt += "（约 " + FormatFileSize(known_size) +
             (has_unknown_size ? "，部分 MOD 大小未知" : "") + "）";
     }
-    prompt += "。\n\n下载和安装可能耗时较久，期间请保持网络连接，不要关闭启动器。\n\n";
+    prompt += "。\n\n"
+        "注意：安装不等于启用。这里只下载并安装 MOD，不会自动启用其中任何一个；"
+        "安装完成后请到「已安装」逐个勾选，启用后下一次启动游戏才生效。\n\n"
+        "同时启用多个 MOD 可能互相冲突：例如两个 MOD 改了同一段游戏代码、覆盖同一个资源，或占用同一项独占功能。"
+        "启用时管理器会检查清单里写明的冲突（conflicts、独占 claims 和重叠的 patch_ranges）、官方冲突登记"
+        "（mod-catalog 分支的 conflicts.json）以及宽屏互斥，并拒绝冲突的组合；"
+        "暂未纳入登记的冲突（例如替换了同一个界面素材或同一段过场）管理器看不出来，"
+        "需要你自行判断；建议一次只启用一个新 MOD，进游戏确认后再加下一个。\n\n"
+        "下载和安装可能耗时较久，期间请保持网络连接，不要关闭启动器；过程中可以暂停、跳过当前 MOD 或取消。\n\n";
     if (!changed_keys.empty()) {
         prompt += "警告：以下已安装 MOD 的公钥与本地已确认的公钥不同，继续安装将信任新公钥并允许其代码在游戏进程中执行：\n";
         for (const auto& entry : changed_keys) {
@@ -1024,11 +1174,12 @@ void InstallCatalogBatch(ModsPage& page, ImGuiID anchor, const std::vector<const
         prompt += "\n请先向作者确认上述公钥。后续更新使用该公钥验证。\n\n";
     }
     prompt += "是否继续？";
-    if (!ConfirmModAction(prompt, L"确认批量安装 MOD")) {
-        page.message = "已取消安装";
-        return;
-    }
-    BeginCatalogBatchInstall(page, anchor, std::move(items));
+    auto pending = std::make_shared<std::vector<CatalogBatchItem>>(std::move(items));
+    AskConfirm(page, "确认批量安装 MOD", std::move(prompt),
+        [anchor, pending](ModsPage& page) {
+            BeginCatalogBatchInstall(page, anchor, std::move(*pending));
+        },
+        [](ModsPage& page) { page.message = "已取消安装"; });
 }
 
 void DrawCatalogEntries(ModsPage& page, const char* table_id, const std::vector<CatalogEntry>& entries,
@@ -1055,7 +1206,7 @@ void DrawCatalogEntries(ModsPage& page, const char* table_id, const std::vector<
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             if (pending == 0) ImGui::SetTooltip("目录中的 MOD 已全部安装");
-            else ImGui::SetTooltip("依次下载并安装尚未安装的 %zu 个 MOD，可能耗时较久", pending);
+            else ImGui::SetTooltip("依次下载并安装尚未安装的 %zu 个 MOD；安装后不会自动启用，可随时暂停或取消", pending);
         }
     }
     ImGui::SameLine();
@@ -1076,7 +1227,11 @@ void DrawCatalogEntries(ModsPage& page, const char* table_id, const std::vector<
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
             if (expand_all) ImGui::SetNextItemOpen(*expand_all);
-            else if (page.reveal_author_source && group.entries.front() == author_source)
+            else if ((page.reveal_author_source && group.entries.front() == author_source) ||
+                (!page.reveal_catalog_id.empty() && std::any_of(group.entries.begin(), group.entries.end(),
+                    [&](const CatalogEntry* entry) {
+                        return entry && entry->id == page.reveal_catalog_id;
+                    })))
                 ImGui::SetNextItemOpen(true);
             // Keep the ID independent of row count, position and cache refresh.
             const auto flags = ImGuiTreeNodeFlags_CollapsingHeader | ImGuiTreeNodeFlags_SpanAllColumns |
@@ -1106,7 +1261,7 @@ void DrawCatalogEntries(ModsPage& page, const char* table_id, const std::vector<
                 ImGui::EndDisabled();
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                     if (pending == 0) ImGui::SetTooltip("该作者的 MOD 已全部安装");
-                    else ImGui::SetTooltip("依次下载并安装该作者的 %zu 个 MOD，可能耗时较久", pending);
+                    else ImGui::SetTooltip("依次下载并安装该作者尚未安装的 %zu 个 MOD；安装后不会自动启用", pending);
                 }
                 ImGui::TablePopBackgroundChannel();
                 ImGui::PopID();
@@ -1122,6 +1277,7 @@ void DrawCatalogEntries(ModsPage& page, const char* table_id, const std::vector<
         if (author_source) page.reveal_author_source = false;
         ImGui::EndTable();
     }
+    if (!page.reveal_catalog_id.empty()) page.reveal_catalog_id.clear();
     ImGui::PopID();
 }
 
@@ -1213,6 +1369,28 @@ void DrawOtherSources(ModsPage& page) {
     }
 }
 
+std::string FriendlyDependencyIssue(const ModsPage& page, const std::string& issue) {
+    if (issue.empty()) return issue;
+    std::vector<std::pair<std::string, std::string>> names;
+    const auto collect = [&](const std::vector<CatalogEntry>& entries) {
+        for (const auto& entry : entries) {
+            if (!entry.name.empty() && entry.name != entry.id) names.emplace_back(entry.id, entry.name);
+        }
+    };
+    if (page.official.entries) collect(*page.official.entries);
+    collect(page.catalog);
+    std::sort(names.begin(), names.end(), [](const auto& left, const auto& right) {
+        return left.first.size() > right.first.size();
+    });
+    std::string result = issue;
+    for (const auto& [id, name] : names) {
+        if (id.empty()) continue;
+        for (std::size_t pos = 0; (pos = result.find(id, pos)) != std::string::npos; pos += name.size())
+            result.replace(pos, id.size(), name);
+    }
+    return result;
+}
+
 void DrawInstalledInfoTooltip(const ModsPage& page, const Installed& mod, const std::string& incompatibility) {
     if (!ImGui::BeginItemTooltip()) return;
     const auto& manifest = mod.manifest;
@@ -1222,7 +1400,9 @@ void DrawInstalledInfoTooltip(const ModsPage& page, const Installed& mod, const 
     ImGui::TextDisabled("上次启动：%s", ModBootStatus(page, manifest).c_str());
     if (!manifest.description.empty()) ImGui::TextUnformatted(manifest.description.c_str());
     if (!incompatibility.empty()) ImGui::TextUnformatted(incompatibility.c_str());
-    if (!mod.dependency_issue.empty()) ImGui::TextUnformatted(mod.dependency_issue.c_str());
+    if (!mod.dependency_issue.empty())
+        ImGui::TextUnformatted(FriendlyDependencyIssue(page, mod.dependency_issue).c_str());
+    if (!mod.conflict_issue.empty()) ImGui::TextUnformatted(mod.conflict_issue.c_str());
     if (!mod.error.empty()) {
         ImGui::TextUnformatted(mod.error.c_str());
     } else {
@@ -1239,7 +1419,8 @@ void DrawInstalledInfoTooltip(const ModsPage& page, const Installed& mod, const 
 
 void InstallModUpdate(ModsPage& page, ImGuiID anchor, const Update& update) {
     BeginTransferJob(page, anchor, "正在获取 MOD 更新清单…",
-        [next = update, profile = page.game->profile](Store& store, const Store::TransferProgress& progress) {
+        [next = update, profile = page.game->profile](Store& store, const Store::TransferProgress& progress,
+                                                      TransferControl&) {
             store.InstallUpdate(next, progress);
             JobResult result;
             result.local = ReadLocalMods(store, profile);
@@ -1407,22 +1588,252 @@ void DrawModSupportWindow(ModsPage& page) {
 }
 
 void RequestUninstall(ModsPage& page, const Installed& row) {
-    if (!ConfirmModAction("卸载「" + row.manifest.name + "」？\n\n将删除该 MOD 的安装版本，保留设置。",
-                          L"确认卸载 MOD")) return;
-    BeginJob(page, JobKind::operation, "正在卸载 MOD…",
-        [id = row.manifest.id, profile = page.game->profile](Store& store) {
-            store.Uninstall(id);
+    const auto id = row.manifest.id;
+    const auto name = row.manifest.name;
+    const auto profile = page.game->profile;
+    AskConfirm(page, "确认卸载 MOD",
+        "卸载「" + name + "」？\n\n将删除该 MOD 的安装版本，保留设置。",
+        [id, profile](ModsPage& page) {
+            BeginJob(page, JobKind::operation, "正在卸载 MOD…",
+                [id, profile](Store& store) {
+                    store.Uninstall(id);
+                    JobResult result;
+                    result.local = ReadLocalMods(store, profile);
+                    result.erase_update = id;
+                    result.message = "MOD 已卸载，设置已保留。";
+                    return result;
+                });
+        });
+}
+
+void RequestDisableAllMods(ModsPage& page, std::size_t enabled_count) {
+    AskConfirm(page, "确认禁用全部 MOD",
+        "禁用全部 " + std::to_string(enabled_count) + " 个已启用的 MOD？\n\n"
+        "这只会取消启用状态：不会卸载任何 MOD，也不会删除设置、存档或已下载的文件。\n"
+        "确认后下一次启动游戏将不加载任何 MOD（包括宽屏、手柄等官方增强）；"
+        "需要时可以在「已安装」里单独重新勾选。",
+        [](ModsPage& page) {
+            Perform(page, [](Store& store) { store.DisableAll(); }, "已禁用全部 MOD，下一次启动生效。");
+        },
+        {}, "确认禁用", "取消");
+}
+
+const CatalogEntry* FindCatalogEntry(const ModsPage& page, const std::vector<CatalogEntry>& extra,
+                                     const std::string& id) {
+    if (page.official.entries) {
+        const auto found = std::find_if(page.official.entries->begin(), page.official.entries->end(),
+            [&](const CatalogEntry& entry) { return entry.id == id; });
+        if (found != page.official.entries->end()) return &*found;
+    }
+    const auto cached = std::find_if(extra.begin(), extra.end(),
+        [&](const CatalogEntry& entry) { return entry.id == id; });
+    if (cached != extra.end()) return &*cached;
+    const auto custom = std::find_if(page.catalog.begin(), page.catalog.end(),
+        [&](const CatalogEntry& entry) { return entry.id == id; });
+    return custom == page.catalog.end() ? nullptr : &*custom;
+}
+
+std::string MissingReasonSuffix(const std::string& detail) {
+    const auto colon = detail.rfind("：");
+    return colon == std::string::npos ? detail : detail.substr(colon + std::string("：").size());
+}
+
+void StartDependencyInstall(ModsPage& page, std::string target_id, std::vector<CatalogBatchItem> items) {
+    const auto profile = page.game->profile;
+    BeginTransferJob(page, 0, "正在下载依赖 MOD…",
+        [target_id = std::move(target_id), items = std::move(items), profile]
+        (Store& store, const Store::TransferProgress& progress, TransferControl&) {
             JobResult result;
+            std::vector<std::string> failures;
+            for (const auto& item : items) {
+                try {
+                    store.InstallFromCatalog(item.entry, item.trust_new_key, progress);
+                } catch (const TransferCancelled&) {
+                    throw;
+                } catch (const TransferSkipped&) {
+                    throw;
+                } catch (const std::exception& error) {
+                    const auto label = item.entry.name.empty() ? item.entry.id : item.entry.name;
+                    failures.push_back(label + "：" + error.what());
+                }
+            }
             result.local = ReadLocalMods(store, profile);
-            result.erase_update = id;
-            result.message = "MOD 已卸载，设置已保留。";
+            result.recheck_updates = true;
+            if (!failures.empty()) {
+                result.message = "依赖安装失败，未启用目标 MOD：";
+                for (const auto& failure : failures) result.message += "\n• " + failure;
+                return result;
+            }
+            try {
+                const auto after = store.PlanEnable(target_id);
+                if (!after.missing.empty()) {
+                    result.message = "依赖已安装，但版本或来源仍不满足要求，目标 MOD 尚未启用：\n"
+                        + after.missing.front().detail;
+                    return result;
+                }
+            } catch (const std::exception& error) {
+                result.message = std::string("依赖已安装，但无法继续启用目标 MOD：") + error.what();
+                return result;
+            }
+            result.message = "依赖已安装";
+            result.enable_after_install = target_id;
             return result;
         });
 }
 
+void RequestEnableMod(ModsPage& page, std::string mod_id, bool dependencies_just_installed = false) {
+    std::string mod_name = mod_id;
+    const auto mod_row = std::find_if(page.installed.begin(), page.installed.end(),
+        [&](const Installed& item) { return item.manifest.id == mod_id; });
+    if (mod_row != page.installed.end()) mod_name = mod_row->manifest.name;
+
+    EnablePlan plan;
+    try {
+        plan = Store(page.executable.parent_path()).PlanEnable(mod_id);
+    } catch (const std::exception& error) {
+        page.message = error.what();
+        return;
+    }
+
+    if (!plan.missing.empty()) {
+        const Store store(page.executable.parent_path());
+        std::vector<CatalogEntry> cached_entries;
+        bool cached_loaded = false;
+        const auto find_entry = [&](const std::string& id) -> const CatalogEntry* {
+            if (const auto* found = FindCatalogEntry(page, cached_entries, id)) return found;
+            if (!cached_loaded) {
+                cached_loaded = true;
+                try {
+                    cached_entries = store.ReadCachedCatalog(kOfficialCatalogUrl);
+                } catch (const std::exception&) {
+                }
+                return FindCatalogEntry(page, cached_entries, id);
+            }
+            return nullptr;
+        };
+
+        std::vector<CatalogBatchItem> downloads;
+        std::vector<std::string> lines;
+        std::vector<std::pair<std::string, std::string>> untrusted;
+        bool unresolved = false;
+        for (const auto& item : plan.missing) {
+            const auto* entry = find_entry(item.id);
+            const auto reason = MissingReasonSuffix(item.detail);
+            if (!entry) {
+                unresolved = true;
+                if (item.name.empty() || item.name == item.id)
+                    lines.push_back("- " + item.id + "：" + reason);
+                else
+                    lines.push_back("- " + item.name + "（" + item.id + "）：" + reason);
+                continue;
+            }
+            const auto label = entry->name.empty() ? item.id : entry->name;
+            std::string line = "- " + label + "（" + item.id;
+            if (!entry->version.empty()) line += "，版本 " + entry->version;
+            if (!entry->author.empty()) line += "，" + entry->author;
+            line += "）";
+            if (!reason.empty()) line += "：" + reason;
+            lines.push_back(std::move(line));
+            const bool trust = !entry->public_key.empty() && store.PinnedKey(item.id) != entry->public_key;
+            downloads.push_back(CatalogBatchItem{*entry, trust});
+            if (trust) {
+                const auto who = entry->author.empty() ? std::string("未署名") : entry->author;
+                const auto key_seen = std::any_of(untrusted.begin(), untrusted.end(),
+                    [&](const auto& item_key) { return item_key.second == entry->public_key; });
+                if (!key_seen) untrusted.emplace_back(who + " · " + label, entry->public_key);
+            }
+        }
+        if (unresolved) {
+            std::string prompt = "启用「" + mod_name + "」需要先安装或更新以下依赖：\n";
+            for (const auto& line : lines) prompt += line + "\n";
+            prompt += "\n部分依赖不在目录中或缺少下载来源，无法自动下载。请前往「官方目录」查看，"
+                "或手动安装对应 MOD 后再启用。\n是否前往「官方目录」？";
+            const auto first_id = plan.missing.front().id;
+            const auto* first_entry = find_entry(first_id);
+            const auto first_name = first_entry && !first_entry->name.empty()
+                ? first_entry->name : plan.missing.front().name;
+            AskConfirm(page, "需要先安装依赖", std::move(prompt),
+                [mod_name, first_id, first_name](ModsPage& page) {
+                    page.reveal_catalog_id = first_id;
+                    page.request_official_catalog = true;
+                    page.message = "启用「" + mod_name + "」前，请先安装或更新依赖「" +
+                        first_name + "」。已转到官方目录。";
+                },
+                [](ModsPage& page) { page.message = "已取消启用，依赖尚未满足。"; });
+            return;
+        }
+        std::string prompt = "启用「" + mod_name + "」需要先下载并安装以下依赖：\n";
+        for (const auto& line : lines) prompt += line + "\n";
+        if (!untrusted.empty()) {
+            prompt += "\n以下依赖的作者公钥尚未确认，继续将信任这些公钥并允许其代码在游戏进程中执行：\n";
+            for (const auto& [label, key] : untrusted) prompt += "- " + label + "：" + key + "\n";
+            prompt += "\n请先向作者确认上述公钥，或取消后手动安装。\n";
+        }
+        prompt += "\n确认后将依次下载并安装依赖，完成后自动继续启用「" + mod_name + "」。"
+            "下载过程中可暂停或取消。\n\n确认下载并启用吗？";
+        auto pending = std::make_shared<std::vector<CatalogBatchItem>>(std::move(downloads));
+        AskConfirm(page, "下载并启用依赖", std::move(prompt),
+            [mod_id, pending](ModsPage& page) {
+                StartDependencyInstall(page, mod_id, std::move(*pending));
+            },
+            [](ModsPage& page) { page.message = "已取消启用，依赖尚未安装。"; },
+            "下载并启用", "取消");
+        return;
+    }
+
+    const auto display_name = [&](const std::string& id) {
+        const auto found = std::find_if(page.installed.begin(), page.installed.end(),
+            [&](const Installed& item) { return item.manifest.id == id; });
+        return found == page.installed.end() ? id : found->manifest.name;
+    };
+    std::vector<std::string> displaced;
+    std::vector<std::string> dependencies;
+    std::string prompt;
+    if (!plan.disable.empty()) {
+        prompt = "启用「" + mod_name + "」将停用以下与它冲突的 MOD：\n";
+        for (const auto& item : plan.disable)
+            prompt += "- " + item.name + "：" + item.detail + "\n";
+        prompt += "\n确认后会取消上述 MOD 的启用，但不会卸载它们，也不会删除设置。\n";
+    }
+    if (!plan.enable.empty()) {
+        if (!prompt.empty()) prompt += "\n";
+        prompt += "还需要同时启用以下依赖 MOD：\n";
+        for (const auto& id : plan.enable) prompt += "- " + display_name(id) + "\n";
+    }
+    for (const auto& item : plan.disable) displaced.push_back(item.name);
+    for (const auto& id : plan.enable) dependencies.push_back(display_name(id));
+    std::string success = "MOD 已启用";
+    if (!dependencies.empty()) {
+        success += "，同时启用依赖";
+        for (std::size_t i = 0; i < dependencies.size(); ++i)
+            success += (i ? "」、「" : "「") + dependencies[i];
+        success += "」";
+    }
+    if (!displaced.empty()) {
+        success += "，并停用";
+        for (std::size_t i = 0; i < displaced.size(); ++i)
+            success += (i ? "」、「" : "「") + displaced[i];
+        success += "」";
+    }
+    success += "，下一次启动生效";
+    if (!prompt.empty()) {
+        prompt += "\n这些变更从下一次启动游戏生效。\n\n确认继续吗？";
+        AskConfirm(page, plan.disable.empty() ? "确认同时启用依赖" : "确认启用所选的 MOD",
+            std::move(prompt),
+            [mod_id, success = std::move(success)](ModsPage& page) {
+                Perform(page, [mod_id](Store& store) { store.EnableWithPlan(mod_id); }, success);
+            },
+            [dependencies_just_installed](ModsPage& page) {
+                page.message = dependencies_just_installed
+                    ? "已取消启用；已下载的依赖会保留，可在「已安装」中手动启用。"
+                    : "已取消启用，当前 MOD 保持不变。";
+            });
+    } else {
+        Perform(page, [mod_id](Store& store) { store.EnableWithPlan(mod_id); }, std::move(success));
+    }
+}
+
 void DrawInstalled(ModsPage& page) {
-    std::optional<std::pair<std::string, bool>> change;
-    const char* change_message = nullptr;
     std::optional<std::pair<std::string, int>> move;
     const Installed* settings_target = nullptr;
     const Installed* support_target = nullptr;
@@ -1433,6 +1844,18 @@ void DrawInstalled(ModsPage& page) {
         DrawModSupportWindow(page);
         return;
     }
+    const auto enabled_count = std::count_if(page.installed.cbegin(), page.installed.cend(),
+        [](const Installed& mod) { return mod.enabled; });
+    ImGui::BeginDisabled(page.job.valid() || enabled_count == 0);
+    if (ImGui::SmallButton("一键禁用全部") && enabled_count > 0) RequestDisableAllMods(page, enabled_count);
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip(enabled_count == 0 ? "当前没有已启用的 MOD"
+            : "取消全部 %zu 个已启用 MOD 的勾选；不会卸载 MOD，也不会删除设置", enabled_count);
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("只取消启用，不卸载 MOD，不影响设置和存档");
+    DrawInstallFeedback(page, 0);
     if (ImGui::BeginTable("installed_mods", 8, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
         const auto& style = ImGui::GetStyle();
         const float update_button_size = ImGui::GetFrameHeight();
@@ -1454,20 +1877,29 @@ void DrawInstalled(ModsPage& page) {
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
             const auto incompatible = CompatibilityMessage(page, mod);
-            const auto& unavailable = incompatible.empty() ? row.dependency_issue : incompatible;
             bool enabled = row.enabled;
             ImGui::BeginDisabled(page.status.safe_next_launch || page.job.valid() || !row.error.empty() ||
-                (!unavailable.empty() && !enabled));
+                (!incompatible.empty() && !enabled));
             if (ImGui::Checkbox("##enabled", &enabled)) {
-                change.emplace(mod.id, enabled);
-                if (!enabled) change_message = "MOD 已停用，下一次启动生效";
-                else if (mod.feature == "widescreen") change_message = "已选择此宽屏 MOD，下一次启动生效";
-                else change_message = "MOD 已启用，D3D9 宿主已就绪，下一次启动生效";
+                if (!enabled) {
+                    const auto mod_id = mod.id;
+                    Perform(page, [mod_id](Store& store) { store.SetEnabled(mod_id, false); },
+                        "MOD 已停用，下一次启动生效");
+                } else {
+                    RequestEnableMod(page, mod.id);
+                }
             }
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                if (!unavailable.empty()) ImGui::SetTooltip("%s", unavailable.c_str());
-                else if (mod.feature == "widescreen") {
-                    ImGui::SetTooltip("启用此宽屏 MOD 会停用其他宽屏 MOD，下一次启动生效。");
+                if (!incompatible.empty()) ImGui::SetTooltip("%s", incompatible.c_str());
+                else if (!row.dependency_issue.empty()) {
+                    const auto issue = FriendlyDependencyIssue(page, row.dependency_issue);
+                    ImGui::SetTooltip("%s%s", issue.c_str(), enabled ? "" :
+                        "\n勾选时，未安装的依赖会先确认后一起下载并启用；已安装未启用的会一并启用。");
+                } else if (!row.conflict_issue.empty()) {
+                    ImGui::SetTooltip("%s\n取消勾选可停用它；要改用它，可取消勾选后重新勾选，"
+                        "确认时会询问是否停用与它冲突的 MOD。", row.conflict_issue.c_str());
+                } else if (mod.feature == "widescreen") {
+                    ImGui::SetTooltip("同一时间只启用一个宽屏实现：启用时会先确认，再停用与它冲突的 MOD，下一次启动生效。");
                 }
             }
             ImGui::EndDisabled();
@@ -1510,6 +1942,7 @@ void DrawInstalled(ModsPage& page) {
             if (!row.error.empty()) ImGui::TextUnformatted("损坏");
             else if (!incompatible.empty()) ImGui::TextUnformatted("不兼容");
             else if (!row.dependency_issue.empty()) ImGui::TextUnformatted("依赖未满足");
+            else if (!row.conflict_issue.empty()) ImGui::TextUnformatted("冲突未加载");
             else ImGui::TextUnformatted(enabled ? "启用" : "停用");
             ImGui::TableSetColumnIndex(5);
             const auto outcome = ModBootStatus(page, mod);
@@ -1558,11 +1991,6 @@ void DrawInstalled(ModsPage& page) {
     if (uninstall_target) RequestUninstall(page, *uninstall_target);
     DrawModSettingsWindow(page);
     DrawModSupportWindow(page);
-    if (change) {
-        Perform(page, [request = std::move(*change)](Store& store) {
-            store.SetEnabled(request.first, request.second);
-        }, change_message);
-    }
     if (move) {
         Perform(page, [request = std::move(*move)](Store& store) {
             store.Move(request.first, request.second);
@@ -1599,6 +2027,65 @@ void DrawResources(ModsPage& page) {
     }
 }
 
+constexpr const char* kConfirmPopupId = "###mod_confirm_dialog";
+
+void DrawConfirmDialog(ModsPage& page) {
+    if (!page.confirm) return;
+    auto& dialog = *page.confirm;
+    const auto viewport = ImGui::GetMainViewport();
+    const float width = (std::min)(Px(520.0F), viewport->WorkSize.x * 0.84F);
+    const float inner_width = (std::max)(Px(240.0F), width - ImGui::GetStyle().WindowPadding.x * 2.0F -
+        ImGui::GetStyle().ScrollbarSize);
+    const ImVec2 measured = ImGui::CalcTextSize(dialog.message.c_str(), nullptr, false, inner_width);
+    const float max_body = (std::min)(Px(300.0F), viewport->WorkSize.y * 0.5F);
+    const float body_height = (std::min)(measured.y + Px(12.0F) + ImGui::GetStyle().WindowPadding.y, max_body);
+    if (!ImGui::IsPopupOpen(kConfirmPopupId)) ImGui::OpenPopup(kConfirmPopupId);
+    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5F,
+        viewport->WorkPos.y + viewport->WorkSize.y * 0.44F), ImGuiCond_Appearing, ImVec2(0.5F, 0.5F));
+    const std::string title = dialog.title + kConfirmPopupId;
+    bool open = true;
+    bool confirmed = false;
+    bool cancelled = false;
+    if (ImGui::BeginPopupModal(title.c_str(), &open,
+            ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        if (ImGui::BeginChild("##confirm_message", ImVec2(width - ImGui::GetStyle().WindowPadding.x * 2.0F, body_height),
+                ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground)) {
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + inner_width);
+            ImGui::TextUnformatted(dialog.message.c_str());
+            ImGui::PopTextWrapPos();
+        }
+        ImGui::EndChild();
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            cancelled = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+        const float button_width = Px(92.0F);
+        const float spacing = ImGui::GetStyle().ItemSpacing.x;
+        const float row_width = button_width * 2.0F + spacing;
+        const float available = ImGui::GetContentRegionAvail().x;
+        if (available > row_width) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (available - row_width));
+        if (ImGui::Button(dialog.cancel_label.c_str(), ImVec2(button_width, 0.0F))) {
+            cancelled = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(dialog.confirm_label.c_str(), ImVec2(button_width, 0.0F))) {
+            confirmed = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    if (!open) cancelled = true;
+    if (!confirmed && !cancelled) return;
+    auto pending = std::move(*page.confirm);
+    page.confirm.reset();
+    auto& action = confirmed ? pending.on_confirm : pending.on_cancel;
+    if (action) action(page);
+}
+
 }  // namespace
 
 void ReleaseModSupportWindow() {
@@ -1607,9 +2094,17 @@ void ReleaseModSupportWindow() {
 
 void DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog) {
     auto& page = ModPageState();
+    if (page.request_official_catalog) {
+        page.request_official_catalog = false;
+        open_official_catalog = true;
+    }
     try {
         CollectJob(page, game_exe);
         page.feeds.Poll(page.installed, page.updates);
+        if (!page.pending_enable.empty() && !page.job.valid()) {
+            auto id = std::exchange(page.pending_enable, std::string{});
+            RequestEnableMod(page, std::move(id), true);
+        }
         DrawGlobalModsToggle(page, game_exe);
         ImGui::BeginDisabled(page.job.valid());
         if (ImGui::Button("选择游戏目录")) {
@@ -1688,6 +2183,7 @@ void DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog) 
             CheckUpdates(page);
         }
         if (!page.settings_window && !page.job.valid()) PollHostStatus(page);
+        DrawConfirmDialog(page);
     } catch (const std::exception& error) {
         ImGui::TextWrapped("%s", error.what());
     }

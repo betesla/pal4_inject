@@ -16,7 +16,7 @@
 
 官方适配器用 `official`，第三方发布使用内容包或原生包。第三方原生包可以声明 `"feature": "widescreen"`，提供与官方宽屏适配器相同的 `Pal4WidescreenV1` 接口；其他官方 feature 仍不对第三方开放。确认管理器显示的游戏版本与 EXE 指纹后，可以在 SDK 的 `reference/INDEX.md` 搜索原版函数，也可以直接查询机器索引：
 
-Manifest 可选声明 `dependencies` 数组，每项含依赖 MOD 的 `id` 与含等号的最低 `min_version`，可选 `load_order: "before" | "after"`。宿主不会自动下载或启用依赖；启用前需分别安装、启用所有传递依赖并满足最低版本。`load_order` 只约束资源和回调相对顺序；原生注册总是依赖优先。打包器只检查单包字段格式，宿主在启用时检查活动依赖图、循环和版本状态。
+Manifest 可选声明 `dependencies` 数组，每项含依赖 MOD 的 `id` 与含等号的最低 `min_version`，可选 `load_order: "before" | "after"`。宿主不会在后台自动下载依赖；在启动器勾选缺少依赖的 MOD 时，已安装但未启用的传递依赖会提示一并启用；未安装或版本过低的传递依赖若在目录中有条目，会弹窗列出目录名称、ID、版本和作者，确认后下载安装并自动继续启用（找不到来源时才转到「官方目录」）。启用前仍需满足所有传递依赖的最低版本。`load_order` 只约束资源和回调相对顺序；原生注册总是依赖优先。打包器只检查单包字段格式，宿主在启用时检查活动依赖图、循环和版本状态。
 
 ```powershell
 python tools/p4mod.py find "输入" --limit 15
@@ -124,6 +124,44 @@ python tools/p4mod.py feed ./my-mod.p4mod.zip --url "https://example.org/release
 原生包的 `supports` 列出逐一验证过的版本 ID，例如 `["pal4_rw_11"]`。独占能力需要写入已签名清单的 `claims` 并在注册阶段申请，管理器会拒绝同时启用声明相同独占标识的 MOD。公共 ABI 提供回调和仲裁。新的原版入口需要由宿主提供可测试的公共事件或操作。
 
 原生 MOD 若另有直接修改原程序代码的操作，应在已签名清单的 `patch_ranges` 逐项声明覆盖区间。每项填写 `build`（`supports` 中的版本 ID）、`rva`（从 EXE 映像基址起算的偏移，至少 4096）和 `size`（修改字节数，大于 0）。偏移和长度使用 JSON 十进制整数，`rva + size` 至多为 4294967296，每包至多声明 256 项。相同版本的两个 MOD 若声明区间重叠，管理器会提示冲突。仅订阅宿主回调的 MOD 无需填写宿主自身接管的区间。
+
+## 声明与登记 MOD 冲突
+
+两个 MOD 不应同时启用时，需要让管理器和玩家知道。冲突关系**最终以 `mod-catalog` 分支的 [`conflicts.json`](https://gitee.com/betesla/pal4_inject/blob/mod-catalog/conflicts.json) 为准**；写在作者自己 JSON 里的冲突只是申报线索，不长期有效，也不代表官方认定。
+
+### 可用的提交方式
+
+1. **直接编辑官方冲突登记（推荐）。** 向 `mod-catalog` 分支提交 PR，在 [`conflicts.json`](https://gitee.com/betesla/pal4_inject/raw/mod-catalog/conflicts.json) 的 `entries` 中增加或修改一项。每项是一组不能同时启用的 MOD：
+
+   ```json
+   {
+     "schema": 1,
+     "entries": [
+       {
+         "id": "widescreen",
+         "mods": ["pal4plus.widescreen", "aither.widescreen", "aither.widescreen_hd_redrawn"],
+         "reason": "同一时间只能启用一个宽屏实现，画面布局与 HUD 处理互斥。"
+       }
+     ]
+   }
+   ```
+
+   - `mods`：同组内任意两个 MOD 视为不能同时启用；填写官方目录中各项的 `id`，至少两个且不重复。
+   - `reason`：面向玩家的一句话，说明为什么不能同时启用。
+   - `id`：可选的稳定标识，便于在 Issue 与提交说明中引用同一项。
+
+2. **提交冲突申报 Issue。** 任选 [Gitee 冲突申报表单](https://gitee.com/betesla/pal4_inject/issues/new?template=mod-conflict.yml) 或 [GitHub 冲突申报表单](https://github.com/betesla/pal4_inject/issues/new?template=mod-conflict.yml)，不必重复提交。请填写相关 MOD 的 `id`、冲突原因与表现（以及可选的环境和证据）；维护者核对后写入 `conflicts.json`。
+
+3. **临时写在自己的 JSON 里。** 可以在签名清单 `mod.json` 的 `conflicts` 数组写入对方 MOD ID，管理器启用时会读取并拒绝冲突组合；也可以在更新清单（如 `update-v2.json`）里临时加 `"conflicts": ["对方 MOD ID"]`，用于帮助 pal4_inject 收录并转入 `conflicts.json`。这种写法**不是永久的**：更新清单里的 `conflicts` 管理器不会读取或拦截，只是给维护者的申报线索，最终仍以 `conflicts.json` 为准；写入 `conflicts.json` 后管理器会拉取并据此拦截。
+
+### 哪些冲突管理器能自己判断
+
+- 声明 `feature: "widescreen"` 的宽屏 MOD 同一时间只启用一个：勾选另一个时会先弹窗确认，再停用当前宽屏 MOD。
+- 官方冲突登记 `conflicts.json`：同组任意两个 MOD 不能同时启用。管理器在打开「MOD 管理」页、刷新「官方目录」或运行命令行 `catalog` / `conflicts` 时拉取并缓存到 `mods/conflicts.json`（离线或拉取失败时沿用上次缓存）；启用、启动加载、安装/更新（默认启用的 MOD）与回滚都会检查相关 MOD，提示中包含 `reason`：在启动器勾选与已启用 MOD 冲突的项目时，会先弹窗列出将被停用的冲突 MOD 及原因，确认后切换；命令行 `enable`、安装与回滚则直接拒绝冲突组合。若旧状态中已有一组冲突的 MOD 同时启用，启动时只加载排序靠前的一个，另一个在「已安装」标为「冲突未加载」。
+- 签名清单 `mod.json` 的 `conflicts`（任一方向声明即可）、独占 `claims` 有交集、同一游戏版本下重叠的 `patch_ranges`：启用时会被拒绝并给出冲突的 MOD 名称。
+- 其余情况（覆盖同一份游戏资源、修改同一段剧情或界面但没有写进登记）管理器无法自动发现，请务必登记到 `conflicts.json`。
+
+修正或移除已有登记：直接在 PR 中修改 `conflicts.json`，或用申报表单说明原因（移除时说明为什么已不再冲突）；维护者确认后生效。
 
 ## 作者入驻与自助发布
 

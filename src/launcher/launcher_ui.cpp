@@ -5,6 +5,8 @@
 #include <chrono>
 #include <cmath>
 #include <future>
+#include <iterator>
+#include <numeric>
 #include <span>
 #include <string>
 #include <string_view>
@@ -21,17 +23,52 @@
 #include "../mods/game_profile.h"
 #include "update_client.h"
 #include "update_installer.h"
+#include "pal4inject/display_scaling.h"
 #include "pal4inject/runtime_paths.h"
 #include "pal4inject/product_identity.h"
 #include "pal4inject_build_info.h"
 
 namespace pal4::inject::launcher {
 
+namespace {
+
+bool IsOrdinaryWindowMode(const LauncherUiState& state) {
+    return !state.host_display.borderless && state.display.fullscreen == 0;
+}
+
+}  // namespace
+
+int AutoWindowScalePercent(const LauncherUiState& state) {
+    if (state.monitors.empty()) {
+        return 100;
+    }
+    if (state.host_display.borderless && !state.host_display.monitor.empty()) {
+        for (const auto& monitor : state.monitors) {
+            if (monitor.device_name == state.host_display.monitor) {
+                return monitor.scale_percent;
+            }
+        }
+    }
+    return state.monitors.front().scale_percent;
+}
+
+int ConfigScalePercent(const LauncherUiState& state) {
+    if (!IsOrdinaryWindowMode(state)) {
+        return 100;
+    }
+    return EffectiveScalePercent(state.host_display.window_scale, AutoWindowScalePercent(state));
+}
+
 bool SaveLauncherDisplaySettings(const LauncherUiState& state, std::wstring* error) {
     auto native = state.display;
     if (state.host_display.borderless) native.fullscreen = 0;
+    const int scale = ConfigScalePercent(state);
+    native.width = PhysicalToLogicalPixels(native.width, scale);
+    native.height = PhysicalToLogicalPixels(native.height, scale);
+    auto host = state.host_display;
+    host.config_scale = scale;
     return SaveGameConfig(state.config_path, native, error) &&
-        SaveHostDisplaySettings(state.game_exe.parent_path(), state.host_display, error);
+        SaveHostDisplaySettings(state.game_exe.parent_path(), host, error);
 }
 
 namespace {
@@ -301,35 +338,125 @@ void DrawPathRow(const char* const label, const std::filesystem::path& path) {
     ImGui::TextUnformatted(text.c_str());
 }
 
+struct AspectTag {
+    std::string label;
+    ImVec4 color;
+};
+
+AspectTag AspectTagFor(const int width, const int height) {
+    const ImVec4 neutral{0.72F, 0.73F, 0.78F, 1.0F};
+    if (width <= 0 || height <= 0) {
+        return {"其他", neutral};
+    }
+    const double ratio = static_cast<double>(width) / static_cast<double>(height);
+    struct NamedRatio {
+        double ratio;
+        double tolerance;
+        const char* label;
+        ImVec4 color;
+    };
+    // Display names follow how Windows and players refer to common panels;
+    // 21:9 covers both 64:27 (2560x1080) and 3440x1440.
+    static const NamedRatio kNamed[] = {
+        {4.0 / 3.0, 0.012, "4:3", {0.93F, 0.81F, 0.55F, 1.0F}},
+        {16.0 / 10.0, 0.012, "16:10", {0.45F, 0.85F, 0.75F, 1.0F}},
+        {16.0 / 9.0, 0.012, "16:9", {0.56F, 0.74F, 1.00F, 1.0F}},
+        {5.0 / 4.0, 0.010, "5:4", {0.98F, 0.67F, 0.42F, 1.0F}},
+        {3.0 / 2.0, 0.012, "3:2", {0.63F, 0.86F, 0.52F, 1.0F}},
+        {64.0 / 27.0, 0.040, "21:9", {0.80F, 0.62F, 0.98F, 1.0F}},
+        {32.0 / 9.0, 0.060, "32:9", {0.95F, 0.53F, 0.59F, 1.0F}},
+    };
+    for (const auto& named : kNamed) {
+        if (std::fabs(ratio - named.ratio) <= named.tolerance) {
+            return {named.label, named.color};
+        }
+    }
+    const int divisor = std::gcd(width, height);
+    const int reduced_width = width / divisor;
+    const int reduced_height = height / divisor;
+    if (reduced_width <= 64 && reduced_height <= 64) {
+        return {std::to_string(reduced_width) + ":" + std::to_string(reduced_height), neutral};
+    }
+    return {"其他", neutral};
+}
+
+ImVec2 AspectBadgeSize(const AspectTag& tag) {
+    const ImVec2 text = ImGui::CalcTextSize(tag.label.c_str());
+    return {text.x + Px(10.0F), text.y + Px(3.0F)};
+}
+
+void DrawAspectBadge(ImDrawList* const draw, const ImVec2 min, const AspectTag& tag) {
+    const ImVec2 size = AspectBadgeSize(tag);
+    const ImVec2 max{min.x + size.x, min.y + size.y};
+    const float rounding = Px(3.5F);
+    draw->AddRectFilled(min, max,
+        ImGui::GetColorU32(ImVec4(tag.color.x, tag.color.y, tag.color.z, 0.18F)), rounding);
+    draw->AddRect(min, max,
+        ImGui::GetColorU32(ImVec4(tag.color.x, tag.color.y, tag.color.z, 0.62F)), rounding, 0, 1.0F);
+    const ImVec2 text = ImGui::CalcTextSize(tag.label.c_str());
+    draw->AddText(ImVec2(min.x + Px(5.0F), min.y + (size.y - text.y) * 0.5F),
+        ImGui::GetColorU32(tag.color), tag.label.c_str());
+}
+
 void DrawResolutionCombo(
     LauncherUiState& state,
     std::span<const Resolution> available) {
     auto& config = state.display;
+    float label_width = ImGui::CalcTextSize("自定义…").x;
+    float badge_width = AspectBadgeSize(AspectTagFor(config.width, config.height)).x;
+    for (const auto& resolution : available) {
+        const std::string label =
+            std::to_string(resolution.width) + " × " + std::to_string(resolution.height);
+        label_width = (std::max)(label_width, ImGui::CalcTextSize(label.c_str()).x);
+        badge_width = (std::max)(badge_width,
+            AspectBadgeSize(AspectTagFor(resolution.width, resolution.height)).x);
+    }
+    const float row_width = label_width + badge_width + Px(16.0F);
     const std::string preview =
         std::to_string(config.width) + " × " + std::to_string(config.height);
     ImGui::TextUnformatted("分辨率");
     ImGui::SameLine(Px(135.0F));
-    if (ImGui::BeginCombo("##resolution", preview.c_str())) {
+    ImGui::SetNextItemWidth(row_width + Px(24.0F));
+    const bool open = ImGui::BeginCombo("##resolution", preview.c_str());
+    const ImVec2 header_min = ImGui::GetItemRectMin();
+    const ImVec2 header_max = ImGui::GetItemRectMax();
+    if (open) {
         for (const auto& resolution : available) {
             const std::string item =
                 std::to_string(resolution.width) + " × " + std::to_string(resolution.height);
+            const AspectTag tag = AspectTagFor(resolution.width, resolution.height);
             const bool selected = !state.show_custom_resolution &&
                 resolution.width == config.width && resolution.height == config.height;
-            if (ImGui::Selectable(item.c_str(), selected)) {
+            if (ImGui::Selectable(item.c_str(), selected,
+                    ImGuiSelectableFlags_None, ImVec2(row_width, 0.0F))) {
                 config.width = resolution.width;
                 config.height = resolution.height;
                 state.show_custom_resolution = false;
                 state.display_feedback.clear();
             }
+            const ImVec2 item_min = ImGui::GetItemRectMin();
+            const ImVec2 item_max = ImGui::GetItemRectMax();
+            const ImVec2 badge = AspectBadgeSize(tag);
+            DrawAspectBadge(ImGui::GetWindowDrawList(),
+                ImVec2(item_max.x - Px(5.0F) - badge.x,
+                    (item_min.y + item_max.y - badge.y) * 0.5F),
+                tag);
             if (selected) {
                 ImGui::SetItemDefaultFocus();
             }
         }
-        if (ImGui::Selectable("自定义…", state.show_custom_resolution)) {
+        if (ImGui::Selectable("自定义…", state.show_custom_resolution,
+                ImGuiSelectableFlags_None, ImVec2(row_width, 0.0F))) {
             state.show_custom_resolution = true;
         }
         ImGui::EndCombo();
     }
+    const AspectTag current = AspectTagFor(config.width, config.height);
+    const ImVec2 badge = AspectBadgeSize(current);
+    DrawAspectBadge(ImGui::GetWindowDrawList(),
+        ImVec2(header_max.x - Px(22.0F) - badge.x,
+            (header_min.y + header_max.y - badge.y) * 0.5F),
+        current);
 }
 
 void DrawDisplayModeSetting(LauncherUiState* state) {
@@ -349,6 +476,9 @@ std::string MonitorLabel(const MonitorDisplayInfo& info, std::size_t number) {
     if (info.desktop_width > 0 && info.desktop_height > 0) {
         label += " · 桌面 " + std::to_string(info.desktop_width) + " × " +
             std::to_string(info.desktop_height);
+    }
+    if (info.scale_percent > 0 && info.scale_percent != 100) {
+        label += " · 缩放 " + std::to_string(info.scale_percent) + "%";
     }
     return label +
         (info.primary ? " · 主显示器" : "");
@@ -389,6 +519,74 @@ std::span<const Resolution> DrawDisplayMonitorSetting(LauncherUiState* state) {
     return current == state->monitors.end() ? primary : std::span<const Resolution>{current->resolutions};
 }
 
+void DrawWindowScaleSetting(LauncherUiState* const state) {
+    const bool applies = IsOrdinaryWindowMode(*state);
+    const int windows_scale = AutoWindowScalePercent(*state);
+    const int chosen = state->host_display.window_scale;
+    const std::string preview = chosen > 0
+        ? std::to_string(chosen) + "%"
+        : "自动（Windows " + std::to_string(windows_scale) + "%）";
+    ImGui::TextUnformatted("窗口缩放");
+    ImGui::SameLine(Px(135.0F));
+    ImGui::BeginDisabled(!applies);
+    ImGui::SetNextItemWidth(Px(250.0F));
+    if (ImGui::BeginCombo("##window_scale", preview.c_str())) {
+        const auto option = [&](const int value, const std::string& label) {
+            const bool selected = chosen == value;
+            if (ImGui::Selectable(label.c_str(), selected)) {
+                state->host_display.window_scale = value;
+                state->display_feedback.clear();
+            }
+            if (selected) ImGui::SetItemDefaultFocus();
+        };
+        option(0, "自动（跟随 Windows：" + std::to_string(windows_scale) + "%）");
+        constexpr int kScales[]{100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 500};
+        for (const int scale : kScales) {
+            option(scale, std::to_string(scale) + "%");
+        }
+        if (chosen > 0 &&
+            std::find(std::begin(kScales), std::end(kScales), chosen) == std::end(kScales)) {
+            option(chosen, std::to_string(chosen) + "%（当前）");
+        }
+        ImGui::EndCombo();
+    }
+    const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+    ImGui::EndDisabled();
+    if (hovered) {
+        ImGui::BeginTooltip();
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 26.0F);
+        ImGui::TextUnformatted(
+            "Windows 在显示缩放（如 150%）下会把未声明 DPI 感知的老游戏窗口再放大 1.5 倍，"
+            "选择与桌面相同的分辨率时窗口会超出屏幕。\n\n"
+            "自动：读取 Windows 的缩放比例，把分辨率换算为游戏窗口尺寸后再写入 config.cfg。"
+            "例如 2560 × 1600、缩放 150% 会写入 1707 × 1067，窗口经 Windows 放大后正好覆盖 "
+            "2560 × 1600 个物理像素。\n\n"
+            "也可以手动指定比例；选 100% 则原样写入分辨率，不做换算。\n\n"
+            "仅对「普通窗口」生效：无边框窗口和独占全屏直接使用显示器物理分辨率，不换算。");
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+}
+
+void DrawResolutionConversionHint(const LauncherUiState& state) {
+    const int scale = ConfigScalePercent(state);
+    const int width = PhysicalToLogicalPixels(state.display.width, scale);
+    const int height = PhysicalToLogicalPixels(state.display.height, scale);
+    ImGui::PushTextWrapPos(0.0F);
+    if (!IsOrdinaryWindowMode(state)) {
+        ImGui::TextDisabled("写入 config.cfg：%d × %d（无边框/独占全屏直接使用物理分辨率，不换算）",
+            width, height);
+    } else if (scale == 100) {
+        ImGui::TextDisabled("写入 config.cfg：%d × %d（不缩放）", width, height);
+    } else {
+        ImGui::TextDisabled(
+            "写入 config.cfg：%d × %d（%d × %d ÷ Windows 缩放 %d%%，屏幕上对应 %d × %d 物理像素）",
+            width, height, state.display.width, state.display.height, scale,
+            LogicalToPhysicalPixels(width, scale), LogicalToPhysicalPixels(height, scale));
+    }
+    ImGui::PopTextWrapPos();
+}
+
 void DrawCustomResolution(LauncherUiState* const state) {
     ImGui::TextUnformatted("自定义分辨率");
     ImGui::SameLine(Px(135.0F));
@@ -401,6 +599,14 @@ void DrawCustomResolution(LauncherUiState* const state) {
     ImGui::InputInt("##custom_height", &state->display.height, 0, 0);
     state->display.width = std::clamp(state->display.width, 320, 20000);
     state->display.height = std::clamp(state->display.height, 240, 20000);
+    ImGui::SameLine();
+    const AspectTag tag = AspectTagFor(state->display.width, state->display.height);
+    const ImVec2 badge = AspectBadgeSize(tag);
+    const ImVec2 cursor = ImGui::GetCursorScreenPos();
+    const float row = ImGui::GetFrameHeight();
+    DrawAspectBadge(ImGui::GetWindowDrawList(),
+        ImVec2(cursor.x, cursor.y + (row - badge.y) * 0.5F), tag);
+    ImGui::Dummy(ImVec2(badge.x, row));
 }
 
 void DrawVisualOptions(LauncherUiState* const state) {
@@ -420,12 +626,14 @@ void DrawVisualOptions(LauncherUiState* const state) {
 void DrawDisplaySettings(LauncherUiState* const state) {
     ImGui::BeginChild(
         "display_settings",
-        ImVec2(0.0F, Px(300.0F)),
+        ImVec2(0.0F, Px(360.0F)),
         ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
     DrawDisplayModeSetting(state);
     const auto available = DrawDisplayMonitorSetting(state);
     DrawResolutionCombo(*state, available);
     if (state->show_custom_resolution) DrawCustomResolution(state);
+    DrawWindowScaleSetting(state);
+    DrawResolutionConversionHint(*state);
     DrawVisualOptions(state);
     if (ImGui::Button("保存启动设置")) {
         std::wstring error;

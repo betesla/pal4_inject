@@ -97,6 +97,7 @@ add_library(pal4_inject_common STATIC
     src/common/bug_report.cpp
     src/common/crash_capture.cpp
     src/common/dpi_awareness.cpp
+    src/common/display_scaling.cpp
     src/common/dialogue_voice_volume.cpp
     src/common/gamepad.cpp
     src/common/hook_inventory.cpp
@@ -197,6 +198,7 @@ pal4_inject_add_dev_publish(
 )
 
 add_library(pal4_update STATIC
+    src/launcher/transfer_control.cpp
     src/launcher/update_manifest.cpp
     src/launcher/update_installer.cpp
     src/launcher/update_client.cpp

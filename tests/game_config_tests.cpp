@@ -1,4 +1,5 @@
 #include "game_config.h"
+#include "pal4inject/display_scaling.h"
 #include "pal4inject/host_display_settings.h"
 
 #include <windows.h>
@@ -146,6 +147,34 @@ void Run() {
     Check(!SaveHostDisplaySettings(directory.path, {true, "bad\nmonitor"}, &error),
           "invalid monitor identifier was accepted");
     Check(LoadHostDisplaySettings(directory.path) == plain, "failed save disturbed the previous display choice");
+
+    const HostDisplaySettings scaled{true, borderless.monitor, false, 150, 150};
+    Check(SaveHostDisplaySettings(directory.path, scaled, &error), "save window scale settings");
+    Check(LoadHostDisplaySettings(directory.path) == scaled, "load window scale settings");
+    std::ofstream(ini) << "[display]\nborderless=1\nmonitor=" << borderless.monitor
+                       << "\nlaa=0\nscale=abc\nconfig_scale=1\n";
+    Check(LoadHostDisplaySettings(directory.path) == borderless,
+          "malformed scale options must fall back to defaults");
+    Check(!SaveHostDisplaySettings(directory.path, {true, borderless.monitor, false, 40, 100}, &error),
+          "invalid window scale was accepted");
+    Check(!SaveHostDisplaySettings(directory.path, {true, borderless.monitor, false, 120, 600}, &error),
+          "invalid config scale was accepted");
+
+    using namespace pal4::inject;
+    Check(QuerySystemDpi() > 0, "system dpi query failed");
+    Check(ScalePercentFromDpi(96) == 100, "96 dpi should be 100%");
+    Check(ScalePercentFromDpi(120) == 125, "120 dpi should be 125%");
+    Check(ScalePercentFromDpi(144) == 150, "144 dpi should be 150%");
+    Check(ScalePercentFromDpi(192) == 200, "192 dpi should be 200%");
+    Check(ScalePercentFromDpi(0) == 100, "invalid dpi should fall back to 100%");
+    Check(PhysicalToLogicalPixels(2560, 150) == 1707, "2560 at 150% should write 1707");
+    Check(PhysicalToLogicalPixels(1920, 150) == 1280, "1920 at 150% should write 1280");
+    Check(PhysicalToLogicalPixels(1920, 125) == 1536, "1920 at 125% should write 1536");
+    Check(PhysicalToLogicalPixels(1920, 100) == 1920, "100% should keep the resolution");
+    Check(LogicalToPhysicalPixels(1280, 150) == 1920, "1280 at 150% should restore 1920");
+    Check(EffectiveScalePercent(0, 150) == 150, "auto should follow the Windows scale");
+    Check(EffectiveScalePercent(100, 150) == 100, "manual scale should override Windows");
+    Check(EffectiveScalePercent(0, 0) == 100, "missing Windows scale should fall back to 100%");
 
     Check(LoadGameConfig(path) == GameDisplayConfig{}, "missing file should have native defaults");
     Check(SaveGameConfig(path, saved, &error), "create missing config");
