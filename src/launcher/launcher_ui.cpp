@@ -532,7 +532,7 @@ void DrawVisualOptions(LauncherUiState* const state) {
             "为游戏程序（PAL4.exe 与 PAL4-LAA.exe）设置「替代高 DPI 缩放行为：应用程序」兼容标志，"
             "让游戏按物理像素创建窗口；普通窗口、无边框窗口和独占全屏都不再被 Windows 显示缩放放大，"
             "分辨率按原值写入 config.cfg。\n\n"
-            "该选项默认关闭，普通窗口模式由「窗口缩放」按 Windows 显示比例换算。\n\n"
+            "该选项默认关闭，三种显示模式都直接写入所选物理分辨率。\n\n"
             "高缩放下若窗口被系统放大，可勾选启用；遇到窗口位置异常等兼容问题，取消勾选即可恢复 Windows 默认缩放。"
             "关闭后在高缩放下普通窗口可能超出桌面，可把 Windows 缩放设为 100% 或选择较低分辨率。");
         ImGui::PopTextWrapPos();
@@ -555,7 +555,7 @@ void DrawDisplaySettings(LauncherUiState* const state) {
     DrawResolutionCombo(*state, available);
     if (state->show_custom_resolution) DrawCustomResolution(state);
     ImGui::PushTextWrapPos(0.0F);
-    ImGui::TextDisabled("默认由「窗口缩放」适配 Windows 显示比例；高缩放下若窗口被放大，可开启「高 DPI」让游戏按物理像素显示，或选择较低分辨率。");
+    ImGui::TextDisabled("高缩放下若窗口被 Windows 放大，可开启「高 DPI」让游戏按物理像素显示；出现窗口位置异常时取消勾选，并把 Windows 缩放设为 100% 或选择较低分辨率。");
     ImGui::PopTextWrapPos();
     DrawVisualOptions(state);
     if (ImGui::Button("保存启动设置")) {
