@@ -1,4 +1,5 @@
 #include "launcher_ui.h"
+#include "hd_resolution.h"
 
 #include <algorithm>
 #include <array>
@@ -846,9 +847,18 @@ bool DrawLauncherFrame(const std::span<void* const> images, void* const context)
         break;
     case LauncherPage::mods: {
         auto selected = view->launcher->game_exe;
-        DrawModsPage(selected, view->open_mod_catalog);
+        const bool set_hd_resolution = DrawModsPage(selected, view->open_mod_catalog, view->launcher->display);
         if (selected != view->launcher->game_exe && view->select_game) {
             view->select_game(view->launcher, selected);
+        } else if (set_hd_resolution) {
+            auto& state = *view->launcher;
+            RefreshLauncherMonitors(state);
+            state.display_feedback = SetPrimaryHdResolution(state)
+                ? "已按主屏幕宽度设置 16:9 分辨率。保存启动设置或启动游戏后生效。"
+                : "无法获取可用的主屏幕宽度，请手动选择 16:9 分辨率。";
+            view->page = LauncherPage::game;
+            EnterLauncherContent(view);
+            ImGui::SetScrollY(0.0F);
         }
         break;
     }

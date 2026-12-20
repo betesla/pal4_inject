@@ -52,6 +52,7 @@ struct LauncherUiState {
     std::filesystem::path update_stage;
 };
 
+void RefreshLauncherMonitors(LauncherUiState& state);
 bool SaveLauncherDisplaySettings(const LauncherUiState& state, std::wstring* error);
 
 using SelectGameCallback = void (*)(LauncherUiState*, const std::filesystem::path&);
