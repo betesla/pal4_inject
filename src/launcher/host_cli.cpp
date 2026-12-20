@@ -22,6 +22,7 @@
 #include "game_config.h"
 #include "game_directory.h"
 #include "nlohmann/json.hpp"
+#include "pal4inject/dpi_override.h"
 #include "pal4inject/host_display_settings.h"
 #include "pal4inject/runtime_paths.h"
 #include "../mods/game_profile.h"
@@ -147,9 +148,11 @@ Json ReadDisplayUpdate(const fs::path& path) {
     });
 }
 
-void SaveDisplay(const fs::path& game_root, const Display& previous, const Display& desired) {
+void SaveDisplay(const fs::path& game, const Display& previous, const Display& desired) {
+    const auto game_root = game.parent_path();
     std::wstring error;
-    const bool host_changed = desired.host != previous.host;
+    if (!SetGameDpiAwareness(game, desired.host.high_dpi, &error)) throw std::runtime_error(Utf8(error));
+    const bool host_changed = desired.host != previous.host || previous.host.legacy_config_scale != 100;
     if (host_changed && !SaveHostDisplaySettings(game_root, desired.host, &error)) {
         throw std::runtime_error(Utf8(error));
     }
@@ -240,6 +243,7 @@ Json StartGame(const fs::path& game, const fs::path& manager_root, bool wait) {
     Install(game, manager_root);
 
     const auto executable = mods::LaunchExecutable(game, display.host.large_address_aware);
+    if (!SetGameDpiAwareness(executable, display.host.high_dpi, &error)) throw std::runtime_error(Utf8(error));
     std::wstring command = L"\"" + executable.native() + L"\"";
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
@@ -394,7 +398,7 @@ bool RunHostCommand(const fs::path& executable, const fs::path& manager_root,
         const auto previous = ReadDisplay(game_root);
         auto desired = previous;
         MergeDisplay(desired, ReadDisplayUpdate(fs::path(args[1])));
-        SaveDisplay(game_root, previous, desired);
+        SaveDisplay(game, previous, desired);
         Print(DisplayJson(desired));
     } else if (command == L"launch") {
         Require(args.size() == 1 || (args.size() == 2 && args[1] == L"--wait"), "Usage: launch [--wait]");

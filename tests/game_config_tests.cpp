@@ -1,5 +1,6 @@
 #include "game_config.h"
 #include "pal4inject/display_scaling.h"
+#include "pal4inject/dpi_override.h"
 #include "pal4inject/host_display_settings.h"
 
 #include <windows.h>
@@ -148,17 +149,24 @@ void Run() {
           "invalid monitor identifier was accepted");
     Check(LoadHostDisplaySettings(directory.path) == plain, "failed save disturbed the previous display choice");
 
-    const HostDisplaySettings scaled{true, borderless.monitor, false, 150, 150};
-    Check(SaveHostDisplaySettings(directory.path, scaled, &error), "save window scale settings");
-    Check(LoadHostDisplaySettings(directory.path) == scaled, "load window scale settings");
+    const HostDisplaySettings no_high_dpi{false, borderless.monitor, true, false};
+    Check(SaveHostDisplaySettings(directory.path, no_high_dpi, &error), "save without high DPI option");
+    Check(LoadHostDisplaySettings(directory.path) == no_high_dpi, "load high DPI option");
+    Check(SaveHostDisplaySettings(directory.path, plain, &error), "restore default high DPI option");
+    Check(LoadHostDisplaySettings(directory.path) == plain, "default high DPI option must stay enabled");
+
     std::ofstream(ini) << "[display]\nborderless=1\nmonitor=" << borderless.monitor
-                       << "\nlaa=0\nscale=abc\nconfig_scale=1\n";
-    Check(LoadHostDisplaySettings(directory.path) == borderless,
-          "malformed scale options must fall back to defaults");
-    Check(!SaveHostDisplaySettings(directory.path, {true, borderless.monitor, false, 40, 100}, &error),
-          "invalid window scale was accepted");
-    Check(!SaveHostDisplaySettings(directory.path, {true, borderless.monitor, false, 120, 600}, &error),
-          "invalid config scale was accepted");
+                       << "\nlaa=0\nscale=0\nconfig_scale=150\n";
+    const HostDisplaySettings legacy_settings{true, borderless.monitor, false, true, 150};
+    Check(LoadHostDisplaySettings(directory.path) == legacy_settings,
+          "legacy config scale was not read for migration");
+    Check(SaveHostDisplaySettings(directory.path, legacy_settings, &error), "save without legacy scale");
+    Check(LoadHostDisplaySettings(directory.path) == borderless, "saved display file kept legacy scale fields");
+    std::ofstream(ini) << "[display]\nborderless=1\nmonitor=" << borderless.monitor
+                       << "\nlaa=0\ndpi_aware=0\nscale=abc\nconfig_scale=1\n";
+    const HostDisplaySettings explicit_no_dpi{true, borderless.monitor, false, false};
+    Check(LoadHostDisplaySettings(directory.path) == explicit_no_dpi,
+          "explicit high DPI option must survive malformed legacy fields");
 
     using namespace pal4::inject;
     Check(QuerySystemDpi() > 0, "system dpi query failed");
@@ -167,14 +175,47 @@ void Run() {
     Check(ScalePercentFromDpi(144) == 150, "144 dpi should be 150%");
     Check(ScalePercentFromDpi(192) == 200, "192 dpi should be 200%");
     Check(ScalePercentFromDpi(0) == 100, "invalid dpi should fall back to 100%");
-    Check(PhysicalToLogicalPixels(2560, 150) == 1707, "2560 at 150% should write 1707");
-    Check(PhysicalToLogicalPixels(1920, 150) == 1280, "1920 at 150% should write 1280");
-    Check(PhysicalToLogicalPixels(1920, 125) == 1536, "1920 at 125% should write 1536");
-    Check(PhysicalToLogicalPixels(1920, 100) == 1920, "100% should keep the resolution");
     Check(LogicalToPhysicalPixels(1280, 150) == 1920, "1280 at 150% should restore 1920");
-    Check(EffectiveScalePercent(0, 150) == 150, "auto should follow the Windows scale");
-    Check(EffectiveScalePercent(100, 150) == 100, "manual scale should override Windows");
-    Check(EffectiveScalePercent(0, 0) == 100, "missing Windows scale should fall back to 100%");
+    Check(LogicalToPhysicalPixels(1707, 150) == 2561, "1707 at 150% should round to 2561 before snapping");
+    Check(LogicalToPhysicalPixels(1920, 100) == 1920, "100% should keep the resolution");
+
+    Check(UpdateDpiAwarenessLayer(L"", true) == L"~ HIGHDPIAWARE", "enable DPI layer on empty value");
+    Check(UpdateDpiAwarenessLayer(L"~ WIN7RTM", true) == L"~ WIN7RTM HIGHDPIAWARE",
+          "enable DPI layer must preserve other compatibility flags");
+    Check(UpdateDpiAwarenessLayer(L"~ HIGHDPIAWARE", true) == L"~ HIGHDPIAWARE",
+          "existing DPI layer must stay unchanged");
+    Check(UpdateDpiAwarenessLayer(L"~ highdpiaware", true) == L"~ highdpiaware",
+          "DPI layer comparison must be case-insensitive");
+    Check(UpdateDpiAwarenessLayer(L"~ HIGHDPIAWARE", false).empty(),
+          "disabling DPI layer should clear the compatibility value");
+    Check(UpdateDpiAwarenessLayer(L"~ WIN7RTM HIGHDPIAWARE", false) == L"~ WIN7RTM",
+          "disabling DPI layer must preserve other compatibility flags");
+    Check(UpdateDpiAwarenessLayer(L"~ RUNASADMIN", false) == L"~ RUNASADMIN",
+          "disabling missing DPI layer must not change unrelated flags");
+    {
+        const auto probe = fs::temp_directory_path() / L"PAL4-dpi-layer-probe" / L"PAL4.exe";
+        const auto layer_path = fs::absolute(probe).lexically_normal().wstring();
+        std::wstring dpi_error;
+        Check(SetExecutableDpiAwareness(probe, true, &dpi_error), "write game DPI compatibility layer");
+        wchar_t value[256]{};
+        DWORD bytes = sizeof(value);
+        HKEY key = nullptr;
+        Check(RegOpenKeyExW(HKEY_CURRENT_USER,
+                  L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers",
+                  0, KEY_READ, &key) == ERROR_SUCCESS, "open AppCompatFlags layers");
+        const auto read_status = RegQueryValueExW(key, layer_path.c_str(), nullptr, nullptr,
+            reinterpret_cast<LPBYTE>(value), &bytes);
+        RegCloseKey(key);
+        Check(read_status == ERROR_SUCCESS && std::wstring(value).find(L"HIGHDPIAWARE") != std::wstring::npos,
+              "game DPI compatibility layer was not saved");
+        Check(SetExecutableDpiAwareness(probe, false, &dpi_error), "remove game DPI compatibility layer");
+        Check(RegOpenKeyExW(HKEY_CURRENT_USER,
+                  L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers",
+                  0, KEY_READ, &key) == ERROR_SUCCESS, "reopen AppCompatFlags layers");
+        const auto after = RegQueryValueExW(key, layer_path.c_str(), nullptr, nullptr, nullptr, nullptr);
+        RegCloseKey(key);
+        Check(after == ERROR_FILE_NOT_FOUND, "game DPI compatibility layer was not cleaned up");
+    }
 
     Check(LoadGameConfig(path) == GameDisplayConfig{}, "missing file should have native defaults");
     Check(SaveGameConfig(path, saved, &error), "create missing config");

@@ -8,9 +8,8 @@ namespace pal4::inject {
 int QuerySystemDpi();
 int QueryMonitorDpi(void* monitor);
 int ScalePercentFromDpi(int dpi);
-int PhysicalToLogicalPixels(int physical, int scale_percent);
+// Used only to migrate a resolution stored by preview builds that divided
+// config.cfg by the Windows scale.
 int LogicalToPhysicalPixels(int logical, int scale_percent);
-// stored_percent == 0 follows windows_percent; invalid values fall back to 100.
-int EffectiveScalePercent(int stored_percent, int windows_percent);
 
 }  // namespace pal4::inject

@@ -70,15 +70,6 @@ int ScalePercentFromDpi(const int dpi) {
     return static_cast<int>(percent);
 }
 
-int PhysicalToLogicalPixels(const int physical, const int scale_percent) {
-    if (physical <= 0 || scale_percent <= 0 || scale_percent == 100) {
-        return physical;
-    }
-    const long value = std::lround(
-        static_cast<double>(physical) * 100.0 / static_cast<double>(scale_percent));
-    return value > 0 ? static_cast<int>(value) : 1;
-}
-
 int LogicalToPhysicalPixels(const int logical, const int scale_percent) {
     if (logical <= 0 || scale_percent <= 0 || scale_percent == 100) {
         return logical;
@@ -86,14 +77,6 @@ int LogicalToPhysicalPixels(const int logical, const int scale_percent) {
     const long value = std::lround(
         static_cast<double>(logical) * static_cast<double>(scale_percent) / 100.0);
     return value > 0 ? static_cast<int>(value) : 1;
-}
-
-int EffectiveScalePercent(const int stored_percent, const int windows_percent) {
-    const int selected = stored_percent > 0 ? stored_percent : windows_percent;
-    if (selected < kMinimumScalePercent || selected > kMaximumScalePercent) {
-        return 100;
-    }
-    return selected;
 }
 
 }  // namespace pal4::inject

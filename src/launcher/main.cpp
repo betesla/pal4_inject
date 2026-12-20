@@ -27,6 +27,7 @@
 #include "../mods/game_profile.h"
 #include "../mods/store.h"
 #include "pal4inject/display_scaling.h"
+#include "pal4inject/dpi_override.h"
 #include "pal4inject/dpi_awareness.h"
 #include "pal4inject/hook_inventory.h"
 #include "pal4inject/inject_feature_catalog.h"
@@ -249,13 +250,12 @@ void SelectLauncherGame(LauncherUiState* state, const std::filesystem::path& exe
     state->display = loaded_display.value_or(GameDisplayConfig{});
     state->host_display = pal4::inject::LoadHostDisplaySettings(root);
     std::error_code config_error;
-    if (loaded_display && state->host_display.config_scale > 0 &&
-        state->host_display.config_scale != 100 &&
+    if (loaded_display && state->host_display.legacy_config_scale != 100 &&
         std::filesystem::exists(state->config_path, config_error)) {
         state->display.width = pal4::inject::LogicalToPhysicalPixels(
-            state->display.width, state->host_display.config_scale);
+            state->display.width, state->host_display.legacy_config_scale);
         state->display.height = pal4::inject::LogicalToPhysicalPixels(
-            state->display.height, state->host_display.config_scale);
+            state->display.height, state->host_display.legacy_config_scale);
         SnapToSupportedResolution(*state, &state->display);
     }
     state->display_feedback.clear();
@@ -334,6 +334,10 @@ bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options, LauncherStar
         options->executable_path = pal4::mods::LaunchExecutable(state.game_exe, state.host_display.large_address_aware);
     } catch (const std::exception& problem) {
         ShowGuiError(WideFromUtf8(problem.what()));
+        return false;
+    }
+    if (!pal4::inject::SetGameDpiAwareness(options->executable_path, state.host_display.high_dpi, &error)) {
+        ShowGuiError(error);
         return false;
     }
     return true;
