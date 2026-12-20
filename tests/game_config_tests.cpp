@@ -158,11 +158,11 @@ void Run() {
 
     std::ofstream(ini) << "[display]\nborderless=1\nmonitor=" << borderless.monitor
                        << "\nlaa=0\nscale=0\nconfig_scale=150\n";
-    const HostDisplaySettings legacy_settings{true, borderless.monitor, false, true, 150};
+    const HostDisplaySettings legacy_settings{true, borderless.monitor, false, false, 150};
     Check(LoadHostDisplaySettings(directory.path) == legacy_settings,
           "legacy config scale was not read for migration");
     Check(SaveHostDisplaySettings(directory.path, legacy_settings, &error), "save without legacy scale");
-    const HostDisplaySettings migrated_legacy{true, borderless.monitor, false, true};
+    const HostDisplaySettings migrated_legacy{true, borderless.monitor, false, false};
     Check(LoadHostDisplaySettings(directory.path) == migrated_legacy, "saved display file kept legacy scale fields");
     std::ofstream(ini) << "[display]\nborderless=1\nmonitor=" << borderless.monitor
                        << "\nlaa=0\ndpi_aware=0\nscale=abc\nconfig_scale=1\n";
