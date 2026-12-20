@@ -52,7 +52,7 @@ python tools/p4mod.py init panel .\my-panel
 - `kind` 选择 `content`、`native` 或受限的官方 `official`；`supports` 声明兼容的游戏 build ID。
 - `files` 由打包器根据 payload 生成；`entry` 指向 `bin/` 内的原生 DLL。内容包不声明 DLL 入口。
 - 原生包可声明 `claims` 排他能力、`required_hooks` 所需宿主 hook、`panel` 与设置。Hook 名必须来自目标宿主 SDK；声明 hook 不会替代注册事件回调。
-- `conflicts` 用于声明不应同时启用的 MOD；需要的基础 MOD 用 `dependencies`，不要用冲突声明模拟依赖。
+- `conflicts` 用于声明不应同时启用的 MOD；需要的基础 MOD 用 `dependencies`，不要用冲突声明模拟依赖。公开的冲突关系以 `mod-catalog` 分支的 `conflicts.json` 为准：管理器会拉取并缓存它，在启用、加载、安装与回滚时拒绝同组 MOD 同时生效。可以通过「MOD 冲突申报」表单或直接 PR 编辑该文件登记；更新清单里的 `conflicts` 不生效，只作为临时的申报线索。
 - `homepage`、`update_url`、反馈和赞助链接使用稳定 HTTPS 地址。不要把 token、密码或作者私钥写进清单或包。
 
 ### 声明依赖与加载顺序

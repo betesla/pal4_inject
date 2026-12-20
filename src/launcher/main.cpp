@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -24,6 +26,8 @@
 #include "mod_cli.h"
 #include "../mods/game_profile.h"
 #include "../mods/store.h"
+#include "pal4inject/display_scaling.h"
+#include "pal4inject/dpi_awareness.h"
 #include "pal4inject/hook_inventory.h"
 #include "pal4inject/inject_feature_catalog.h"
 #include "pal4inject/inject_settings.h"
@@ -182,6 +186,8 @@ BOOL CALLBACK AppendMonitorDisplayInfo(
         entry.desktop_height = static_cast<int>(desktop.dmPelsHeight);
     }
     entry.primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+    entry.scale_percent = pal4::inject::ScalePercentFromDpi(
+        pal4::inject::QueryMonitorDpi(monitor));
     entry.resolutions = EnumerateDisplayResolutions(info.szDevice);
     monitors->push_back(std::move(entry));
     return TRUE;
@@ -206,14 +212,52 @@ std::vector<MonitorDisplayInfo> EnumerateMonitorDisplays() {
     return monitors;
 }
 
+// config.cfg stores the game window size. When the manager compensates for
+// Windows display scaling it writes the scaled-down size there, so undo that
+// conversion before showing the physical resolution selected in the UI.
+void SnapToSupportedResolution(const LauncherUiState& state, GameDisplayConfig* const display) {
+    if (state.monitors.empty()) {
+        return;
+    }
+    const auto& monitor = [&]() -> const MonitorDisplayInfo& {
+        if (state.host_display.borderless && !state.host_display.monitor.empty()) {
+            for (const auto& candidate : state.monitors) {
+                if (candidate.device_name == state.host_display.monitor) {
+                    return candidate;
+                }
+            }
+        }
+        return state.monitors.front();
+    }();
+    for (const auto& resolution : monitor.resolutions) {
+        if (std::abs(resolution.width - display->width) <= 1 &&
+            std::abs(resolution.height - display->height) <= 1) {
+            display->width = resolution.width;
+            display->height = resolution.height;
+            return;
+        }
+    }
+}
+
 void SelectLauncherGame(LauncherUiState* state, const std::filesystem::path& executable) {
     state->game_exe = executable;
     if (executable.empty()) return;
     const auto root = executable.parent_path();
     state->config_path = root / "config.cfg";
     state->runtime_dll = pal4::inject::PackagedPayloadDirectory(root) / "modhost.dll";
-    state->display = LoadGameConfig(state->config_path).value_or(GameDisplayConfig{});
+    const auto loaded_display = LoadGameConfig(state->config_path);
+    state->display = loaded_display.value_or(GameDisplayConfig{});
     state->host_display = pal4::inject::LoadHostDisplaySettings(root);
+    std::error_code config_error;
+    if (loaded_display && state->host_display.config_scale > 0 &&
+        state->host_display.config_scale != 100 &&
+        std::filesystem::exists(state->config_path, config_error)) {
+        state->display.width = pal4::inject::LogicalToPhysicalPixels(
+            state->display.width, state->host_display.config_scale);
+        state->display.height = pal4::inject::LogicalToPhysicalPixels(
+            state->display.height, state->host_display.config_scale);
+        SnapToSupportedResolution(*state, &state->display);
+    }
     state->display_feedback.clear();
     state->show_custom_resolution = false;
 }
@@ -229,6 +273,11 @@ bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options, LauncherStar
     LauncherUiState state{};
     state.start_page = start_page;
     state.manager_directory = CurrentExecutableDirectory();
+    // Become DPI aware before enumerating monitors so per-monitor DPI queries
+    // and monitor rectangles use physical pixels. RunImGuiHost reuses this.
+    pal4::inject::DpiAwarenessMode dpi_mode = pal4::inject::DpiAwarenessMode::unknown;
+    std::string dpi_error;
+    pal4::inject::ApplyProcessDpiAwareness(&dpi_mode, &dpi_error);
     state.monitors = EnumerateMonitorDisplays();
     if (pal4::mods::HasGameResources(state.manager_directory)) {
         SelectLauncherGame(&state, DefaultGameExecutable(state.manager_directory));

@@ -1,5 +1,6 @@
 #include "../src/mods/store.h"
 #include "../src/mods/bounded_jobs.h"
+#include "../src/mods/catalog_urls.h"
 #include "../src/launcher/update_client.h"
 #include "../src/launcher/update_manifest.h"
 #include "../src/mods/game_profile.h"
@@ -13,6 +14,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -343,11 +345,11 @@ void TestDependencies() {
     state["entries"]["test.cycle_b"]["enabled"] = true;
     Write(state_path, state.dump());
     Check(store.Active("pal4_rw_11").size() == 3, "legacy cyclic state activated dependency cycle");
-    store.SetEnabled("test.cycle_a", false);
-    store.SetEnabled("test.cycle_b", false);
-    store.SetEnabled("test.leaf", false);
-    store.SetEnabled("test.mid", false);
-    store.SetEnabled("test.base", false);
+    store.DisableAll();
+    const auto disabled = store.List();
+    Check(std::none_of(disabled.begin(), disabled.end(),
+        [](const mods::Installed& mod) { return mod.enabled; }), "DisableAll left a MOD enabled");
+    Check(store.Active("pal4_rw_11").empty(), "DisableAll kept MODs active");
     auto duplicate = cycle_a;
     duplicate["dependencies"].push_back(duplicate["dependencies"][0]);
     Rejects([&] { mods::ParseManifest(duplicate.dump()); }, "duplicate dependency accepted");
@@ -1113,6 +1115,230 @@ void TestBundleDefaults() {
           "initial seed reinstalled a MOD after uninstall");
 }
 
+
+void TestRegisteredConflicts() {
+    Fixture fixture;
+    auto transport = std::make_shared<Offline>();
+    mods::Store store(fixture.root, transport);
+    const std::string reason = "widescreen layout conflicts with the battle remake.";
+    Json registry{{"schema", 1}, {"entries", Json::array({
+        {{"id", "widescreen-battle-demo"}, {"mods", Json::array({"test.wide", "test.battle"})},
+         {"reason", reason}},
+        {{"mods", Json::array({"test.a", "test.b"})}, {"reason", ""}},
+        {{"id", "too-small"}, {"mods", Json::array({"test.wide"})}, {"reason", "single MOD"}},
+        {{"id", "duplicate"}, {"mods", Json::array({"test.wide", "test.wide"})}, {"reason", "duplicate"}},
+        {{"id", "bad-entry"}, {"mods", Json::array({"test.wide", "Invalid ID!"})}, {"reason", "bad ID"}},
+    })}};
+    transport->documents[mods::kOfficialConflictsUrl] = registry.dump();
+    std::vector<std::string> warnings;
+    const auto groups = store.ReadConflicts(&warnings);
+    Check(groups.size() == 2 && groups[0].id == "widescreen-battle-demo" &&
+          groups[0].mods.size() == 2 && groups[0].reason == reason &&
+          groups[1].id.empty() && groups[1].mods.size() == 2 && warnings.size() >= 3,
+          "conflict registry parsing failed");
+    Check(mods::ListedConflict("test.wide", "test.battle", groups) &&
+          !mods::ListedConflict("test.wide", "test.third", groups) &&
+          !mods::ListedConflict("test.wide", "test.wide", groups), "registered conflict lookup failed");
+    Check(store.ReadCachedConflicts().size() == 2, "conflict registry cache missing");
+
+    const auto install = [&](const std::string& id, const std::string& name) {
+        auto doc = Document(id);
+        doc["name"] = name;
+        const auto path = fixture.root / (id + ".zip");
+        Write(path, Package(doc));
+        store.InstallPackage(path);
+    };
+    install("test.wide", "Wide");
+    install("test.battle", "Battle");
+    install("test.third", "Third");
+    install("test.a", "A");
+    install("test.b", "B");
+
+    store.SetEnabled("test.wide", true);
+    std::string error;
+    try {
+        store.SetEnabled("test.battle", true);
+    } catch (const std::exception& ex) {
+        error = ex.what();
+    }
+    Check(error.find("Wide") != std::string::npos && error.find(reason) != std::string::npos,
+          "registered conflict accepted or reason missing");
+    store.SetEnabled("test.third", true);
+    Check(store.Active("pal4_rw_11").size() == 2, "unrelated MOD was blocked by a conflict group");
+
+    store.SetEnabled("test.a", true);
+    error.clear();
+    try {
+        store.SetEnabled("test.b", true);
+    } catch (const std::exception& ex) {
+        error = ex.what();
+    }
+    Check(error.find("MOD") == 0 && error.find("A") != std::string::npos &&
+          error.find(reason) == std::string::npos, "registered conflict without a reason produced wrong message");
+
+    // Simulate an older state that enabled the conflicting pair before the
+    // registry existed: the later MOD stays flagged and is not loaded.
+    const auto state_path = fixture.root / L"mods/packages/state.json";
+    std::string text;
+    {
+        std::ifstream input(state_path, std::ios::binary);
+        text.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    }
+    auto state = Json::parse(text);
+    state["entries"]["test.battle"]["enabled"] = true;
+    Write(state_path, state.dump());
+    const auto listed = store.List();
+    const auto find = [&](const auto& list, std::string_view id) {
+        return std::find_if(list.begin(), list.end(), [&](const auto& mod) { return mod.manifest.id == id; });
+    };
+    const auto battle_row = find(listed, "test.battle");
+    const auto wide_row = find(listed, "test.wide");
+    Check(battle_row != listed.end() && battle_row->enabled &&
+          battle_row->conflict_issue.find(reason) != std::string::npos,
+          "stale conflicting selection was not flagged with its reason");
+    Check(wide_row != listed.end() && wide_row->conflict_issue.empty(),
+          "earlier selection was flagged instead of the later conflicting MOD");
+    const auto active = store.Active("pal4_rw_11");
+    Check(active.size() == 3 && !std::any_of(active.begin(), active.end(), [](const auto& mod) {
+        return mod.manifest.id == "test.battle";
+    }), "runtime loaded both sides of a conflict group");
+    Check(store.List().size() == 5, "conflict filtering dropped installed MODs");
+
+    store.SetEnabled("test.wide", false);
+    const auto after_list = store.List();
+    const auto after = find(after_list, "test.battle");
+    Check(after != after_list.end() && after->enabled && after->conflict_issue.empty(),
+          "conflicting MOD stayed flagged after its partner was disabled");
+    const auto active_after = store.Active("pal4_rw_11");
+    Check(active_after.size() == 3 && std::any_of(active_after.begin(), active_after.end(), [](const auto& mod) {
+        return mod.manifest.id == "test.battle";
+    }), "conflicting MOD did not load after the other side was disabled");
+
+    // Offline refresh falls back to the cached registry.
+    transport->documents.erase(mods::kOfficialConflictsUrl);
+    warnings.clear();
+    const auto fallback = store.ReadConflicts(&warnings);
+    Check(fallback.size() == 2 && !warnings.empty(),
+          "offline conflict refresh did not reuse the cache");
+
+    // Refreshing the official catalog also refreshes the conflict registry;
+    // custom catalogs leave the cached registry untouched.
+    Fixture official_fixture;
+    auto official_transport = std::make_shared<Offline>();
+    official_transport->documents[mods::kOfficialCatalogUrl] =
+        Json{{"schema", 1}, {"entries", Json::array()}}.dump();
+    official_transport->documents[mods::kOfficialConflictsUrl] = registry.dump();
+    mods::Store official(official_fixture.root, official_transport);
+    Check(official.ReadCatalog(mods::kOfficialCatalogUrl).empty(), "empty official catalog rejected");
+    Check(official.ReadCachedConflicts().size() == 2, "official catalog refresh skipped conflict registry");
+
+    Fixture custom_fixture;
+    auto custom_transport = std::make_shared<Offline>();
+    custom_transport->documents["https://custom.invalid/catalog.json"] =
+        Json{{"schema", 1}, {"entries", Json::array()}}.dump();
+    custom_transport->documents[mods::kOfficialConflictsUrl] = registry.dump();
+    mods::Store custom(custom_fixture.root, custom_transport);
+    Check(custom.ReadCatalog("https://custom.invalid/catalog.json").empty() &&
+          custom.ReadCachedConflicts().empty() && custom_transport->requests == 1,
+          "custom catalog unexpectedly refreshed the official conflict registry");
+}
+
+
+void TestEnablePlan() {
+    Fixture fixture;
+    auto transport = std::make_shared<Offline>();
+    mods::Store store(fixture.root, transport);
+    transport->documents[mods::kOfficialConflictsUrl] = Json{{"schema", 1}, {"entries", Json::array({
+        {{"id", "wide-battle"}, {"mods", Json::array({"test.wide", "test.battle"})}, {"reason", "wide battle"}},
+        {{"id", "leaf-battle"}, {"mods", Json::array({"test.leaf", "test.battle"})}, {"reason", "leaf battle"}},
+    })}}.dump();
+    store.ReadConflicts();
+
+    const auto install = [&](const Json& doc) {
+        const auto id = doc.at("id").get<std::string>();
+        const auto path = fixture.root / (id + ".zip");
+        Write(path, Package(doc));
+        store.InstallPackage(path);
+    };
+    const auto names = [](const std::vector<mods::PlanItem>& items) {
+        std::vector<std::string> ids;
+        for (const auto& item : items) ids.push_back(item.id);
+        return ids;
+    };
+    const auto contains = [](const auto& values, const std::string& value) {
+        return std::find(values.begin(), values.end(), value) != values.end();
+    };
+
+    install(Document("test.wide"));
+    install(Document("test.battle"));
+    auto mid = Document("test.mid");
+    mid["dependencies"] = Json::array({{{"id", "test.base"}, {"min_version", "1.0.0"}}});
+    auto leaf = Document("test.leaf");
+    leaf["dependencies"] = Json::array({{{"id", "test.mid"}, {"min_version", "1.0.0"}}});
+    auto needs = Document("test.needs");
+    needs["dependencies"] = Json::array({{{"id", "test.absent"}, {"min_version", "1.0.0"}}});
+    auto old = Document("test.old");
+    old["dependencies"] = Json::array({{{"id", "test.base"}, {"min_version", "2.0.0"}}});
+    auto on_base = Document("test.onbase");
+    on_base["dependencies"] = Json::array({{{"id", "test.base"}, {"min_version", "1.0.0"}}});
+    install(Document("test.base"));
+    install(mid);
+    install(leaf);
+    install(needs);
+    install(old);
+    install(on_base);
+    install(Document("test.blocker"));
+
+    store.SetEnabled("test.battle", true);
+    auto plan = store.PlanEnable("test.leaf");
+    Check(plan.missing.empty(), "installed transitive dependencies reported as missing");
+    Check(contains(plan.enable, "test.base") && contains(plan.enable, "test.mid") &&
+          plan.enable.size() == 2, "disabled transitive dependencies were not planned together");
+    Check(names(plan.disable) == std::vector<std::string>{"test.battle"},
+          "conflicting enabled MOD was not planned for disabling");
+    Check(plan.disable[0].detail.find("leaf battle") != std::string::npos,
+          "conflict reason missing from disable plan");
+    store.EnableWithPlan("test.leaf");
+    auto listed = store.List();
+    const auto find = [&](const auto& list, std::string_view id) {
+        return std::find_if(list.begin(), list.end(), [&](const auto& mod) { return mod.manifest.id == id; });
+    };
+    Check(!find(listed, "test.battle")->enabled && find(listed, "test.base")->enabled &&
+          find(listed, "test.mid")->enabled && find(listed, "test.leaf")->enabled,
+          "EnableWithPlan did not disable the conflict and enable dependencies");
+    Check(store.Active("pal4_rw_11").size() == 3, "EnableWithPlan left wrong active set");
+
+    plan = store.PlanEnable("test.needs");
+    Check(plan.missing.size() == 1 && plan.missing[0].id == "test.absent" &&
+          plan.missing[0].detail.find("test.absent") != std::string::npos,
+          "missing dependency was not reported by PlanEnable");
+    Rejects([&] { store.EnableWithPlan("test.needs"); }, "EnableWithPlan accepted a missing dependency");
+    plan = store.PlanEnable("test.old");
+    Check(plan.missing.size() == 1 && plan.missing[0].id == "test.base" &&
+          plan.missing[0].detail.find("1.0.0") != std::string::npos,
+          "outdated dependency was not reported by PlanEnable");
+    Rejects([&] { store.EnableWithPlan("test.old"); }, "EnableWithPlan accepted an outdated dependency");
+    Check(!find(store.List(), "test.needs")->enabled && !find(store.List(), "test.old")->enabled,
+          "rejected dependency plans changed state");
+
+    store.EnableWithPlan("test.onbase");
+    transport->documents[mods::kOfficialConflictsUrl] = Json{{"schema", 1}, {"entries", Json::array({
+        {{"id", "base-blocker"}, {"mods", Json::array({"test.base", "test.blocker"})}, {"reason", "base blocker"}},
+    })}}.dump();
+    store.ReadConflicts();
+    plan = store.PlanEnable("test.blocker");
+    const auto disabled = names(plan.disable);
+    Check(contains(disabled, "test.base") && contains(disabled, "test.mid") &&
+          contains(disabled, "test.leaf") && contains(disabled, "test.onbase"),
+          "dependents of a conflicting MOD were not planned for disabling");
+    store.EnableWithPlan("test.blocker");
+    listed = store.List();
+    Check(!find(listed, "test.base")->enabled && !find(listed, "test.mid")->enabled &&
+          !find(listed, "test.leaf")->enabled && !find(listed, "test.onbase")->enabled &&
+          find(listed, "test.blocker")->enabled, "cascade disabling failed");
+    Check(store.Active("pal4_rw_11").size() == 1, "cascade disable left unexpected active MODs");
+}
+
 void TestPublishedCatalog(const std::string& url, const fs::path& previous_package) {
     Fixture fixture;
     mods::Store store(fixture.root);
@@ -1168,6 +1394,8 @@ int main(int argc, char** argv) {
         TestBundleDefaults();
         TestSupportEntries();
         TestDeclaredConflicts();
+        TestRegisteredConflicts();
+        TestEnablePlan();
         TestRequiredHooks();
         TestSignature();
         TestFederatedCatalog();

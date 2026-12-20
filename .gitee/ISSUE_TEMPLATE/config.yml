@@ -3,3 +3,6 @@ contact_links:
   - name: MOD 作者发布与迁移指南
     url: https://gitee.com/betesla/pal4_inject/blob/main/docs/mod_author_guide.md
     about: 作者清单示例、已有 MOD 迁移、发布更新和下架步骤。
+  - name: 官方冲突登记（mod-catalog）
+    url: https://gitee.com/betesla/pal4_inject/blob/mod-catalog/conflicts.json
+    about: 不能同时启用的 MOD 组合；作者可直接编辑并发起对 mod-catalog 分支的 PR，冲突关系以该文件为准。

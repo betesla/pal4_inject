@@ -8,12 +8,16 @@
 #include <crtdbg.h>
 #include "update_installer.h"
 #include "update_client.h"
+#include "transfer_control.h"
+#include <algorithm>
+#include <chrono>
 #include <map>
 #include <atomic>
 #include <thread>
 #include <shellapi.h>
 #include "nlohmann/json.hpp"
 using namespace pal4::inject::update;
+namespace launcher = pal4::inject::launcher;
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
 fs::path child_log;
@@ -593,6 +597,194 @@ void NetworkPolicy() {
     }
     std::cout << "Offline network, tag mismatch, no downgrade, mirror fallback and retry passed\n";
 }
+struct ControlledInner final : Transport {
+    std::string payload;
+    std::atomic_bool cancelled{false};
+    std::atomic_int downloads{0};
+    std::atomic<std::uint64_t> written{0};
+
+    void Cancel() override { cancelled = true; }
+    void Reset() override { cancelled = false; }
+    bool Cancelled() const override { return cancelled; }
+    std::string Get(const std::string&) override {
+        if (cancelled) throw std::runtime_error("interrupted");
+        return "doc";
+    }
+    void Download(const std::string&, const fs::path& path, std::uint64_t size,
+                  const std::function<void(std::uint64_t)>& progress) override {
+        ++downloads;
+        constexpr std::uint64_t kChunk = 16 * 1024;
+        std::uint64_t offset = fs::exists(path) ? fs::file_size(path) : 0;
+        std::ofstream output(path, std::ios::binary | (offset ? std::ios::app : std::ios::trunc));
+        assert(output && offset <= size);
+        if (offset) progress(offset);
+        while (offset < size) {
+            if (cancelled) throw std::runtime_error("interrupted");
+            const auto count = (std::min)(kChunk, size - offset);
+            output.write(payload.data() + offset, static_cast<std::streamsize>(count));
+            output.flush();
+            offset += count;
+            written = offset;
+            progress(offset);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+};
+
+template<class Expected>
+void CheckTransferFailure(const std::exception_ptr& failure, const char* label) {
+    assert(failure);
+    try {
+        std::rethrow_exception(failure);
+    } catch (const Expected&) {
+        return;
+    } catch (...) {
+        std::cerr << label << ": unexpected exception type\n";
+        assert(false);
+    }
+    assert(false);
+}
+
+void TransferPauseSkipCancel() {
+    using launcher::TransferCancelled;
+    using launcher::TransferControl;
+    using launcher::TransferSkipped;
+    const auto dir = CreateStage(fs::temp_directory_path());
+    std::string payload(1024 * 1024, '\0');
+    for (std::size_t i = 0; i < payload.size(); ++i) payload[i] = static_cast<char>(i * 7);
+    constexpr std::uint64_t kChunk = 16 * 1024;
+    const auto read = [](const fs::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    {
+        auto inner = std::make_unique<ControlledInner>();
+        inner->payload = payload;
+        auto* mock = inner.get();
+        auto control = std::make_shared<TransferControl>(std::move(inner));
+        const auto path = dir / L"paused.bin";
+        std::exception_ptr failure;
+        std::thread worker([&] {
+            try {
+                control->Download("https://example.invalid/mod.zip", path, payload.size(), [](std::uint64_t) {});
+            } catch (...) {
+                failure = std::current_exception();
+            }
+        });
+        while (mock->written.load() < 4 * kChunk) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        control->Pause();
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        const auto parked = mock->written.load();
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        assert(control->Paused());
+        assert(mock->written.load() == parked && parked < payload.size());
+        control->Resume();
+        worker.join();
+        assert(!failure && !control->Paused());
+        assert(read(path) == payload);
+        assert(mock->downloads.load() >= 2);
+        std::cout << "Pause interrupts and resumes from the bytes on disk passed\n";
+    }
+    {
+        auto inner = std::make_unique<ControlledInner>();
+        inner->payload = payload;
+        auto* mock = inner.get();
+        auto control = std::make_shared<TransferControl>(std::move(inner));
+        const auto path = dir / L"cancelled.bin";
+        std::exception_ptr failure;
+        std::thread worker([&] {
+            try {
+                control->Download("https://example.invalid/mod.zip", path, payload.size(), [](std::uint64_t) {});
+            } catch (...) {
+                failure = std::current_exception();
+            }
+        });
+        while (mock->written.load() < 4 * kChunk) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        control->Cancel();
+        worker.join();
+        CheckTransferFailure<TransferCancelled>(failure, "cancel");
+        assert(control->Cancelling() && control->Cancelled());
+        assert(!fs::exists(path) || fs::file_size(path) < payload.size());
+    }
+    {
+        auto inner = std::make_unique<ControlledInner>();
+        inner->payload = payload;
+        auto* mock = inner.get();
+        auto control = std::make_shared<TransferControl>(std::move(inner));
+        const auto path = dir / L"skipped.bin";
+        std::exception_ptr failure;
+        std::thread worker([&] {
+            try {
+                control->Download("https://example.invalid/mod.zip", path, payload.size(), [](std::uint64_t) {});
+            } catch (...) {
+                failure = std::current_exception();
+            }
+        });
+        while (mock->written.load() < 4 * kChunk) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        control->Skip();
+        worker.join();
+        CheckTransferFailure<TransferSkipped>(failure, "skip");
+        // A skip applies to the current item only; the next item can proceed.
+        control->Checkpoint();
+        const auto next = dir / L"after-skip.bin";
+        control->Download("https://example.invalid/next.zip", next, payload.size(), [](std::uint64_t) {});
+        assert(read(next) == payload);
+    }
+    {
+        auto inner = std::make_unique<ControlledInner>();
+        inner->payload = payload;
+        auto* mock = inner.get();
+        auto control = std::make_shared<TransferControl>(std::move(inner));
+        const auto path = dir / L"paused-then-skipped.bin";
+        std::exception_ptr failure;
+        std::thread worker([&] {
+            try {
+                control->Download("https://example.invalid/mod.zip", path, payload.size(), [](std::uint64_t) {});
+            } catch (...) {
+                failure = std::current_exception();
+            }
+        });
+        while (mock->written.load() < 4 * kChunk) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        control->Pause();
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        control->Skip();
+        worker.join();
+        CheckTransferFailure<TransferSkipped>(failure, "skip while paused");
+        assert(!control->Paused());
+    }
+    {
+        auto control = std::make_shared<TransferControl>(std::make_unique<ControlledInner>());
+        control->Pause();
+        std::atomic_bool passed{false};
+        std::thread worker([&] {
+            control->Checkpoint();
+            passed = true;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        assert(!passed);
+        control->Resume();
+        worker.join();
+        assert(passed);
+        control->Pause();
+        std::exception_ptr failure;
+        std::thread parked([&] {
+            try {
+                control->Checkpoint();
+            } catch (...) {
+                failure = std::current_exception();
+            }
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        assert(!failure);
+        control->Cancel();
+        parked.join();
+        CheckTransferFailure<TransferCancelled>(failure, "cancel while paused");
+    }
+    std::error_code ignored;
+    fs::remove_all(dir, ignored);
+    std::cout << "Pause, resume, skip and cancel control checks passed\n";
+}
+
 int wmain(int argc,wchar_t** argv) {
     _set_error_mode(_OUT_TO_STDERR);
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
@@ -602,6 +794,6 @@ int wmain(int argc,wchar_t** argv) {
     _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
     std::cout << std::unitbuf;
     if(argc==3 && std::wstring_view(argv[1])==L"--apply-update") return RunInstaller(argv[2],[](const auto&){});
-    try { Parsing(); Transactions(); HostTransactions(); Packages(); SingleHostPackage(); HostAssetPackage(); Helpers(); NetworkPolicy(); std::cout<<"All updater checks passed\n"; }
+    try { Parsing(); Transactions(); HostTransactions(); Packages(); SingleHostPackage(); HostAssetPackage(); Helpers(); NetworkPolicy(); TransferPauseSkipCancel(); std::cout<<"All updater checks passed\n"; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

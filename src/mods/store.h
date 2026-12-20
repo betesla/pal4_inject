@@ -81,6 +81,7 @@ struct Installed {
     nlohmann::json settings = nlohmann::json::object();
     std::string error;
     std::string dependency_issue;
+    std::string conflict_issue;
 };
 
 struct Update {
@@ -109,9 +110,35 @@ struct CatalogEntry {
     std::optional<std::uint64_t> download_size;
 };
 
+struct PlanItem {
+    std::string id;
+    std::string name;
+    std::string detail;
+};
+
+struct EnablePlan {
+    // Enabled MODs that conflict with the target or its dependencies and must
+    // be disabled before the target can be enabled.
+    std::vector<PlanItem> disable;
+    // Installed, currently disabled dependencies to enable together.
+    std::vector<std::string> enable;
+    // Dependencies that are not installed or whose installed version is too low.
+    std::vector<PlanItem> missing;
+};
+
+struct ConflictGroup {
+    std::string id;
+    std::vector<std::string> mods;
+    std::string reason;
+};
+
 Manifest ParseManifest(std::string_view json);
 bool IsCompatible(const Manifest& manifest, std::string_view build_id) noexcept;
 bool HasConflict(const Manifest& first, const Manifest& second) noexcept;
+bool ListedConflict(std::string_view first, std::string_view second,
+                    const std::vector<ConflictGroup>& registered) noexcept;
+bool HasConflict(const Manifest& first, const Manifest& second,
+                 const std::vector<ConflictGroup>& registered) noexcept;
 // Empty when first can be placed immediately above second.
 std::string PriorityOrderError(const Manifest& first, const Manifest& second);
 
@@ -126,10 +153,21 @@ public:
                    EnsureHost ensure_host = {});
     static Store ForGame(const std::filesystem::path& executable,
                          const std::filesystem::path& manager_directory);
+    static Store ForGame(const std::filesystem::path& executable,
+                         const std::filesystem::path& manager_directory,
+                         std::shared_ptr<pal4::inject::update::Transport> transport);
 
     std::vector<Installed> List() const;
     std::vector<Installed> Active(std::string_view build_id) const;
     void SetEnabled(std::string_view id, bool enabled);
+    // Preflight for enabling a MOD from the launcher: lists conflicting enabled
+    // MODs to disable, dependencies to enable together, and missing dependencies.
+    EnablePlan PlanEnable(std::string_view id) const;
+    // Applies the plan from PlanEnable atomically. Fails when a dependency is
+    // missing or the resulting selection would still conflict.
+    void EnableWithPlan(std::string_view id);
+    // Clears every MOD's enabled flag at once; dependencies and settings stay.
+    void DisableAll();
     void Move(std::string_view id, int offset);
     void Rollback(std::string_view id);
     void Uninstall(std::string_view id, bool purge_settings = false);
@@ -153,6 +191,10 @@ public:
                                           std::vector<std::string>* warnings = nullptr) const;
     // Preview the last available documents without network access or writes.
     std::vector<CatalogEntry> ReadCachedCatalog(std::string_view https_url) const;
+    // Fetch and cache the official conflict registry (mods/conflicts.json).
+    std::vector<ConflictGroup> ReadConflicts(std::vector<std::string>* warnings = nullptr) const;
+    // Last cached official conflict registry; empty when unavailable.
+    std::vector<ConflictGroup> ReadCachedConflicts() const;
     Update ReadCatalogUpdate(const CatalogEntry& entry) const;
     CatalogEntry InspectSource(std::string_view https_url) const;
     void InstallFromCatalog(const CatalogEntry& entry, bool trust_new_native_key = false,

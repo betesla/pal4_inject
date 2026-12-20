@@ -1,0 +1,52 @@
+name: MOD 冲突申报
+description: 申报两个或多个 MOD 不能同时启用，或申请修正、移除已有登记。
+title: "[MOD 冲突] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        官方冲突登记位于 `mod-catalog` 分支的 [`conflicts.json`](https://gitee.com/betesla/pal4_inject/raw/mod-catalog/conflicts.json)，它是冲突关系的最终依据。写在各 MOD 签名清单 `mod.json` 或更新清单里的 `conflicts` 只作为申报线索，不长期有效；维护者核对后会更新 `conflicts.json`。也可以直接向 `mod-catalog` 分支提交 PR 编辑该文件。
+
+        提交前请先在管理器的「官方目录」确认相关 MOD 的 `id`，并尽量写清冲突的表现：哪项功能互相覆盖、同时启用时会出现什么现象。同一组内的 MOD 视为不能同时启用。
+
+        管理器只能检查清单里写明的冲突（`conflicts`、独占 `claims`、重叠的 `patch_ranges`）和宽屏提供者互斥；替换同一份游戏资源、修改同一段行为但未写进清单的冲突需要在这里登记。
+
+  - type: textarea
+    id: mods
+    attributes:
+      label: 涉及的 MOD
+      description: 每行一个 MOD，填写官方目录中的 MOD ID 和显示名。同组内任意两个 MOD 视为不能同时启用。
+      placeholder: |
+        aither.widescreen_hd_redrawn（16：9宽屏化高清重制）
+        pal4plus.widescreen（宽屏与 HUD）
+    validations:
+      required: true
+
+  - type: textarea
+    id: reason
+    attributes:
+      label: 冲突原因与表现
+      description: 说明为什么不能同时启用，以及同时启用时会出现什么问题（画面异常、闪退、功能失效、进度或存档异常等）。
+      placeholder: |
+        两者都替换宽屏界面布局与 ui 资源……
+        同时启用后……
+    validations:
+      required: true
+
+  - type: textarea
+    id: relation
+    attributes:
+      label: 申报类型
+      description: 新增冲突、修正已有登记的原因，或申请移除已有登记（移除时请说明为什么已不再冲突）。留空视为新增。
+      placeholder: 新增冲突
+    validations:
+      required: false
+
+  - type: input
+    id: evidence
+    attributes:
+      label: 复现环境与证据（可选）
+      description: 游戏版本、管理器版本、相关 MOD 版本，以及日志、截图或讨论链接。
+      placeholder: PAL4Mods 0.3.16 · 两个 MOD 的最新版 · 附截图或 Issue 链接
+    validations:
+      required: false

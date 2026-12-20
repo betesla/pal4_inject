@@ -9,6 +9,12 @@ struct HostDisplaySettings {
     bool borderless = false;
     std::string monitor;
     bool large_address_aware = false;
+    // Windows display scaling preference for ordinary windowed mode:
+    // 0 follows the Windows setting, otherwise a fixed percent (100 = no conversion).
+    int window_scale = 0;
+    // Scale actually applied the last time the manager wrote config.cfg.
+    // 100 means the stored resolution is already a physical game window size.
+    int config_scale = 100;
 
     bool operator==(const HostDisplaySettings&) const = default;
 };

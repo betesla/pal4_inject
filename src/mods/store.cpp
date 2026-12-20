@@ -44,6 +44,7 @@ constexpr wchar_t kMediaPattern[] =
 constexpr std::size_t kMaxDocument = 2 * 1024 * 1024;
 constexpr std::size_t kMaxSupportImage = 2 * 1024 * 1024;
 constexpr std::size_t kMaxEntries = 10000;
+constexpr std::size_t kMaxConflictGroups = 256;
 constexpr std::size_t kMaxPatchRanges = 256;
 constexpr std::uint64_t kX86AddressSpace = 1ULL << 32;
 constexpr std::string_view kOfficialPrefix = "pal4plus.";
@@ -582,6 +583,136 @@ bool HasConflict(const Manifest& first, const Manifest& second) noexcept {
          }));
 }
 
+bool ListedConflict(std::string_view first, std::string_view second,
+                    const std::vector<ConflictGroup>& registered) noexcept {
+    if (first == second) return false;
+    for (const auto& group : registered) {
+        bool has_first = false;
+        bool has_second = false;
+        for (const auto& mod : group.mods) {
+            const std::string_view candidate(mod);
+            has_first = has_first || candidate == first;
+            has_second = has_second || candidate == second;
+        }
+        if (has_first && has_second) return true;
+    }
+    return false;
+}
+
+bool HasConflict(const Manifest& first, const Manifest& second,
+                 const std::vector<ConflictGroup>& registered) noexcept {
+    return HasConflict(first, second) || ListedConflict(first.id, second.id, registered);
+}
+
+namespace {
+
+std::optional<std::string_view> ListedConflictReason(std::string_view first, std::string_view second,
+    const std::vector<ConflictGroup>& registered) noexcept {
+    if (first == second) return std::nullopt;
+    for (const auto& group : registered) {
+        bool has_first = false;
+        bool has_second = false;
+        for (const auto& mod : group.mods) {
+            const std::string_view candidate(mod);
+            has_first = has_first || candidate == first;
+            has_second = has_second || candidate == second;
+        }
+        if (has_first && has_second) return std::string_view(group.reason);
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> ConflictMessage(const Manifest& candidate, const Manifest& other,
+    const std::vector<ConflictGroup>& registered) {
+    if (candidate.id == other.id) return std::nullopt;
+    const auto reason = ListedConflictReason(candidate.id, other.id, registered);
+    if (!HasConflict(candidate, other) && !reason) return std::nullopt;
+    std::string message = "MOD 与 " + other.name + " 冲突";
+    if (reason && !reason->empty()) {
+        message += "：";
+        message += *reason;
+        const auto last = message.back();
+        if (last != '。' && last != '！' && last != '!') message += "。";
+    } else {
+        message += "。";
+    }
+    return message;
+}
+
+std::string ConflictDetail(const Manifest& candidate, const Manifest& other,
+    const std::vector<ConflictGroup>& registered) {
+    if (const auto reason = ListedConflictReason(candidate.id, other.id, registered);
+        reason && !reason->empty()) {
+        std::string text(*reason);
+        const auto last = text.back();
+        if (last != '。' && last != '！' && last != '!') text += "。";
+        return text;
+    }
+    if (candidate.feature == "widescreen" && other.feature == "widescreen")
+        return "同一时间只启用一个宽屏实现。";
+    return "清单声明的冲突（conflicts、claims 或 patch_ranges）。";
+}
+
+std::vector<ConflictGroup> ParseConflicts(const std::string& text, std::vector<std::string>* warnings) {
+    Require(text.size() <= kMaxDocument, "冲突登记超过允许大小。");
+    const auto doc = Json::parse(text);
+    Require(doc.is_object() && doc.contains("schema") && doc.at("schema") == 1 &&
+        doc.contains("entries") && doc.at("entries").is_array() &&
+        doc.at("entries").size() <= kMaxConflictGroups, "冲突登记格式无效。");
+    std::vector<ConflictGroup> result;
+    std::set<std::string> ids;
+    const auto skip = [&](const char* detail) {
+        if (warnings) warnings->push_back(std::string("已跳过无效的冲突登记项：") + detail);
+    };
+    for (const auto& item : doc.at("entries")) {
+        try {
+            Require(item.is_object(), "登记项必须为对象。");
+            const auto id = item.value("id", std::string{});
+            const auto reason = item.value("reason", std::string{});
+            Require(id.size() <= 96 && id.find('\0') == std::string::npos &&
+                reason.size() <= 1024 && reason.find('\0') == std::string::npos, "登记项字段过长。");
+            Require(id.empty() || ValidId(id), "登记项 ID 无效。");
+            Require(id.empty() || !ids.contains(id), "登记项 ID 重复。");
+            const auto mods = item.find("mods");
+            Require(mods != item.end() && mods->is_array() && mods->size() >= 2 && mods->size() <= 64,
+                "MOD 列表必须包含 2 到 64 个 ID。");
+            ConflictGroup group{id, {}, reason};
+            for (const auto& value : *mods) {
+                Require(value.is_string(), "MOD ID 必须为字符串。");
+                const auto& mod = value.get_ref<const std::string&>();
+                Require(ValidId(mod), "MOD ID 无效。");
+                Require(std::find(group.mods.begin(), group.mods.end(), mod) == group.mods.end(),
+                    "MOD ID 重复。");
+                group.mods.push_back(mod);
+            }
+            if (!id.empty()) ids.insert(id);
+            result.push_back(std::move(group));
+        } catch (const std::exception& error) {
+            skip(error.what());
+        }
+    }
+    return result;
+}
+
+// Conflict checks run offline in the launcher and inside the game host, so they
+// only read the cache written by ReadConflicts.
+std::vector<ConflictGroup> CachedConflicts(const fs::path& base, const fs::path& root) {
+    try {
+        const auto path = root / L"conflicts.json";
+        CheckPath(base, path);
+        if (!fs::exists(path)) return {};
+        const auto cached = Json::parse(Read(path, kMaxDocument * 2 + 4096));
+        Require(cached.is_object() && cached.contains("url") &&
+            cached.at("url").is_string() && cached.at("url").get_ref<const std::string&>() == kOfficialConflictsUrl &&
+            cached.contains("conflicts") && cached.at("conflicts").is_string(), "冲突登记缓存无效。");
+        return ParseConflicts(cached.at("conflicts").get_ref<const std::string&>(), nullptr);
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+
+}  // namespace
+
 namespace {
 std::string MustBeAbove(const Manifest& first, const Manifest& second) {
     return first.name + " 必须排在 " + second.name + " 上方。";
@@ -977,13 +1108,100 @@ void CheckDependents(const State& state, const Manifests& manifests, std::string
     }
 }
 
-void CheckConflicts(const fs::path& base, const fs::path& root, const State& state, const Manifest& candidate) {
+void CheckConflicts(const fs::path& base, const fs::path& root, const State& state, const Manifest& candidate,
+                    const std::vector<ConflictGroup>& registered) {
     for (const auto& id : state.order) {
         if (id == candidate.id || !Record(state, id).at("enabled").get<bool>()) continue;
         const auto other = ReadInstalled(base, root, state, id, false);
-        if (other.error.empty() && HasConflict(candidate, other.manifest))
-            throw std::runtime_error("MOD 与 " + other.manifest.name + " 冲突。");
+        if (other.error.empty()) {
+            if (auto message = ConflictMessage(candidate, other.manifest, registered))
+                throw std::runtime_error(*message);
+        }
     }
+}
+
+EnablePlan PlanEnableImpl(const fs::path& base, const fs::path& root, const State& state, std::string_view id,
+                          bool verify_files) {
+    const auto current = ReadInstalled(base, root, state, std::string(id), verify_files);
+    if (!current.error.empty()) throw std::runtime_error(current.error);
+    const auto manifests = ReadManifests(base, root, state);
+    const auto registered = CachedConflicts(base, root);
+    EnablePlan plan;
+
+    std::set<std::string, std::less<>> enabling;
+    std::set<std::string, std::less<>> missing_ids;
+    std::vector<const Manifest*> required{&current.manifest};
+    enabling.insert(std::string(id));
+    for (std::size_t i = 0; i < required.size(); ++i) {
+        const auto& mod = *required[i];
+        for (const auto& dependency : mod.dependencies) {
+            const auto found = manifests.find(dependency.id);
+            const auto label = found == manifests.end() ? dependency.id : found->second.name;
+            const auto requirement = mod.name + " 需要 " + label + "（最低 " + dependency.min_version + "）：";
+            if (found == manifests.end()) {
+                if (missing_ids.insert(dependency.id).second)
+                    plan.missing.push_back({dependency.id, label, requirement + "未安装或包无效。"});
+                continue;
+            }
+            if (updater::IsNewerVersion(dependency.min_version, found->second.version)) {
+                if (missing_ids.insert(dependency.id).second)
+                    plan.missing.push_back({dependency.id, label,
+                        requirement + "当前版本为 " + found->second.version + "。"});
+                continue;
+            }
+            if (enabling.insert(dependency.id).second) required.push_back(&found->second);
+        }
+    }
+    if (!plan.missing.empty()) return plan;
+
+    for (const auto* mod : required) {
+        if (mod->id == id || Record(state, mod->id).at("enabled").get<bool>()) continue;
+        plan.enable.push_back(mod->id);
+    }
+    for (std::size_t i = 0; i < required.size(); ++i) {
+        for (std::size_t j = i + 1; j < required.size(); ++j) {
+            if (auto message = ConflictMessage(*required[i], *required[j], registered))
+                throw std::runtime_error("无法同时启用：" + *message);
+        }
+    }
+
+    std::set<std::string, std::less<>> disabling;
+    std::map<std::string, std::string, std::less<>> details;
+    for (const auto& other_id : state.order) {
+        if (enabling.contains(other_id) || !Record(state, other_id).at("enabled").get<bool>()) continue;
+        const auto other = manifests.find(other_id);
+        if (other == manifests.end()) continue;
+        for (const auto* mod : required) {
+            if (ConflictMessage(*mod, other->second, registered)) {
+                disabling.insert(other_id);
+                details.try_emplace(other_id, ConflictDetail(*mod, other->second, registered));
+                break;
+            }
+        }
+    }
+    bool expanded = true;
+    while (expanded) {
+        expanded = false;
+        for (const auto& [mod_id, manifest] : manifests) {
+            if (disabling.contains(mod_id) || enabling.contains(mod_id)) continue;
+            if (!Record(state, mod_id).at("enabled").get<bool>()) continue;
+            const bool depends = std::any_of(manifest.dependencies.begin(), manifest.dependencies.end(),
+                [&](const auto& dependency) { return disabling.contains(dependency.id); });
+            if (depends) {
+                disabling.insert(mod_id);
+                details.try_emplace(mod_id, "它依赖的 MOD 将被停用，需要一并停用。");
+                expanded = true;
+            }
+        }
+    }
+    for (const auto& other_id : state.order) {
+        if (!disabling.contains(other_id)) continue;
+        const auto found = manifests.find(other_id);
+        const auto detail = details.find(other_id);
+        plan.disable.push_back({other_id, found == manifests.end() ? other_id : found->second.name,
+            detail == details.end() ? std::string("与启用的 MOD 冲突。") : detail->second});
+    }
+    return plan;
 }
 
 std::optional<fs::path> PreparePromotion(const fs::path& base, const fs::path& root,
@@ -1036,9 +1254,19 @@ std::optional<fs::path> PreparePromotion(const fs::path& base, const fs::path& r
 }
 
 void MovePayload(const fs::path& payload, const std::optional<fs::path>& destination) {
-    if (destination) {
-        fs::create_directories(destination->parent_path());
-        fs::rename(payload, *destination);
+    if (!destination) return;
+    fs::create_directories(destination->parent_path());
+    // Security scanners and indexers may briefly hold a freshly extracted
+    // directory; retry transient sharing failures before surfacing an error.
+    for (int attempt = 0; attempt < 60; ++attempt) {
+        std::error_code error;
+        fs::rename(payload, *destination, error);
+        if (!error) return;
+        const bool transient = error.value() == ERROR_ACCESS_DENIED ||
+            error.value() == ERROR_SHARING_VIOLATION || error.value() == ERROR_LOCK_VIOLATION;
+        if (!transient || attempt == 59)
+            throw fs::filesystem_error("rename", payload, *destination, error);
+        Sleep(100);
     }
 }
 
@@ -1051,7 +1279,7 @@ void Promote(const fs::path& base, const fs::path& root, const fs::path& payload
     ArrangePriority(state, manifests);
     CheckAffectedDependents(state, manifests, {manifest.id});
     if (Record(state, manifest.id).at("enabled").get<bool>()) {
-        CheckConflicts(base, root, state, manifest);
+        CheckConflicts(base, root, state, manifest, CachedConflicts(base, root));
         if (ensure_host) ensure_host();
     }
     MovePayload(payload, destination);
@@ -1238,8 +1466,13 @@ Store::Store(fs::path game_root, std::shared_ptr<updater::Transport> transport, 
       ensure_host_(std::move(ensure_host)) {}
 
 Store Store::ForGame(const fs::path& executable, const fs::path& manager_directory) {
+    return ForGame(executable, manager_directory, {});
+}
+
+Store Store::ForGame(const fs::path& executable, const fs::path& manager_directory,
+                     std::shared_ptr<updater::Transport> transport) {
     const auto game = fs::weakly_canonical(executable);
-    return Store(game.parent_path(), {}, [game, manager_directory] {
+    return Store(game.parent_path(), std::move(transport), [game, manager_directory] {
         std::string error;
         if (!EnsureProxy(game, manager_directory, error)) {
             throw std::runtime_error("D3D9 宿主安装失败：" + error);
@@ -1250,6 +1483,7 @@ Store Store::ForGame(const fs::path& executable, const fs::path& manager_directo
 std::vector<Installed> Store::List() const {
     const auto state = LoadState(game_root_, root_);
     auto manifests = ReadManifests(game_root_, root_, state);
+    const auto registered = ReadCachedConflicts();
     const auto enabled = EnabledManifests(state, manifests);
     auto priority = SortDependencies(state.order, enabled, false);
     const auto registration = SortDependencies(state.order, enabled, true);
@@ -1258,6 +1492,7 @@ std::vector<Installed> Store::List() const {
     priority.sorted.insert(priority.sorted.end(), priority.blocked.begin(), priority.blocked.end());
     std::vector<Installed> result;
     result.reserve(state.order.size());
+    Manifests selected;
     for (const auto& id : priority.sorted) {
         if (!SupportsModId(id)) continue;
         auto installed = ReadInstalled(game_root_, root_, state, id, false);
@@ -1265,6 +1500,16 @@ std::vector<Installed> Store::List() const {
             if (invalid_dependencies.contains(id)) installed.dependency_issue = "MOD 依赖存在循环。";
             else if (invalid_priority.contains(id)) installed.dependency_issue = "MOD 优先级约束存在循环。";
             else installed.dependency_issue = DependencyIssue(state, manifests, installed.manifest);
+            if (installed.enabled && installed.dependency_issue.empty()) {
+                for (const auto& [other_id, other] : selected) {
+                    (void)other_id;
+                    if (auto message = ConflictMessage(installed.manifest, other, registered)) {
+                        installed.conflict_issue = std::move(*message);
+                        break;
+                    }
+                }
+                if (installed.conflict_issue.empty()) selected.emplace(id, installed.manifest);
+            }
         }
         result.push_back(std::move(installed));
     }
@@ -1273,6 +1518,7 @@ std::vector<Installed> Store::List() const {
 
 std::vector<Installed> Store::Active(std::string_view build_id) const {
     const auto state = LoadState(game_root_, root_);
+    const auto registered = ReadCachedConflicts();
     const auto manifests = ReadManifests(game_root_, root_, state);
     const auto priority = SortDependencies(state.order, EnabledManifests(state, manifests), false);
     Manifests candidates;
@@ -1295,7 +1541,7 @@ std::vector<Installed> Store::Active(std::string_view build_id) const {
     Manifests selected;
     for (auto& installed : verified) {
         if (omit_missing(installed) || std::any_of(selected.begin(), selected.end(), [&](const auto& entry) {
-            return HasConflict(entry.second, installed.manifest);
+            return HasConflict(entry.second, installed.manifest, registered);
         })) continue;
         selected.emplace(installed.manifest.id, installed.manifest);
         result.push_back(std::move(installed));
@@ -1327,13 +1573,52 @@ void Store::SetEnabled(std::string_view id, bool enabled) {
         }
         ArrangePriority(state, manifests);
         CheckEnabledDependencies(state, manifests, current.manifest);
-        CheckConflicts(game_root_, root_, state, current.manifest);
+        CheckConflicts(game_root_, root_, state, current.manifest, ReadCachedConflicts());
         if (ensure_host_) ensure_host_();
     } else {
         // Already-inactive cyclic graphs must be recoverable one MOD at a time.
         if (std::find(old_registration.blocked.begin(), old_registration.blocked.end(), id) ==
             old_registration.blocked.end()) CheckDependents(state, manifests, id);
     }
+    SaveState(root_, state);
+}
+
+EnablePlan Store::PlanEnable(std::string_view id) const {
+    const auto state = LoadState(game_root_, root_);
+    return PlanEnableImpl(game_root_, root_, state, id, false);
+}
+
+void Store::EnableWithPlan(std::string_view id) {
+    StoreLock lock(game_root_, root_);
+    auto state = LoadState(game_root_, root_);
+    const auto plan = PlanEnableImpl(game_root_, root_, state, id, true);
+    if (!plan.missing.empty()) throw std::runtime_error(plan.missing.front().detail);
+    const auto manifests = ReadManifests(game_root_, root_, state);
+    for (const auto& item : plan.disable) Record(state, item.id)["enabled"] = false;
+    for (const auto& dependency : plan.enable) Record(state, dependency)["enabled"] = true;
+    Record(state, id)["enabled"] = true;
+    ArrangePriority(state, manifests);
+    const auto registered = ReadCachedConflicts();
+    std::vector<const Manifest*> enabled;
+    for (const auto& [mod_id, manifest] : manifests) {
+        if (!Record(state, mod_id).at("enabled").get<bool>()) continue;
+        CheckEnabledDependencies(state, manifests, manifest);
+        enabled.push_back(&manifest);
+    }
+    for (std::size_t i = 0; i < enabled.size(); ++i) {
+        for (std::size_t j = i + 1; j < enabled.size(); ++j) {
+            if (auto message = ConflictMessage(*enabled[i], *enabled[j], registered))
+                throw std::runtime_error(*message);
+        }
+    }
+    if (ensure_host_) ensure_host_();
+    SaveState(root_, state);
+}
+
+void Store::DisableAll() {
+    StoreLock lock(game_root_, root_);
+    auto state = LoadState(game_root_, root_);
+    for (auto& item : state.entries.items()) item.value()["enabled"] = false;
     SaveState(root_, state);
 }
 
@@ -1375,7 +1660,7 @@ void Store::Rollback(std::string_view id) {
     const auto old = ReadManifest(game_root_, VersionDirectory(root_, id, previous), true).manifest;
     Require(old.id == id && old.version == previous && old.public_key == record.value("key", std::string{}),
         "回滚版本与已确认的作者公钥不匹配。");
-    if (record.at("enabled").get<bool>()) CheckConflicts(game_root_, root_, state, old);
+    if (record.at("enabled").get<bool>()) CheckConflicts(game_root_, root_, state, old, ReadCachedConflicts());
     record["previous"] = record.at("version").get<std::string>();
     record["version"] = previous;
     const auto manifests = ReadManifests(game_root_, root_, state, {&old});
@@ -1571,6 +1856,7 @@ void ValidateBundleApprovals(const BundledPackages& packages, const std::vector<
 
 void CheckBundleConflicts(const fs::path& base, const fs::path& root,
     const State& state, const BundledPackages& packages) {
+    const auto registered = CachedConflicts(base, root);
     for (const auto& item : packages) {
         const auto& manifest = item.second.manifest;
         if (!Record(state, manifest.id).at("enabled").get<bool>()) continue;
@@ -1581,11 +1867,14 @@ void CheckBundleConflicts(const fs::path& base, const fs::path& root,
             });
             if (bundled != packages.end()) {
                 const auto& other = bundled->second.manifest;
-                if (HasConflict(manifest, other)) throw std::runtime_error("MOD 与 " + other.name + " 冲突。");
+                if (auto message = ConflictMessage(manifest, other, registered))
+                    throw std::runtime_error(*message);
             } else {
                 const auto other = ReadInstalled(base, root, state, id, false);
-                if (other.error.empty() && HasConflict(manifest, other.manifest))
-                    throw std::runtime_error("MOD 与 " + other.manifest.name + " 冲突。");
+                if (other.error.empty()) {
+                    if (auto message = ConflictMessage(manifest, other.manifest, registered))
+                        throw std::runtime_error(*message);
+                }
             }
         }
     }
@@ -1704,12 +1993,60 @@ std::vector<CatalogEntry> Store::ReadCachedCatalog(std::string_view https_url) c
     return ReadCatalogImpl(https_url, nullptr, true);
 }
 
+std::vector<ConflictGroup> Store::ReadCachedConflicts() const {
+    return CachedConflicts(game_root_, root_);
+}
+
+std::vector<ConflictGroup> Store::ReadConflicts(std::vector<std::string>* warnings) const {
+    const auto warn = [&](std::string message) {
+        if (warnings) warnings->push_back(std::move(message));
+    };
+    const auto path = root_ / L"conflicts.json";
+    CheckPath(game_root_, path);
+    const auto read_cache = [&] {
+        const auto cached = Json::parse(Read(path, kMaxDocument * 2 + 4096));
+        Require(cached.is_object() && cached.contains("url") && cached.at("url").is_string() &&
+            cached.at("url").get_ref<const std::string&>() == kOfficialConflictsUrl &&
+            cached.contains("conflicts") && cached.at("conflicts").is_string(),
+            "冲突登记缓存来源不匹配。");
+        return ParseConflicts(cached.at("conflicts").get_ref<const std::string&>(), warnings);
+    };
+    std::string raw;
+    std::vector<ConflictGroup> groups;
+    try {
+        raw = Http(transport_)->Get(kOfficialConflictsUrl);
+        groups = ParseConflicts(raw, warnings);
+    } catch (const std::exception&) {
+        if ((transport_ && transport_->Cancelled()) || !fs::exists(path)) throw;
+        auto cached = read_cache();
+        warn("冲突登记暂不可用，已使用缓存。");
+        return cached;
+    }
+    try {
+        StoreLock lock(game_root_, root_);
+        AtomicWrite(path, Json{{"url", kOfficialConflictsUrl}, {"conflicts", std::move(raw)}}.dump());
+    } catch (const std::exception&) {
+        warn("冲突登记缓存写入失败。");
+    }
+    return groups;
+}
+
 std::vector<CatalogEntry> Store::ReadCatalogImpl(std::string_view https_url,
                                                  std::vector<std::string>* warnings, bool cache_only) const {
     Require(updater::IsHttpsUrl(https_url), "MOD 目录地址必须使用 HTTPS。");
     const auto warn = [&](std::string message) {
         if (warnings) warnings->push_back(std::move(message));
     };
+    // The official registry is fetched together with the official catalog so
+    // both stay in sync; other catalogs never refresh the conflict cache.
+    if (!cache_only && https_url == kOfficialCatalogUrl) {
+        try {
+            (void)ReadConflicts(warnings);
+        } catch (const std::exception& error) {
+            if (transport_ && transport_->Cancelled()) throw;
+            warn(std::string("冲突登记暂不可用：") + error.what());
+        }
+    }
     // Cache individual documents, never the merged list. A fresh registry can
     // revoke an author or narrow its prefixes even when that author is offline.
     const auto fetch = [&](const CatalogAuthor* author, CatalogResponse response) {

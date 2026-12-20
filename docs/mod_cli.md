@@ -17,14 +17,14 @@ $cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
 
 普通内容包可以直接导入。首次安装签名包时，先用 `inspect`、`source` 或 `catalog` 查看作者公钥，再用 `--trust-key <公钥>` 确认。后续安装继续校验签名和公钥。卸载前请退出游戏。卸载默认保留设置，`uninstall <ID> --purge` 同时清除设置。改包后可卸载旧包，再装回同一版本测试。
 
-`catalog` 合并原有目录条目和已登记作者的列表。个别作者来源不可用时，其他来源仍可浏览；诊断写入 stderr。若来源提供下载大小，`catalog` 和 `source` 的 JSON 条目会包含可选的 `size` 字段（ZIP 字节数）；缺失不代表大小为零。
+`catalog` 合并原有目录条目和已登记作者的列表。个别作者来源不可用时，其他来源仍可浏览；诊断写入 stderr。若来源提供下载大小，`catalog` 和 `source` 的 JSON 条目会包含可选的 `size` 字段（ZIP 字节数）；缺失不代表大小为零。`catalog` 使用官方目录地址时还会同步刷新冲突登记并缓存到 `mods/conflicts.json`；`conflicts` 单独拉取官方冲突登记并输出各组（`id`、`mods`、`reason`）。`enable` 按该缓存拒绝登记为冲突的组合并显示原因；`list --json` 的 `conflict_issue` 标出已启用但因冲突不会加载的 MOD。
 
 | 用途 | 接在游戏路径后面的命令 |
 | --- | --- |
 | 查看与安装单项 MOD | `inspect <ZIP>`、`install <ZIP>` |
 | 启停与优先级 | `enable <ID>`、`disable <ID>`、`move <ID> up`、`move <ID> down` |
 | 配置 MOD | `panel <ID>`、`settings <ID>`、`set-setting <ID> <字段> <JSON 值>`、`set-settings <ID> <JSON 文件>` |
-| 官方目录和其他来源 | `catalog [目录链接]`、`source <作者链接>`、`install-source <作者链接>`、`install-catalog <ID> [目录链接]` |
+| 官方目录和其他来源 | `catalog [目录链接]`、`conflicts`、`source <作者链接>`、`install-source <作者链接>`、`install-catalog <ID> [目录链接]` |
 | 单项更新 | `set-source <ID> <链接或 --clear>`、`check-update <ID>`、`update <ID> [指定版本]`、`rollback <ID>` |
 | 资源覆盖 | `resources [路径片段]` |
 | 准备、显示与启动 | `provision`、`display`、`monitors`、`set-display <JSON 文件>`、`install-proxy`、`launch [--wait]` |
@@ -35,7 +35,7 @@ $cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
 
 兼容旧套装时可用 `inspect-bundle <ZIP>` 和 `import-bundle <ZIP>`。确认套装中的全部作者后，`--trust` 可一次确认签名。
 
-`set-settings` 合并提供的字段。`settings` 读取包含默认值的生效配置。`resources` 显示应用依赖约束后的资源提供者。`list --json` 的 `dependency_issue` 显示未满足的依赖；有依赖时先安装并启用依赖项，再启用使用者。违反依赖约束的移动、停用和回滚会被拒绝。
+`set-settings` 合并提供的字段。`settings` 读取包含默认值的生效配置。`resources` 显示应用依赖约束后的资源提供者。`list --json` 的 `dependency_issue` 显示未满足的依赖，`conflict_issue` 显示已启用但会因冲突跳过加载的 MOD；有依赖时先安装并启用依赖项，再启用使用者。违反依赖约束的移动、停用和回滚会被拒绝。
 
 `safe-mode on` 对应关闭管理器顶部的「启用 MOD」总开关。`safe-mode off` 重新打开总开关。每个 MOD 的单独勾选保留，两种操作都在下次启动时生效。
 

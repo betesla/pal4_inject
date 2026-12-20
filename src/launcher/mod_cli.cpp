@@ -150,6 +150,9 @@ bool RunStoreCommand(mods::Store& store, const fs::path& game_root, std::string_
                 if (!mod.dependency_issue.empty()) {
                     std::cout << " dependency_issue=" << mod.dependency_issue;
                 }
+                if (!mod.conflict_issue.empty()) {
+                    std::cout << " conflict_issue=" << mod.conflict_issue;
+                }
                 std::cout << '\n';
             } else {
                 auto item = ManifestJson(mod.manifest);
@@ -158,6 +161,7 @@ bool RunStoreCommand(mods::Store& store, const fs::path& game_root, std::string_
                 item["update_source"] = mod.update_source;
                 item["error"] = mod.error;
                 item["dependency_issue"] = mod.dependency_issue;
+                item["conflict_issue"] = mod.conflict_issue;
                 result.push_back(std::move(item));
             }
         }
@@ -273,6 +277,17 @@ bool RunStoreCommand(mods::Store& store, const fs::path& game_root, std::string_
         PrintJson(result);
         return true;
     }
+    if (command == L"conflicts" && args.empty()) {
+        std::vector<std::string> warnings;
+        const auto groups = store.ReadConflicts(&warnings);
+        for (const auto& warning : warnings) std::cerr << warning << '\n';
+        Json result = Json::array();
+        for (const auto& group : groups) {
+            result.push_back(Json{{"id", group.id}, {"mods", group.mods}, {"reason", group.reason}});
+        }
+        PrintJson(result);
+        return true;
+    }
     if (command == L"source" && args.size() == 1) {
         PrintJson(CatalogJson(store.InspectSource(update::Utf8(args[0]))));
         return true;
@@ -383,7 +398,7 @@ void PrintModCliUsage() {
         << "           uninstall <id> [--purge] | enable <id> | disable <id> | move <id> up|down\n"
         << "Settings:  panel <id> | settings <id> | set-settings <id> <json-file>\n"
         << "           set-setting <id> <field> <json-value>\n"
-        << "Sources:   catalog [url] | source <url>\n"
+        << "Sources:   catalog [url] | conflicts | source <url>\n"
         << "           install-source <url> [--trust|--trust-key <key>]\n"
         << "           install-catalog <id> [url] [--trust|--trust-key <key>]\n"
         << "           set-source <id> <url|--clear> | check-update <id>\n"
