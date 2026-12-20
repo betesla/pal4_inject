@@ -1,4 +1,5 @@
 #include "game_config.h"
+#include "hd_resolution.h"
 #include "pal4inject/display_scaling.h"
 #include "pal4inject/dpi_override.h"
 #include "pal4inject/host_display_settings.h"
@@ -263,10 +264,57 @@ void Run() {
 
 }
 
+void TestHdResolution() {
+    LauncherUiState state;
+    auto& display = state.display;
+    display.width = 1024;
+    display.height = 768;
+    constexpr auto hd = "aither.widescreen_hd_redrawn";
+    Check(NeedsHdResolutionPrompt(hd, display), "HD needs a prompt at 4:3");
+    Check(NeedsHdResolutionPrompt("aither.widescreen_hd_frame_test", display), "HD frame test missing");
+    Check(NeedsHdResolutionPrompt("aither.widescreen_hd_2k", display), "HD 2K missing");
+    Check(!NeedsHdResolutionPrompt("aither.widescreen", display) &&
+          !NeedsHdResolutionPrompt("aither.widescreen_hd_other", display) &&
+          !NeedsHdResolutionPrompt("", display), "non-HD operations should never prompt");
+    const auto original = display;
+    MonitorDisplayInfo secondary;
+    secondary.device_name = "secondary";
+    secondary.desktop_width = 1920;
+    state.monitors.push_back(secondary);
+    Check(!SetPrimaryHdResolution(state) && display == original, "no primary should preserve dimensions");
+
+    MonitorDisplayInfo primary;
+    primary.primary = true;
+    primary.device_name = "primary";
+    primary.desktop_width = 2560;
+    primary.desktop_height = 1600;
+    primary.scale_percent = 150;
+    primary.resolutions.push_back({2560, 1440});
+    state.monitors.push_back(primary);
+    state.show_custom_resolution = true;
+    Check(SetPrimaryHdResolution(state) && display.width == 2560 && display.height == 1440 &&
+          !state.show_custom_resolution && !NeedsHdResolutionPrompt(hd, display),
+          "use primary physical width and a listed 16:9 mode");
+    state.host_display.borderless = true;
+    state.host_display.monitor = secondary.device_name;
+    state.monitors.back().desktop_width = 1366;
+    Check(SetPrimaryHdResolution(state) && display.width == 1366 && display.height == 768 &&
+          state.show_custom_resolution && !NeedsHdResolutionPrompt(hd, display),
+          "rounded 1366x768 should work even on a secondary output");
+    Check(state.host_display.borderless && state.host_display.monitor == secondary.device_name,
+          "the output monitor and mode must not change");
+    display.width = 1920;
+    display.height = 1081;
+    Check(NeedsHdResolutionPrompt(hd, display), "honor the HD mod's aspect tolerance");
+    display.height = 1080;
+    Check(!NeedsHdResolutionPrompt(hd, display), "no prompt at 16:9");
+}
+
 }  // namespace
 
 int main() {
     try {
+        TestHdResolution();
         Run();
         std::cout << "game config tests passed\n";
         return 0;

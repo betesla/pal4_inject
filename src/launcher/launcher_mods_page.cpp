@@ -1,4 +1,5 @@
 #include "launcher_mods_page.h"
+#include "hd_resolution.h"
 #include "catalog_groups.h"
 #include "mod_feed_refresh.h"
 #include "bundled_mods.h"
@@ -136,6 +137,7 @@ struct JobResult {
     std::string message;
     std::string error;
     std::string enable_after_install;
+    std::string enabled_id;
     bool recheck_updates = false;
 };
 
@@ -214,6 +216,7 @@ struct ModsPage {
     std::string reveal_catalog_id;
     bool request_official_catalog = false;
     std::string pending_enable;
+    bool request_hd_resolution = false;
     std::optional<PendingConfirm> confirm;
     OfficialCatalog official;
     ModFeedRefresh feeds{[](const CatalogEntry& entry) {
@@ -438,20 +441,22 @@ void BeginTransferJob(ModsPage& page, ImGuiID anchor, const char* message, Actio
 }
 
 template<class Action>
-void Perform(ModsPage& page, Action action, std::string success, bool recheck_updates = false) {
+void Perform(ModsPage& page, Action action, std::string success, bool recheck_updates = false,
+             std::string enabled_id = {}) {
     BeginJob(page, JobKind::operation, "正在保存 MOD 更改…",
         [action = std::move(action), profile = page.game->profile,
-         success = std::move(success), recheck_updates](Store& store) {
+         success = std::move(success), recheck_updates, enabled_id = std::move(enabled_id)](Store& store) {
             action(store);
             JobResult result;
             result.local = ReadLocalMods(store, profile);
             result.message = success;
             result.recheck_updates = recheck_updates;
+            result.enabled_id = enabled_id;
             return result;
         });
 }
 
-void CollectJob(ModsPage& page, std::filesystem::path& target) {
+void CollectJob(ModsPage& page, std::filesystem::path& target, const GameDisplayConfig& display) {
     if (!page.job.valid() || page.job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
         return;
     }
@@ -540,6 +545,10 @@ void CollectJob(ModsPage& page, std::filesystem::path& target) {
     if (!result.enable_after_install.empty()) {
         page.pending_enable = std::move(result.enable_after_install);
         if (page.install_feedback && page.install_feedback->anchor == 0) page.install_feedback.reset();
+    }
+    if (NeedsHdResolutionPrompt(result.enabled_id, display)) {
+        AskConfirm(page, "高清化 MOD 分辨率设置", "需要将分辨率设置为16：9比例才能生效，是否跳转？",
+            [](ModsPage& page) { page.request_hd_resolution = true; }, {}, "是", "否");
     }
 }
 
@@ -1816,20 +1825,21 @@ void RequestEnableMod(ModsPage& page, std::string mod_id, bool dependencies_just
         success += "」";
     }
     success += "，下一次启动生效";
+    auto enable = [mod_id, success = std::move(success)](ModsPage& page) {
+        Perform(page, [mod_id](Store& store) { store.EnableWithPlan(mod_id); }, success, false, mod_id);
+    };
     if (!prompt.empty()) {
         prompt += "\n这些变更从下一次启动游戏生效。\n\n确认继续吗？";
         AskConfirm(page, plan.disable.empty() ? "确认同时启用依赖" : "确认启用所选的 MOD",
             std::move(prompt),
-            [mod_id, success = std::move(success)](ModsPage& page) {
-                Perform(page, [mod_id](Store& store) { store.EnableWithPlan(mod_id); }, success);
-            },
+            std::move(enable),
             [dependencies_just_installed](ModsPage& page) {
                 page.message = dependencies_just_installed
                     ? "已取消启用；已下载的依赖会保留，可在「已安装」中手动启用。"
                     : "已取消启用，当前 MOD 保持不变。";
             });
     } else {
-        Perform(page, [mod_id](Store& store) { store.EnableWithPlan(mod_id); }, std::move(success));
+        enable(page);
     }
 }
 
@@ -2092,14 +2102,14 @@ void ReleaseModSupportWindow() {
     ModPageState().support_window.reset();
 }
 
-void DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog) {
+bool DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog, const GameDisplayConfig& display) {
     auto& page = ModPageState();
     if (page.request_official_catalog) {
         page.request_official_catalog = false;
         open_official_catalog = true;
     }
     try {
-        CollectJob(page, game_exe);
+        CollectJob(page, game_exe, display);
         page.feeds.Poll(page.installed, page.updates);
         if (!page.pending_enable.empty() && !page.job.valid()) {
             auto id = std::exchange(page.pending_enable, std::string{});
@@ -2139,19 +2149,19 @@ void DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog) 
         }
         if (page.executable.empty()) {
             ImGui::TextWrapped("%s", page.message.empty() ? "请选择含 gamedata 的原版游戏目录。" : page.message.c_str());
-            return;
+            return false;
         }
         if (!page.game) {
             if (!page.message.empty()) ImGui::TextWrapped("%s", page.message.c_str());
             if (!page.job.valid() && ImGui::Button("重试读取 MOD")) ReadGame(page);
-            return;
+            return false;
         }
         if (!page.game->profile) {
             ImGui::TextWrapped("%s", page.game->found
                 ? "游戏程序的文件指纹与原版 RW 1.1 不符。请选择该版本的游戏程序。"
                 : "请选择存在的原版 RW 1.1 游戏程序。");
             if (!page.message.empty()) ImGui::TextWrapped("%s", page.message.c_str());
-            return;
+            return false;
         }
         DrawInstallActions(page);
         if (!page.message.empty()) ImGui::TextWrapped("%s", page.message.c_str());
@@ -2187,6 +2197,7 @@ void DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog) 
     } catch (const std::exception& error) {
         ImGui::TextWrapped("%s", error.what());
     }
+    return std::exchange(page.request_hd_resolution, false);
 }
 
 }  // namespace pal4::inject::launcher

@@ -278,7 +278,7 @@ bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options, LauncherStar
     pal4::inject::DpiAwarenessMode dpi_mode = pal4::inject::DpiAwarenessMode::unknown;
     std::string dpi_error;
     pal4::inject::ApplyProcessDpiAwareness(&dpi_mode, &dpi_error);
-    state.monitors = EnumerateMonitorDisplays();
+    RefreshLauncherMonitors(state);
     if (pal4::mods::HasGameResources(state.manager_directory)) {
         SelectLauncherGame(&state, DefaultGameExecutable(state.manager_directory));
     }
@@ -344,6 +344,10 @@ bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options, LauncherStar
 }
 
 }  // namespace
+
+void pal4::inject::launcher::RefreshLauncherMonitors(LauncherUiState& state) {
+    state.monitors = EnumerateMonitorDisplays();
+}
 
 int main(int argc, char** argv) {
     pal4::inject::LaunchOptions options;
