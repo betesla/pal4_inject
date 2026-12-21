@@ -6,7 +6,7 @@
 #include <system_error>
 #include <stdexcept>
 
-#include "../launcher/update_client.h"
+#include "../launcher/update_manifest.h"
 #include "pal4inject/runtime_paths.h"
 
 namespace pal4::mods {
@@ -14,8 +14,7 @@ namespace fs = std::filesystem;
 namespace updater = pal4::inject::update;
 
 namespace {
-constexpr GameProfile kOriginalGameProfile{"pal4_rw_11", "PAL4 RW 1.1",
-    "9b7f7824b47cb6a06893a544323bb4f9692a79321a052aeabb341ce4035f88c3"};
+constexpr GameProfile kOriginalGameProfile{"pal4_rw_11", "PAL4 RW 1.1", kOriginalGameSha256};
 constexpr std::array kVerifiedProfiles{
     kOriginalGameProfile,
 };
@@ -25,12 +24,7 @@ constexpr GameProfile kLaaProfile{kOriginalGameProfile.id, "PAL4 RW 1.1 LAA",
     "cb43d617bbb473b0fbfd67acbb7067a74004109adc6ca3388b93af4f16e04858", true};
 constexpr wchar_t kLaaName[] = L"PAL4-LAA.exe";
 
-constexpr char kGameExecutableUrl[] =
-    "https://gitee.com/betesla/pal4_originalexe/releases/download/rw-1.1/PAL4.exe";
-constexpr std::uint64_t kGameExecutableSize = 5406720;
-
-// Stage beside the target so the only write to PAL4.exe is a same-volume,
-// no-replace rename. GetTempFileNameW reserves the temporary name exclusively.
+// Exclusively reserve a sibling temporary file for the optional LAA copy.
 class TemporaryExecutable {
 public:
     explicit TemporaryExecutable(const fs::path& parent) {
@@ -44,17 +38,6 @@ public:
 
     wchar_t path[MAX_PATH]{};
 };
-
-void DownloadGameExecutable(const fs::path& executable) {
-    try {
-        auto transport = updater::MakeHttpTransport();
-        transport->Download(kGameExecutableUrl, executable, kGameExecutableSize, [](std::uint64_t) {});
-        updater::VerifyFile(executable, kGameExecutableSize, kOriginalGameProfile.sha256);
-    } catch (const std::exception& problem) {
-        throw std::runtime_error("从 Gitee 获取原版 PAL4.exe 失败：" + std::string(problem.what()) +
-            "可以重试，或手动放回原版 RW 1.1 的 PAL4.exe。");
-    }
-}
 
 std::string ReadProxyOwnershipHash(const fs::path& marker) {
     std::ifstream in(marker);
@@ -79,31 +62,6 @@ void PlaceFile(const fs::path& source, const fs::path& target, bool replace) {
         fs::remove(temporary, ignored);
         throw std::system_error(static_cast<int>(code), std::system_category(), "Install PAL4Plus file");
     }
-}
-
-void PlaceMissingExecutable(const fs::path& legacy_source, const fs::path& target) {
-    const TemporaryExecutable temporary(target.parent_path());
-    if (fs::symlink_status(legacy_source).type() == fs::file_type::not_found) {
-        DownloadGameExecutable(temporary.path);
-    } else {
-        if (!fs::is_regular_file(legacy_source)) {
-            throw std::runtime_error("启动器旁旧版附带的 PAL4.exe 不是有效文件。");
-        }
-        fs::copy_file(legacy_source, temporary.path, fs::copy_options::overwrite_existing);
-        if (!IdentifyGame(temporary.path)) {
-            throw std::runtime_error("启动器旁旧版附带的 PAL4.exe 未通过原版 RW 1.1 指纹校验，未安装。");
-        }
-    }
-    if (MoveFileExW(temporary.path, target.c_str(), MOVEFILE_WRITE_THROUGH)) return;
-
-    const auto code = GetLastError();
-    // Another installer may have placed the same verified file while we copied it.
-    if (IdentifyGame(target)) return;
-    if (fs::symlink_status(target).type() != fs::file_type::not_found) {
-        throw std::runtime_error("游戏目录中已有不同的 PAL4.exe，已保留原文件。");
-    }
-    throw std::runtime_error("无法补装 PAL4.exe，请检查游戏目录写入权限（Windows 错误 " +
-        std::to_string(code) + "）。");
 }
 
 void InstallProxyFiles(const fs::path& source, const fs::path& payload, const fs::path& game,
@@ -140,7 +98,9 @@ void InstallProxyFiles(const fs::path& source, const fs::path& payload, const fs
 
 const GameProfile* IdentifyGame(const fs::path& executable) noexcept {
     try {
-        const auto hash = pal4::inject::update::Sha256(executable);
+        if (CompareStringOrdinal(executable.filename().c_str(), -1, L"PAL4.exe", -1, TRUE) != CSTR_EQUAL ||
+            fs::symlink_status(executable).type() != fs::file_type::regular) return nullptr;
+        const auto hash = updater::Sha256(executable);
         for (const auto& profile : kVerifiedProfiles) {
             if (hash == profile.sha256) {
                 return &profile;
@@ -170,7 +130,7 @@ fs::path LaunchExecutable(const fs::path& original, bool laa) {
         // Read the verified build into memory. Never open the source or a pre-existing
         // destination for writing, even when another launcher starts concurrently.
         std::ifstream input(original, std::ios::binary);
-        std::string image(kGameExecutableSize, 0);
+        std::string image(kOriginalGameSize, 0);
         if (!input.read(image.data(), image.size()))
             throw std::runtime_error("无法读取原版游戏程序。");
         // The allowlisted RW 1.1 PE header begins at 0x150.
@@ -190,48 +150,13 @@ fs::path LaunchExecutable(const fs::path& original, bool laa) {
     return target;
 }
 
-bool HasGameResources(const fs::path& directory) {
-    std::error_code error;
-    const auto resources = directory / "gamedata";
-    return fs::is_regular_file(resources / "ui.cpk", error) &&
-           fs::is_regular_file(resources / "script.cpk", error);
-}
-
-bool PrepareGameExecutable(const fs::path& executable, const fs::path& payload_root, std::string& error) {
-    try {
-        if (executable.empty()) throw std::runtime_error("请选择原版游戏目录。");
-        const auto target = fs::absolute(executable).lexically_normal();
-        if (!IdentifyGame(target)) {
-            if (fs::symlink_status(target).type() != fs::file_type::not_found) {
-                throw std::runtime_error("现有游戏程序与原版 RW 1.1 指纹不符，已保留原文件。");
-            }
-            if (CompareStringOrdinal(target.filename().c_str(), -1, L"PAL4.exe", -1, TRUE) != CSTR_EQUAL) {
-                throw std::runtime_error("只可补装缺少的 PAL4.exe，不会修改 launch.exe 或其他程序。");
-            }
-            if (!HasGameResources(target.parent_path())) {
-                throw std::runtime_error("目录中缺少原版游戏资源，请选择实际游戏目录，而不是宿主包的解压目录。");
-            }
-            PlaceMissingExecutable(payload_root / "PAL4.exe", target);
-        }
-        error.clear();
-        return true;
-    } catch (const std::exception& problem) {
-        error = problem.what();
-        return false;
-    }
-}
-
 namespace {
 
 bool ProvisionProxy(const fs::path& executable, const fs::path& payload_root,
                     std::string& error, bool keep_installed_host) {
     try {
-        if (keep_installed_host) {
-            if (!IdentifyGame(executable)) {
-                throw std::runtime_error("This game executable does not have a verified PAL4 profile.");
-            }
-        } else if (!PrepareGameExecutable(executable, payload_root, error)) {
-            return false;
+        if (!IdentifyGame(executable)) {
+            throw std::runtime_error("请使用安装器安装或修复已验证的 PAL4.exe。");
         }
         const auto game_root = fs::canonical(executable).parent_path();
         const auto installed = game_root / "d3d9.dll";

@@ -1,9 +1,23 @@
 # PAL4Plus（P4P）
 
-PAL4Plus 是《仙剑奇侠传四》的 MOD 宿主和管理器，支持 SHA-256 为 `9b7f7824b47cb6a06893a544323bb4f9692a79321a052aeabb341ce4035f88c3` 的 RW 1.1 `PAL4.exe`。新版宿主只提供一个宿主安装包，不内置 `PAL4.exe`、游戏资源或 MOD。程序缺失时可从 [Gitee 独立发行](https://gitee.com/betesla/pal4_originalexe/releases/tag/rw-1.1)补装，MOD 从目录联网安装。
+PAL4Plus 是《仙剑奇侠传四》的 MOD 宿主和管理器。请先通过正版平台安装游戏。
+
+## 安装 PAL4Mods 0.3.21
+
+**[Gitee 下载](https://gitee.com/betesla/pal4_inject/releases/tag/v0.3.21) · [GitHub 下载](https://github.com/betesla/pal4_inject/releases/tag/v0.3.21)** — 首次安装或完整迁移只下载 `PAL4Mods_Setup_v0.3.21.exe`。
+
+1. 退出游戏和管理器，运行安装器。选择 Steam、方块、WeGame 检测结果，或手动选择包含 `gamedata` 的游戏根目录。
+2. 查看 CPK 校验结果。如有异常，建议先[按平台修复](docs/mod_host.md#安装)并复检，也可明确接受崩溃风险后继续。安装器不修改 CPK。
+3. 确认安装。安装器备份已有程序，联网下载并校验 RW 1.1 的 `PAL4.exe`。安装后从游戏目录运行 `PAL4Mods.exe`，在「官方目录」下载 MOD。
+4. 卸载时退出游戏和管理器，运行游戏目录中的 `Uninstall-PAL4Mods.exe`。请保留 `mods/.pal4mods-setup/original` 中的备份。
+
+**已有用户：** 已在游戏目录使用受支持的 `PAL4.exe` 时，可在管理器内更新宿主。自动更新不会补建首次备份和卸载器。需要完整安装流程请使用安装器；宿主 ZIP 和 `update.json` 是自动更新附件。
+
+## 文档
 
 - [安装、打包及发行版验收](docs/mod_host.md)
 - [MOD 作者手册](docs/mod_author_guide.md) · [作者 Skill](sdk/skills/pal4-mod-author/SKILL.md) · 作者入驻或迁移：[Gitee（入驻表单）](https://gitee.com/betesla/pal4_inject/issues/new?template=mod-submission.yml) / [GitHub（入驻表单）](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml)（任选其一）
+- [v0.3.21 发布说明](docs/release_notes_v0.3.21.md)
 - [v0.3.20 发布说明](docs/release_notes_v0.3.20.md)
 - [v0.3.19 发布说明](docs/release_notes_v0.3.19.md)
 - [v0.3.18 发布说明](docs/release_notes_v0.3.18.md)

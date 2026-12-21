@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.19)
-project(pal4_inject VERSION 0.3.20 LANGUAGES CXX)
+project(pal4_inject VERSION 0.3.21 LANGUAGES CXX)
 
 # Public branding is separate from stable internal target, payload, config, and IPC names.
 set(PAL4PLUS_LAUNCHER_BASENAME "PAL4Mods")
@@ -224,6 +224,7 @@ target_link_libraries(pal4_inject_runtime_core PRIVATE pal4_mod_services)
 add_library(pal4_launcher_cli STATIC
     src/launcher/bundled_mods.cpp
     src/launcher/game_config.cpp
+    src/launcher/game_detection.cpp
     src/launcher/game_directory.cpp
     src/launcher/host_cli.cpp
     src/launcher/mod_cli.cpp
@@ -282,8 +283,22 @@ pal4_inject_add_dev_publish(
     "cli.exe"
 )
 
+add_executable(pal4_setup WIN32
+    src/launcher/setup_main.cpp
+    src/launcher/setup_engine.cpp
+    src/launcher/setup_ui.cpp
+    src/launcher/imgui_host.cpp
+    src/launcher/launcher_resources.rc
+)
+target_link_libraries(pal4_setup PRIVATE pal4_inject_common pal4_inject_imgui
+    gdi32 comdlg32 dwmapi ole32 windowscodecs pal4_launcher_cli pal4_sdl_gamepad)
+add_dependencies(pal4_setup pal4_injector_launcher pal4_inject_cli pal4_mod_host pal4_d3d9_proxy)
+
 if(PAL4_INJECT_BUILD_TESTS)
     enable_testing()
+    add_executable(pal4_game_detection_tests tests/game_detection_tests.cpp)
+    target_link_libraries(pal4_game_detection_tests PRIVATE pal4_launcher_cli)
+    add_test(NAME pal4_game_detection_tests COMMAND pal4_game_detection_tests)
     add_executable(pal4_database_merge_tests tests/database_merge_tests.cpp)
     target_link_libraries(pal4_database_merge_tests PRIVATE pal4_inject_common)
     add_test(NAME pal4_database_merge_tests COMMAND pal4_database_merge_tests)
@@ -342,6 +357,9 @@ if(PAL4_INJECT_BUILD_TESTS)
 endif()
 
 foreach(target
+    pal4_setup
+    pal4_game_detection_tests
+    pal4_mod_store_tests
     pal4_mod_host
     pal4_d3d9_proxy
     pal4_mod_services

@@ -50,7 +50,10 @@ void StartHostOnce() noexcept {
             if (!count || count >= std::size(path) || !SystemD3d9()) {
                 return;
             }
-            const auto root = std::filesystem::path(std::wstring_view(path, count)).parent_path();
+            const std::filesystem::path executable(std::wstring_view(path, count));
+            const auto leaf = executable.filename();
+            if (_wcsicmp(leaf.c_str(), L"PAL4.exe") && _wcsicmp(leaf.c_str(), L"PAL4-LAA.exe")) return;
+            const auto root = executable.parent_path();
             const auto dll = root / pal4::inject::kModDataDirectoryName / L"modhost.dll";
             const auto host = LoadLibraryExW(dll.c_str(), nullptr,
                 LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);

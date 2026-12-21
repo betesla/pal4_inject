@@ -39,7 +39,6 @@ enum class LauncherStartPage { game, installed_mods, official_catalog, developme
 
 struct LauncherUiState {
     std::filesystem::path game_exe;
-    std::filesystem::path runtime_dll;
     std::filesystem::path config_path;
     std::filesystem::path manager_directory;
     GameDisplayConfig display;
@@ -55,11 +54,8 @@ struct LauncherUiState {
 void RefreshLauncherMonitors(LauncherUiState& state);
 bool SaveLauncherDisplaySettings(const LauncherUiState& state, std::wstring* error);
 
-using SelectGameCallback = void (*)(LauncherUiState*, const std::filesystem::path&);
-
 bool RunLauncherUi(
     LauncherUiState* state,
-    SelectGameCallback select_game,
     std::wstring* error);
 
 }  // namespace pal4::inject::launcher

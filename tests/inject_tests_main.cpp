@@ -2231,21 +2231,18 @@ void TestLauncherNaming() {
     std::filesystem::path exe_path;
     std::filesystem::path workdir;
     std::string error;
+    assert(!pal4::inject::ResolveLaunchPaths(options, &exe_path, &workdir, &error));
+    options.executable_path = launch_exe;
+    assert(!pal4::inject::ResolveLaunchPaths(options, &exe_path, &workdir, &error));
+    options.executable_path.clear();
+    const auto game_exe = fixture_root / "PAL4.exe";
+    std::ofstream(game_exe, std::ios::binary) << "stub";
     assert(pal4::inject::ResolveLaunchPaths(options, &exe_path, &workdir, &error));
-    assert(exe_path == launch_exe);
-    assert(workdir == fixture_root);
-
-    const auto direct_exe = fixture_root / "direct.exe";
-    {
-        std::ofstream output(direct_exe, std::ios::binary | std::ios::trunc);
-        output << "stub";
-    }
-    options = {};
-    options.executable_path = direct_exe;
+    assert(exe_path == game_exe && workdir == fixture_root);
+    options.executable_path = game_exe;
     assert(pal4::inject::ResolveLaunchPaths(options, &exe_path, &workdir, &error));
-    assert(exe_path == direct_exe);
-    assert(workdir == direct_exe.parent_path());
-    std::filesystem::remove(direct_exe);
+    assert(exe_path == game_exe && workdir == fixture_root);
+    std::filesystem::remove(game_exe);
     std::filesystem::remove(launch_exe);
     std::filesystem::remove(fixture_root);
 }

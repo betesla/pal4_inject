@@ -469,7 +469,7 @@ bool InstallMilesAudioOverlay(std::string* const error) {
     }
 
     PatchOutcome outcome;
-    // DllMain 起的 bootstrap 线程可能早于加载器绑定完 launch.exe 的导入表，
+    // DllMain 起的 bootstrap 线程可能早于加载器绑定完 PAL4.exe 的导入表，
     // 所以对「还没绑定」这种情况短暂重试，而不是直接放弃。
     constexpr int kMaxAttempts = 200;
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {

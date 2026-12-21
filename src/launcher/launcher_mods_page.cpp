@@ -4,7 +4,7 @@
 #include "mod_feed_refresh.h"
 #include "bundled_mods.h"
 #include "imgui_host.h"
-#include "transfer_control.h"
+#include "mod_batch.h"
 #include "pal4inject/runtime_paths.h"
 
 #include <algorithm>
@@ -24,14 +24,13 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include <windows.h>
 #include <commdlg.h>
-#include <shobjidl.h>
-#include <wrl/client.h>
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -121,10 +120,9 @@ struct InstallReview {
     const char* success;
 };
 
-enum class JobKind { operation, select_game, initialize, official_catalog, host_status, settings };
+enum class JobKind { operation, initialize, official_catalog, host_status, settings };
 
 struct JobResult {
-    std::filesystem::path selected_executable;
     std::optional<std::vector<CatalogEntry>> preview;
     std::optional<std::vector<CatalogEntry>> catalog;
     std::vector<std::string> catalog_warnings;
@@ -133,7 +131,7 @@ struct JobResult {
     std::optional<GameFile> game;
     std::optional<HostStatus> status;
     std::optional<InstallReview> review;
-    std::string erase_update;
+    std::vector<std::string> erase_updates;
     std::string message;
     std::string error;
     std::string enable_after_install;
@@ -172,16 +170,13 @@ struct TransferStatus {
     std::size_t item_count = 0;
 };
 
-struct CatalogBatchItem {
-    CatalogEntry entry;
-    bool trust_new_key = false;
-};
+enum class BatchKind { none, install, update };
 
 struct TransferState {
     std::mutex mutex;
     std::optional<TransferStatus> status;
     std::shared_ptr<TransferControl> control;
-    bool batch = false;
+    BatchKind batch = BatchKind::none;
 };
 
 struct InstallFeedback {
@@ -264,29 +259,6 @@ std::filesystem::path BrowseFile(const wchar_t* filter) {
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     return GetOpenFileNameW(&dialog) ? std::filesystem::path(selected.data())
                                     : std::filesystem::path();
-}
-
-std::filesystem::path BrowseGameDirectory() {
-    const auto apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    if (FAILED(apartment)) throw std::runtime_error("无法打开游戏目录选择窗口。");
-    struct ComScope { ~ComScope() { CoUninitialize(); } } com_scope;
-    Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
-    if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER,
-                                IID_PPV_ARGS(dialog.GetAddressOf())))) {
-        throw std::runtime_error("无法打开游戏目录选择窗口。");
-    }
-    dialog->SetTitle(L"选择原版游戏目录");
-    dialog->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
-    const auto result = dialog->Show(GetActiveWindow());
-    if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return {};
-    Microsoft::WRL::ComPtr<IShellItem> selected;
-    PWSTR path = nullptr;
-    if (FAILED(result) || FAILED(dialog->GetResult(selected.GetAddressOf())) ||
-        FAILED(selected->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
-        throw std::runtime_error("无法读取选中的游戏目录。");
-    }
-    const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> owner(path, CoTaskMemFree);
-    return path;
 }
 
 std::filesystem::path BrowseZip() {
@@ -456,7 +428,7 @@ void Perform(ModsPage& page, Action action, std::string success, bool recheck_up
         });
 }
 
-void CollectJob(ModsPage& page, std::filesystem::path& target, const GameDisplayConfig& display) {
+void CollectJob(ModsPage& page, const std::filesystem::path& target, const GameDisplayConfig& display) {
     if (!page.job.valid() || page.job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
         return;
     }
@@ -490,11 +462,6 @@ void CollectJob(ModsPage& page, std::filesystem::path& target, const GameDisplay
         message = std::move(result.error);
         return;
     }
-    if (page.job_kind == JobKind::select_game) {
-        target = std::move(result.selected_executable);
-        page.message.clear();
-        return;
-    }
     if (result.game) page.game = result.game;
     if (result.status) page.status = std::move(*result.status);
     if (result.local) {
@@ -503,7 +470,7 @@ void CollectJob(ModsPage& page, std::filesystem::path& target, const GameDisplay
         page.edit_id.clear();
     }
     if (result.preview) page.official.entries = std::move(result.preview);
-    if (!result.erase_update.empty()) page.updates.erase(result.erase_update);
+    for (const auto& id : result.erase_updates) page.updates.erase(id);
     if (result.catalog) {
         page.catalog = std::move(*result.catalog);
         page.catalog_warnings = std::move(result.catalog_warnings);
@@ -550,20 +517,6 @@ void CollectJob(ModsPage& page, std::filesystem::path& target, const GameDisplay
         AskConfirm(page, "高清化 MOD 分辨率设置", "需要将分辨率设置为16：9比例才能生效，是否跳转？",
             [](ModsPage& page) { page.request_hd_resolution = true; }, {}, "是", "否");
     }
-}
-
-void SelectGameDirectory(ModsPage& page, const std::filesystem::path& directory) {
-    StartJob(page, JobKind::select_game, "正在核对原版游戏目录，必要时补装 PAL4.exe…", [directory] {
-        JobResult result;
-        if (!pal4::mods::HasGameResources(directory)) {
-            throw std::runtime_error("这里没有原版游戏资源。请选择含 gamedata 的实际游戏目录。");
-        }
-        const auto executable = directory / "PAL4.exe";
-        if (pal4::mods::PrepareGameExecutable(executable, ManagerFolder(), result.error)) {
-            result.selected_executable = executable;
-        }
-        return result;
-    });
 }
 
 void CheckUpdates(ModsPage& page) {
@@ -840,15 +793,16 @@ void DrawTransferButtons(TransferState& state) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("暂停下载；继续时从已下载的部分恢复");
     }
     ImGui::SameLine();
-    if (state.batch) {
+    if (state.batch != BatchKind::none) {
         if (ImGui::SmallButton("跳过这个")) control.Skip();
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("放弃当前 MOD，继续安装后面的 MOD");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("跳过当前 MOD，继续处理下一项");
         ImGui::SameLine();
     }
     if (ImGui::SmallButton("取消")) control.Cancel();
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip(state.batch ? "停止批量安装，已经装好的 MOD 会保留"
-                                     : "取消这次安装，不保留未完成的部分");
+        ImGui::SetTooltip(state.batch == BatchKind::update ? "停止批量更新，已更新的 MOD 会保留" :
+                          state.batch == BatchKind::install ? "停止批量安装，已经装好的 MOD 会保留" :
+                          "取消这次安装，不保留未完成的部分");
     }
     ImGui::PopID();
 }
@@ -868,7 +822,7 @@ void DrawInstallFeedback(ModsPage& page, ImGuiID anchor) {
         return;
     }
     if (transfer->item_count > 0 && !transfer->item.empty()) {
-        ImGui::TextWrapped("正在安装 %zu/%zu：%s",
+        ImGui::TextWrapped(state->batch == BatchKind::update ? "正在更新 %zu/%zu：%s" : "正在安装 %zu/%zu：%s",
             transfer->item_index, transfer->item_count, transfer->item.c_str());
     }
 
@@ -901,7 +855,10 @@ void DrawInstallFeedback(ModsPage& page, ImGuiID anchor) {
             break;
         }
     }
-    if (state && state->control) DrawTransferButtons(*state);
+    // Once promotion starts a skip could only affect the next MOD.
+    // Pausing during extraction can park the worker at the final checkpoint.
+    if (state && state->control && (paused || transfer->phase != Store::TransferPhase::installing))
+        DrawTransferButtons(*state);
 }
 
 void DrawFileSize(std::optional<std::uint64_t> bytes) {
@@ -1030,76 +987,46 @@ bool IsCatalogEntryInstalled(const ModsPage& page, const CatalogEntry& entry) {
     return installed != page.installed.cend() && installed->error.empty();
 }
 
-std::string BatchInstallMessage(std::size_t installed, std::size_t skipped, std::size_t remaining,
-                                bool cancelled, const std::vector<std::string>& failures) {
+std::string BatchMessage(const ModBatchResult& result, bool updating) {
+    const std::string verb = updating ? "更新" : "安装";
     std::string message;
-    if (cancelled) {
-        message = "已取消批量安装：已安装 " + std::to_string(installed) + " 个";
-        if (skipped) message += "，跳过 " + std::to_string(skipped) + " 个";
-        if (!failures.empty()) message += "，" + std::to_string(failures.size()) + " 个安装失败";
-        if (remaining) message += "，剩余 " + std::to_string(remaining) + " 个未安装";
-        message += "。";
-    } else {
-        message = "已安装 " + std::to_string(installed) + " 个 MOD";
-        if (skipped) message += "，跳过 " + std::to_string(skipped) + " 个";
-        if (!failures.empty()) message += "，" + std::to_string(failures.size()) + " 个安装失败";
-        message += "。";
+    if (result.cancelled) message = "已取消批量" + verb + "：";
+    message += "已" + verb + " " + std::to_string(result.completed.size()) + " 个 MOD";
+    if (result.skipped) message += "，跳过 " + std::to_string(result.skipped) + " 个";
+    if (!result.failures.empty()) message += "，失败 " + std::to_string(result.failures.size()) + " 个";
+    if (result.remaining) message += "，剩余 " + std::to_string(result.remaining) + " 个未" + verb;
+    message += "。";
+    if (!result.completed.empty()) {
+        message += updating ? "下次启动游戏时生效。" : "已安装的 MOD 不会自动启用，请在「已安装」中按需勾选。";
     }
-    if (installed) message += "已安装的 MOD 不会自动启用，请在「已安装」中按需勾选。";
-    if (!failures.empty()) {
-        message += "\n以下 MOD 安装失败：";
-        for (const auto& failure : failures) message += "\n• " + failure;
-    }
+    for (const auto& failure : result.failures) message += "\n• " + failure;
     return message;
 }
 
-void BeginCatalogBatchInstall(ModsPage& page, ImGuiID anchor, std::vector<CatalogBatchItem> items) {
+template<class Item>
+void BeginModBatch(ModsPage& page, ImGuiID anchor, std::vector<Item> items) {
+    constexpr bool updating = std::is_same_v<Item, UpdateBatchItem>;
     auto state = std::make_shared<TransferState>();
     state->control = std::make_shared<TransferControl>();
-    state->batch = true;
-    const auto transport = std::shared_ptr<pal4::inject::update::Transport>(state->control);
-    const bool started = BeginJob(page, JobKind::operation, nullptr, transport,
+    state->batch = updating ? BatchKind::update : BatchKind::install;
+    const bool started = BeginJob(page, JobKind::operation, nullptr, state->control,
         [state, items = std::move(items), profile = page.game->profile](Store& store) {
+            auto batch = RunModBatch(items, store, *state->control,
+                [&](const std::string& name, std::size_t index, std::size_t count, Store::TransferPhase phase,
+                    std::uint64_t downloaded, std::uint64_t total) {
+                    std::scoped_lock lock(state->mutex);
+                    state->status = TransferStatus{phase, downloaded, total, name, index, count};
+                });
             JobResult result;
-            std::vector<std::string> failures;
-            std::size_t installed = 0;
-            std::size_t skipped = 0;
-            bool cancelled = false;
-            auto& control = *state->control;
-            for (std::size_t index = 0; index < items.size(); ++index) {
-                const auto& item = items[index];
-                const auto report = [&](Store::TransferPhase phase, std::uint64_t downloaded, std::uint64_t total) {
-                    {
-                        std::scoped_lock lock(state->mutex);
-                        state->status = TransferStatus{phase, downloaded, total,
-                            item.entry.name, index + 1, items.size()};
-                    }
-                    if (phase != Store::TransferPhase::downloading) control.Checkpoint();
-                };
-                try {
-                    report(Store::TransferPhase::downloading, 0, 0);
-                    control.Checkpoint();
-                    store.InstallFromCatalog(item.entry, item.trust_new_key, report);
-                    ++installed;
-                } catch (const TransferSkipped&) {
-                    ++skipped;
-                } catch (const TransferCancelled&) {
-                    cancelled = true;
-                    break;
-                } catch (const std::exception& error) {
-                    failures.push_back(item.entry.name + "：" + error.what());
-                }
-            }
             result.local = ReadLocalMods(store, profile);
-            result.recheck_updates = true;
-            const auto handled = installed + skipped + failures.size();
-            const auto remaining = items.size() > handled ? items.size() - handled : 0;
-            result.message = BatchInstallMessage(installed, skipped, remaining, cancelled, failures);
+            result.message = BatchMessage(batch, updating);
+            if constexpr (updating) result.erase_updates = std::move(batch.completed);
+            else result.recheck_updates = true;
             return result;
         });
     if (started) {
         page.transfer = std::move(state);
-        page.install_feedback = InstallFeedback{anchor, "正在准备批量安装…"};
+        page.install_feedback = InstallFeedback{anchor, updating ? "正在准备批量更新…" : "正在准备批量安装…"};
         page.message.clear();
     }
 }
@@ -1187,7 +1114,7 @@ void InstallCatalogBatch(ModsPage& page, ImGuiID anchor, const std::vector<const
     auto pending = std::make_shared<std::vector<CatalogBatchItem>>(std::move(items));
     AskConfirm(page, "确认批量安装 MOD", std::move(prompt),
         [anchor, pending](ModsPage& page) {
-            BeginCatalogBatchInstall(page, anchor, std::move(*pending));
+            BeginModBatch(page, anchor, std::move(*pending));
         },
         [](ModsPage& page) { page.message = "已取消安装"; });
 }
@@ -1445,7 +1372,7 @@ void InstallModUpdate(ModsPage& page, ImGuiID anchor, const Update& update) {
             store.InstallUpdate(next, progress);
             JobResult result;
             result.local = ReadLocalMods(store, profile);
-            result.erase_update = next.id;
+            result.erase_updates.push_back(next.id);
             result.message = "已更新，下一次启动生效";
             return result;
         });
@@ -1620,7 +1547,7 @@ void RequestUninstall(ModsPage& page, const Installed& row) {
                     store.Uninstall(id);
                     JobResult result;
                     result.local = ReadLocalMods(store, profile);
-                    result.erase_update = id;
+                    result.erase_updates.push_back(id);
                     result.message = "MOD 已卸载，设置已保留。";
                     return result;
                 });
@@ -1866,6 +1793,21 @@ void DrawInstalled(ModsPage& page) {
         DrawModSupportWindow(page);
         return;
     }
+    const auto batch_anchor = ImGui::GetID("##installed_update_all_status");
+    const bool checking = page.feeds.Checking();
+    ImGui::BeginDisabled(page.job.valid() || checking || page.updates.empty());
+    if (ImGui::SmallButton("一键更新全部")) {
+        auto items = PendingModUpdates(page.installed, page.updates);
+        if (!items.empty()) BeginModBatch(page, batch_anchor, std::move(items));
+        else CheckUpdates(page);
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        if (checking) ImGui::SetTooltip("正在检查更新，请稍候");
+        else if (page.updates.empty()) ImGui::SetTooltip("暂无可更新的 MOD，可点击上方「检查 MOD 更新」重新检查");
+        else ImGui::SetTooltip("更新已安装的 %zu 个 MOD（含未启用项），保留启用状态和设置。", page.updates.size());
+    }
+    ImGui::SameLine();
     const auto enabled_count = std::count_if(page.installed.cbegin(), page.installed.cend(),
         [](const Installed& mod) { return mod.enabled; });
     ImGui::BeginDisabled(page.job.valid() || enabled_count == 0);
@@ -1876,21 +1818,31 @@ void DrawInstalled(ModsPage& page) {
             : "取消全部 %zu 个已启用 MOD 的勾选；不会卸载 MOD，也不会删除设置", enabled_count);
     }
     ImGui::SameLine();
-    ImGui::TextDisabled("只取消启用，不卸载 MOD，不影响设置和存档");
+    ImGui::TextDisabled("禁用不会卸载 MOD，也不影响设置和存档");
+    DrawInstallFeedback(page, batch_anchor);
     DrawInstallFeedback(page, 0);
-    if (ImGui::BeginTable("installed_mods", 8, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
-        const auto& style = ImGui::GetStyle();
+    const auto& style = ImGui::GetStyle();
+    const float font_size = ImGui::GetFontSize();
+    const float row_height = ImGui::GetFrameHeight() + 2.0F * style.CellPadding.y;
+    const float full_height = row_height * static_cast<float>(page.installed.size() + 1) + style.ScrollbarSize;
+    const float table_height = std::min(full_height, std::max(ImGui::GetContentRegionAvail().y, row_height * 3.0F));
+    const auto table_flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInner |
+        ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY;
+    if (ImGui::BeginTable("installed_mods", 8, table_flags, ImVec2(0.0F, table_height))) {
+        // Let the name column grow without squeezing action buttons at high DPI.
+        const auto fixed = ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoResize;
         const float update_button_size = ImGui::GetFrameHeight();
-        const float version_width = ImGui::GetFontSize() * 4.8F +
+        const float version_width = font_size * 4.8F +
             (page.updates.empty() ? 0.0F : style.ItemInnerSpacing.x + update_button_size);
-        ImGui::TableSetupColumn("MOD", ImGuiTableColumnFlags_WidthStretch, 1.5F);
-        ImGui::TableSetupColumn("版本", ImGuiTableColumnFlags_WidthFixed, version_width);
-        ImGui::TableSetupColumn("操作", ImGuiTableColumnFlags_WidthFixed);
-        ImGui::TableSetupColumn("作者", ImGuiTableColumnFlags_WidthStretch, 1.0F);
-        ImGui::TableSetupColumn("下次启动");
-        ImGui::TableSetupColumn("上次启动");
-        ImGui::TableSetupColumn("优先级", ImGuiTableColumnFlags_WidthFixed);
-        ImGui::TableSetupColumn("大小", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 6.0F);
+        ImGui::TableSetupColumn("MOD", ImGuiTableColumnFlags_WidthFixed, font_size * 13.0F);
+        ImGui::TableSetupColumn("版本", fixed, version_width);
+        ImGui::TableSetupColumn("操作", fixed);
+        ImGui::TableSetupColumn("作者", fixed);
+        ImGui::TableSetupColumn("下次启动", fixed);
+        ImGui::TableSetupColumn("上次启动", fixed);
+        ImGui::TableSetupColumn("优先级", fixed);
+        ImGui::TableSetupColumn("大小", fixed, font_size * 6.0F);
+        ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableHeadersRow();
         for (std::size_t index = 0; index < page.installed.size(); ++index) {
             const auto& row = page.installed[index];
@@ -2110,11 +2062,20 @@ void DrawConfirmDialog(ModsPage& page) {
 
 }  // namespace
 
-void ReleaseModSupportWindow() {
-    ModPageState().support_window.reset();
+void ReleaseModsPage() {
+    auto& page = ModPageState();
+    // Closing the manager must also wake a paused worker before its future joins.
+    if (page.transfer && page.transfer->control) page.transfer->control->Cancel();
+    page.support_window.reset();
 }
 
-bool DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog, const GameDisplayConfig& display) {
+bool ModTransferRunning() {
+    const auto& page = ModPageState();
+    return page.transfer && page.job.valid() &&
+        page.job.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+}
+
+bool DrawModsPage(const std::filesystem::path& game_exe, bool& open_official_catalog, const GameDisplayConfig& display) {
     auto& page = ModPageState();
     if (page.request_official_catalog) {
         page.request_official_catalog = false;
@@ -2128,23 +2089,6 @@ bool DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog, 
             RequestEnableMod(page, std::move(id), true);
         }
         DrawGlobalModsToggle(page, game_exe);
-        ImGui::BeginDisabled(page.job.valid());
-        if (ImGui::Button("选择游戏目录")) {
-            const auto directory = BrowseGameDirectory();
-            if (!directory.empty()) SelectGameDirectory(page, directory);
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("选择游戏程序")) {
-            const auto picked = BrowseFile(L"游戏程序 (*.exe)\0*.exe\0");
-            if (!picked.empty()) {
-                if (pal4::mods::HasGameResources(picked.parent_path())) {
-                    game_exe = picked;
-                } else {
-                    page.message = "这里没有原版游戏资源。请选择实际游戏目录中的程序。";
-                }
-            }
-        }
-        ImGui::EndDisabled();
         const auto& target = game_exe;
         if (page.executable != target && !page.job.valid()) {
             auto feeds = std::move(page.feeds);
@@ -2154,13 +2098,8 @@ bool DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog, 
             page.executable = target;
             if (!target.empty()) ReadGame(page);
         }
-        if (!target.empty()) {
-            ImGui::SameLine();
-            const auto path = target.u8string();
-            ImGui::TextWrapped("%s", reinterpret_cast<const char*>(path.c_str()));
-        }
         if (page.executable.empty()) {
-            ImGui::TextWrapped("%s", page.message.empty() ? "请选择含 gamedata 的原版游戏目录。" : page.message.c_str());
+            ImGui::TextWrapped("%s", page.message.empty() ? "请使用安装器将 PAL4Mods 安装到游戏目录。" : page.message.c_str());
             return false;
         }
         if (!page.game) {
@@ -2170,8 +2109,8 @@ bool DrawModsPage(std::filesystem::path& game_exe, bool& open_official_catalog, 
         }
         if (!page.game->profile) {
             ImGui::TextWrapped("%s", page.game->found
-                ? "游戏程序的文件指纹与原版 RW 1.1 不符。请选择该版本的游戏程序。"
-                : "请选择存在的原版 RW 1.1 游戏程序。");
+                ? "游戏程序的文件指纹与原版 RW 1.1 不符，请用安装器修复。"
+                : "缺少 PAL4.exe，请用安装器修复。");
             if (!page.message.empty()) ImGui::TextWrapped("%s", page.message.c_str());
             return false;
         }

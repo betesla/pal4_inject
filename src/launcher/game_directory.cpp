@@ -26,7 +26,7 @@ constexpr DWORD kMaxManifestBytes = 8 * 1024 * 1024;
 constexpr std::wstring_view kKeptDirectories[]{L"save", L"mss", L"mods", L"gamedata"};
 constexpr std::wstring_view kKeptFiles[]{
     L"OIRAMLOOK.dll", L"Mss32.dll", L"d3d9.dll", L"CEGUIBase.dll", L"binkw32.dll",
-    L"PAL4Mods.exe", L"PAL4.exe", L"PAL4-LAA.exe", L"pal4Logfile.log", L"pal4Exception.log",
+    L"PAL4Mods.exe", L"Uninstall-PAL4Mods.exe", L"PAL4.exe", L"PAL4-LAA.exe", L"pal4Logfile.log", L"pal4Exception.log",
     L"CombatNSkill.log", L"CEGUI.log", L"pal4.set", L"config.cfg", L"config.cfg.bak",
 };
 
@@ -413,7 +413,11 @@ bool HasGameDirectoryBackup(const fs::path& executable) {
 }
 
 std::size_t RestoreGameDirectory(const fs::path& executable) {
-    const auto game = VerifiedGame(executable);
+    return RestoreSetupArchive(VerifiedGame(executable).parent_path());
+}
+
+std::size_t RestoreSetupArchive(const fs::path& root) {
+    const auto game = root / L"PAL4.exe";
     RequireStoppedGame(game);
     const auto mods_dir = game.parent_path() / L"mods";
     const auto mods_handle = OpenArchiveDirectory(mods_dir, false);

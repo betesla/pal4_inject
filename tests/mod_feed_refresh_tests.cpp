@@ -1,5 +1,6 @@
 #include "../src/launcher/catalog_groups.h"
 #include "../src/launcher/mod_feed_refresh.h"
+#include "../src/launcher/mod_batch.h"
 
 #include <algorithm>
 #include <chrono>
@@ -218,6 +219,39 @@ void TestSizedAndHiddenRowsDoNotFetch() {
     Check(calls.empty(), "catalog row with a download size or hidden row requested live feed details");
 }
 
+void TestPendingModUpdates() {
+    using pal4::inject::launcher::PendingModUpdates;
+    auto addon = Installed("test.addon");
+    addon.enabled = true;
+    addon.manifest.name = "Addon";
+    addon.manifest.dependencies.push_back({"test.base", "1.0.0"});
+    auto base = Installed("test.base");
+    auto broken = Installed("test.broken");
+    broken.error = "invalid manifest";
+    auto local = Installed("test.local");
+    local.update_source.clear();
+    const std::vector<mods::Installed> rows{addon, Installed("test.current"), broken, local, base,
+                                            Installed("test.unchecked"), Installed("test.mismatch")};
+    std::unordered_map<std::string, mods::Update> releases;
+    for (const auto& row : rows)
+        releases.emplace(row.manifest.id, mods::Update{row.manifest.id, "2.0.0"});
+    releases.erase("test.unchecked");
+    releases.at("test.current").version = "1.0.0";
+    releases.at("test.mismatch").id = "test.base";
+    releases.emplace("test.not-installed", mods::Update{"test.not-installed", "3.0.0"});
+    const auto batch = PendingModUpdates(rows, releases);
+    Check(batch.size() == 2 && batch[0].entry.id == "test.base" && batch[1].entry.id == "test.addon",
+          "update all missed a disabled dependency, changed order or accepted a stale update");
+    Check(batch[0].Name() == "test.base" && batch[1].Name() == "Addon" && rows.front().manifest.id == "test.addon",
+          "batch labels or installed priority changed");
+    releases.clear();
+    Check(PendingModUpdates(rows, releases).empty() && batch[0].entry.version == "2.0.0",
+          "update queue was not a stable snapshot");
+    base.manifest.dependencies.push_back({"test.addon", "1.0.0"});
+    for (const auto& item : batch) releases.emplace(item.entry.id, item.entry);
+    Check(PendingModUpdates({base, addon}, releases).size() == 2, "legacy cycle lost or repeated an update");
+}
+
 void TestCatalogAuthorGroups() {
     const std::vector<mods::CatalogEntry> entries = {
         {.id = "test.zulu.first", .author = "Zulu", .public_key = "key-a"},
@@ -277,6 +311,7 @@ int main() {
         TestResetDiscardsPreviousGameWork();
         TestSizedAndHiddenRowsDoNotFetch();
         TestCatalogAuthorGroups();
+        TestPendingModUpdates();
         return 0;
     } catch (const std::exception& ex) {
         std::cerr << ex.what() << '\n';

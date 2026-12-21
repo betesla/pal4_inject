@@ -228,6 +228,16 @@ function Get-ReleaseNotes {
     return "$ProductName ($ProductShortName) $Version`n`n$installGuide"
 }
 
+function Get-ReleaseAssetContentType {
+    param([string]$AssetPath)
+    switch ([IO.Path]::GetExtension($AssetPath)) {
+        '.json' { return 'application/json' }
+        '.exe'  { return 'application/octet-stream' }
+        '.zip'  { return 'application/zip' }
+        default { throw "Unsupported release asset: $AssetPath" }
+    }
+}
+
 function Send-GiteeReleaseAsset {
     param(
         [string]$UploadUri,
@@ -244,7 +254,7 @@ function Send-GiteeReleaseAsset {
             $content.Add((New-Object System.Net.Http.StringContent($AccessToken)), "access_token")
         }
         $fileContent = New-Object System.Net.Http.StreamContent($fileStream)
-        $fileContent.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse($(if ($AssetPath.EndsWith(".json")) { "application/json" } else { "application/zip" }))
+        $fileContent.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse((Get-ReleaseAssetContentType $AssetPath))
         $content.Add($fileContent, "file", (Split-Path -Leaf $AssetPath))
         $response = $client.PostAsync($UploadUri, $content).GetAwaiter().GetResult()
         $payload = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
@@ -394,7 +404,7 @@ function Publish-GitHubRelease {
             }
         }
         $uploadUri = "https://uploads.github.com/repos/$Repository/releases/$($release.id)/assets?name=$([uri]::EscapeDataString($assetName))"
-        $contentType = if ($AssetPath.EndsWith(".json")) { "application/json" } else { "application/zip" }
+        $contentType = Get-ReleaseAssetContentType $AssetPath
         $uploaded = Invoke-RestMethod -Method Post -Uri $uploadUri -Headers $headers -ContentType $contentType -InFile $AssetPath
         [PSCustomObject]@{ ReleaseUrl = $release.html_url; AssetName = $uploaded.name; AssetSize = $uploaded.size; AssetState = $uploaded.state }
     }
@@ -587,6 +597,16 @@ function Get-ModHostReleaseAssets {
     } finally {
         $archive.Dispose()
     }
+    if ([version]$Version.Substring(1) -ge [version]'0.3.21') {
+        # Publish the standalone installer first, then the ZIP and finally its update manifest.
+        $setup = Join-Path $root "PAL4Mods_Setup_$Version.exe"
+        if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) {
+            throw "Missing prepared installer: $setup"
+        }
+        Invoke-Checked -FilePath 'python' -Arguments @('-X', 'utf8', 'sdk/tools/package_setup.py',
+            '--destination', $root, '--verify') -WorkingDirectory $repoRoot
+        $setup
+    }
     $assets
 }
 
@@ -607,8 +627,11 @@ $modHostRelease = [version]($Version.Substring(1)) -ge [version]'0.3.0'
 $ReleaseTitle = if ($modHostRelease) { "PAL4Mods $Version" } else { "$ProductName ($ProductShortName) $Version" }
 $buildPath = Join-Path $repoRoot $BuildDir
 if ($modHostRelease) {
+    if (-not $ReleaseNotesPath) {
+        $ReleaseNotesPath = Join-Path $repoRoot "docs/release_notes_$Version.md"
+    }
     if (-not $PreparedPackageDirectory) {
-        throw "Build the host ZIP with scripts/package-mod-host.ps1 and pass its directory as -PreparedPackageDirectory."
+        throw "Prepare the installer and host update files as described in docs/mod_host.md and pass its directory as -PreparedPackageDirectory."
     }
     if (-not $SkipTests) {
         Invoke-Checked -FilePath "ctest" -Arguments @("-C", $Configuration, "--output-on-failure") -WorkingDirectory $buildPath

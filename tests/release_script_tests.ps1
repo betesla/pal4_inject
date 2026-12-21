@@ -7,7 +7,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile($releaseScript,
 if ($parseErrors.Count) { throw "Release script parse failed: $parseErrors" }
 
 # Import only these function definitions; never execute packaging or publishing.
-foreach ($name in @("Invoke-GitHubJson", "Assert-ReleaseNotesMatch", "Get-ReleaseNotes")) {
+foreach ($name in @("Invoke-GitHubJson", "Assert-ReleaseNotesMatch", "Get-ReleaseNotes", "Get-ReleaseAssetContentType")) {
     $definition = $ast.EndBlock.Statements | Where-Object {
         $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq $name
     }
@@ -52,5 +52,11 @@ foreach ($file in @("src/launcher/development_links.h", "README.md", "docs/mod_a
     foreach ($domain in @("gitee.com", "github.com")) {
         $url = "https://$domain/betesla/pal4_inject/issues/new?template=mod-submission.yml"
         if (-not $content.Contains($url)) { throw "Missing direct author form in ${file}: $url" }
+    }
+}
+
+foreach ($type in @{exe='application/octet-stream'; zip='application/zip'; json='application/json'}.GetEnumerator()) {
+    if ((Get-ReleaseAssetContentType "release.$($type.Key)") -ne $type.Value) {
+        throw "Incorrect upload content type for $($type.Key)"
     }
 }

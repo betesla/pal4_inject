@@ -3,20 +3,27 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <future>
 #include <iterator>
+#include <memory>
+#include <stdexcept>
 #include <numeric>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "imgui_host.h"
 #include "game_directory.h"
+#include "game_detection.h"
+
+#include <windows.h>
 #include "launcher_mods_page.h"
 #include "launcher_development_page.h"
 #include "launcher_resources.h"
@@ -146,17 +153,30 @@ void DrawFlowingBorder(ImVec2 min, ImVec2 max, bool primary, bool emphasized) {
     }
 }
 
+struct CpkCheckProgress {
+    std::atomic<std::size_t> completed{0};
+    std::atomic<std::size_t> total{0};
+    std::atomic<bool> stop{false};
+};
+
+struct GameCheck {
+    GamePlatform platform = GamePlatform::manual;
+    std::vector<CpkResult> rows;
+};
+
 struct LauncherViewState {
     LauncherUiState* launcher = nullptr;
     update::Client* updater = nullptr;
     std::future<void> cancel_update;
     std::future<std::size_t> directory_task;
-    std::filesystem::path directory_state_game;
-    std::filesystem::path directory_task_game;
     std::string directory_feedback;
+    bool directory_checked = false;
     bool directory_has_backup = false;
     bool directory_restoring = false;
-    SelectGameCallback select_game = nullptr;
+    std::future<GameCheck> cpk_task;
+    std::shared_ptr<CpkCheckProgress> cpk_progress;
+    GameCheck check;
+    std::string cpk_feedback;
     LauncherPage page = LauncherPage::game;
     LauncherNavigationRegion navigation_region =
         LauncherNavigationRegion::sidebar;
@@ -164,6 +184,10 @@ struct LauncherViewState {
     bool focus_sidebar = false;
     bool focus_content = false;
     bool keep_open = true;
+
+    ~LauncherViewState() {
+        if (cpk_progress) cpk_progress->stop.store(true);
+    }
 };
 
 LauncherPage StepLauncherPage(
@@ -305,13 +329,6 @@ std::string Utf8FromWide(const std::wstring_view text) {
 
 std::string PathText(const std::filesystem::path& path) {
     return Utf8FromWide(path.wstring());
-}
-
-void DrawPathRow(const char* const label, const std::filesystem::path& path) {
-    ImGui::TextDisabled("%s", label);
-    ImGui::SameLine(Px(105.0F));
-    const auto text = PathText(path);
-    ImGui::TextUnformatted(text.c_str());
 }
 
 struct AspectTag {
@@ -562,7 +579,7 @@ void DrawDisplaySettings(LauncherUiState* const state) {
     if (ImGui::Button("保存启动设置")) {
         std::wstring error;
         if (!pal4::mods::IdentifyGame(state->game_exe)) {
-            error = L"请选择已验证的 RW 1.1 游戏程序。";
+            error = L"游戏程序校验失败，请用安装器修复。";
         } else if (SaveLauncherDisplaySettings(*state, &error)) {
             state->display_feedback = "启动设置已保存，下次启动生效。";
         }
@@ -575,7 +592,6 @@ void DrawDisplaySettings(LauncherUiState* const state) {
 void UpdateDirectoryTask(LauncherViewState* view) {
     if (!view->directory_task.valid() ||
         view->directory_task.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-    const auto current_game = view->launcher->game_exe;
     std::string feedback;
     try {
         const auto count = view->directory_task.get();
@@ -586,16 +602,14 @@ void UpdateDirectoryTask(LauncherViewState* view) {
     } catch (const std::exception& problem) {
         feedback = problem.what();
     }
-    if (view->directory_task_game == current_game) {
-        view->directory_feedback = std::move(feedback);
-    }
-    view->directory_state_game.clear();
+    view->directory_feedback = std::move(feedback);
+    view->directory_checked = false;
 }
 
 void DrawDirectoryButton(LauncherViewState* view) {
     const auto& game = view->launcher->game_exe;
-    if (!view->directory_task.valid() && view->directory_state_game != game) {
-        view->directory_state_game = game;
+    if (!view->directory_task.valid() && !view->directory_checked) {
+        view->directory_checked = true;
         view->directory_has_backup = false;
         try {
             view->directory_has_backup = HasGameDirectoryBackup(game);
@@ -605,7 +619,6 @@ void DrawDirectoryButton(LauncherViewState* view) {
     }
     ImGui::BeginDisabled(view->directory_task.valid() || game.empty());
     if (ImGui::Button(view->directory_has_backup ? "恢复目录" : "清理目录")) {
-        view->directory_task_game = game;
         view->directory_restoring = view->directory_has_backup;
         view->directory_feedback = view->directory_restoring ? "正在恢复目录…" : "正在清理目录…";
         try {
@@ -620,25 +633,121 @@ void DrawDirectoryButton(LauncherViewState* view) {
     ImGui::EndDisabled();
 }
 
+void StartGameCheck(LauncherViewState& view) {
+    const auto directory = view.launcher->game_exe.parent_path();
+    view.cpk_feedback.clear();
+    view.check = {};
+    view.cpk_progress = std::make_shared<CpkCheckProgress>();
+    try {
+        // Capture only owned data; closing the manager need not wait for a large CPK.
+        std::packaged_task<GameCheck()> task([directory, progress = view.cpk_progress] {
+            const auto platform = InstalledPlatform(directory);
+            auto rows = CheckGameCpks(directory, [progress](std::size_t done, std::size_t total, const CpkResult&) {
+                if (progress->stop.load()) throw std::runtime_error("已停止校验。");
+                progress->total.store(total);
+                progress->completed.store(done);
+            });
+            return GameCheck{platform, std::move(rows)};
+        });
+        auto result = task.get_future();
+        std::thread(std::move(task)).detach();
+        view.cpk_task = std::move(result);
+    } catch (const std::exception& problem) {
+        view.cpk_feedback = problem.what();
+    }
+}
+
+void DrawCpkDetails(const std::vector<CpkResult>& rows) {
+    if (!ImGui::BeginTable("cpk_results", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) return;
+    ImGui::TableSetupColumn("文件");
+    ImGui::TableSetupColumn("状态", ImGuiTableColumnFlags_WidthFixed, Px(130));
+    ImGui::TableHeadersRow();
+    for (const auto& item : rows) {
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::TextUnformatted(item.name.c_str());
+        if ((!item.expected_sha256.empty() || !item.actual_sha256.empty()) && ImGui::BeginItemTooltip()) {
+            if (!item.expected_sha256.empty()) ImGui::Text("原版 SHA-256：%s", item.expected_sha256.c_str());
+            if (!item.actual_sha256.empty()) ImGui::Text("当前 SHA-256：%s", item.actual_sha256.c_str());
+            ImGui::EndTooltip();
+        }
+        ImGui::TableSetColumnIndex(1);
+        const auto color = item.status == CpkStatus::original ? ImVec4(0.55F, 0.83F, 0.71F, 1.0F)
+            : item.status == CpkStatus::extra ? ImVec4(0.96F, 0.78F, 0.49F, 1.0F)
+                                              : ImVec4(1.0F, 0.56F, 0.54F, 1.0F);
+        ImGui::TextColored(color, "%s", CpkStatusName(item.status).c_str());
+    }
+    ImGui::EndTable();
+}
+
+void DrawGameCheck(LauncherViewState& view) {
+    if (!view.cpk_progress) StartGameCheck(view);
+    if (view.cpk_task.valid() && view.cpk_task.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        try {
+            view.check = view.cpk_task.get();
+        } catch (const std::exception& problem) {
+            view.cpk_feedback = problem.what();
+        }
+    }
+
+    if (view.cpk_task.valid()) {
+        const auto total = view.cpk_progress->total.load();
+        const auto done = view.cpk_progress->completed.load();
+        ImGui::TextDisabled("正在校验游戏资源…");
+        const auto label = total ? std::to_string(done) + " / " + std::to_string(total) : "正在读取…";
+        ImGui::ProgressBar(total ? static_cast<float>(done) / static_cast<float>(total) : 0.0F,
+                           ImVec2(-1.0F, 0), label.c_str());
+        return;
+    }
+
+    const auto& rows = view.check.rows;
+    const auto edition = GameEdition(view.check.platform, rows);
+    const auto warnings = CpkWarnings(rows);
+    const auto passed = std::ranges::count(rows, CpkStatus::original, &CpkResult::status);
+    const auto standard = std::ranges::count_if(rows, [](const auto& row) { return !row.expected_sha256.empty(); });
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(kChampagne, "游戏版本：%s", edition.c_str());
+    if (standard) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("CPK 校验：%td / %td 通过", passed, standard);
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(view.directory_task.valid());
+    const bool repeat = ImGui::SmallButton("重新校验");
+    ImGui::EndDisabled();
+
+    if (!view.cpk_feedback.empty() || !warnings.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0F, 0.62F, 0.48F, 1.0F));
+        if (!view.cpk_feedback.empty()) ImGui::TextWrapped("无法完成校验：%s", view.cpk_feedback.c_str());
+        if (!warnings.empty()) {
+            ImGui::TextWrapped("CPK 校验未通过：%s", warnings.c_str());
+            ImGui::TextWrapped("游戏可能崩溃。%s", CpkRepairAdvice(view.check.platform).c_str());
+        }
+        ImGui::PopStyleColor();
+    }
+    for (const auto& item : rows) {
+        if (item.status == CpkStatus::extra) ImGui::TextWrapped("额外 CPK：%s", item.name.c_str());
+    }
+    if (!rows.empty() && ImGui::TreeNode("全部 CPK 校验记录")) {
+        DrawCpkDetails(rows);
+        ImGui::TreePop();
+    }
+    if (repeat) StartGameCheck(view);
+}
+
 void DrawGamePage(LauncherViewState* const view) {
     auto* const state = view->launcher;
-    ImGui::TextUnformatted("游戏");
-    ImGui::Separator();
-
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("运行文件");
-    ImGui::SameLine();
-    DrawDirectoryButton(view);
-    if (!view->directory_feedback.empty()) ImGui::TextWrapped("%s", view->directory_feedback.c_str());
-    ImGui::BeginChild("game_paths", ImVec2(0.0F, Px(105.0F)), ImGuiChildFlags_Borders);
-    DrawPathRow("游戏程序", state->game_exe);
-    DrawPathRow("游戏配置", state->config_path);
-    DrawPathRow("运行库", state->runtime_dll);
-    ImGui::EndChild();
+    if (state->game_exe.empty()) {
+        ImGui::TextWrapped("未找到游戏文件。请使用安装器将 PAL4Mods 安装到游戏根目录。");
+        return;
+    }
+    DrawGameCheck(*view);
     ImGui::SeparatorText("启动设置");
     ImGui::BeginDisabled(view->directory_task.valid());
     DrawDisplaySettings(state);
     ImGui::EndDisabled();
+    DrawDirectoryButton(view);
+    if (!view->directory_feedback.empty()) ImGui::TextWrapped("%s", view->directory_feedback.c_str());
 }
 
 void DrawUsagePage() {
@@ -648,10 +757,10 @@ void DrawUsagePage() {
     };
 
     ImGui::SeparatorText("首次使用");
-    item("在「MOD 管理」点击「选择游戏目录」，选中含 gamedata 的原版游戏目录。缺少 PAL4.exe 时，管理器会从 Gitee 下载并补入已验证的 RW 1.1 程序；已有程序不会被替换。");
+    item("请在安装器中选择游戏目录。安装后，「游戏」页顶部会显示版本和 CPK 校验结果。");
     item("宿主不预装 MOD。打开「官方目录」联网下载并安装所需的 MOD，再到「已安装」按需启用。");
     item("第三方 MOD 可通过「其他来源」联网安装，也可导入已经下载的本地 ZIP。");
-    item("启用 MOD 时会自动安装 D3D9 宿主。若已有第三方 d3d9.dll，管理器会保留该文件并提示冲突。");
+    item("安装器先备份原文件，确认 DLL 冲突后才替换。要还原，请退出管理器并运行 Uninstall-PAL4Mods.exe。");
     item("安装后可点底部的「启动游戏」，也可直接运行原版游戏程序。");
 
     ImGui::Spacing();
@@ -843,11 +952,7 @@ bool DrawLauncherFrame(const std::span<void* const> images, void* const context)
         DrawGamePage(view);
         break;
     case LauncherPage::mods: {
-        auto selected = view->launcher->game_exe;
-        const bool set_hd_resolution = DrawModsPage(selected, view->open_mod_catalog, view->launcher->display);
-        if (selected != view->launcher->game_exe && view->select_game) {
-            view->select_game(view->launcher, selected);
-        } else if (set_hd_resolution) {
+        if (DrawModsPage(view->launcher->game_exe, view->open_mod_catalog, view->launcher->display)) {
             auto& state = *view->launcher;
             RefreshLauncherMonitors(state);
             state.display_feedback = SetPrimaryHdResolution(state)
@@ -874,14 +979,14 @@ bool DrawLauncherFrame(const std::span<void* const> images, void* const context)
         const auto settings_path = PathText(pal4::inject::InstalledModsDirectory(view->launcher->game_exe.parent_path()));
         ImGui::TextDisabled("配置：%s", settings_path.c_str());
     } else {
-        ImGui::TextDisabled("尚未选择游戏目录");
+        ImGui::TextDisabled("请先使用安装器安装 PAL4Mods");
     }
     ImGui::SameLine(ImGui::GetWindowWidth() - Px(310.0F));
     if (ImGui::Button("退出 [Back]", ImVec2(Px(128.0F), Px(38.0F)))) {
         view->keep_open = false;
     }
     ImGui::SameLine();
-    if (DrawLaunchButton(!game_selected || updating || view->directory_task.valid())) {
+    if (DrawLaunchButton(!game_selected || updating || view->directory_task.valid() || ModTransferRunning())) {
         view->launcher->accepted = true;
         view->keep_open = false;
     }
@@ -894,7 +999,6 @@ bool DrawLauncherFrame(const std::span<void* const> images, void* const context)
 
 bool RunLauncherUi(
     LauncherUiState* const state,
-    const SelectGameCallback select_game,
     std::wstring* const error) {
     if (!state) {
         if (error) {
@@ -906,7 +1010,6 @@ bool RunLauncherUi(
     LauncherViewState view{};
     view.launcher = state;
     view.updater = &updater;
-    view.select_game = select_game;
     switch (state->start_page) {
     case LauncherStartPage::game:
         view.page = LauncherPage::game;
@@ -930,7 +1033,7 @@ bool RunLauncherUi(
         kLauncherImages,
         &DrawLauncherFrame,
         &view,
-        &ReleaseModSupportWindow,
+        &ReleaseModsPage,
         error);
 }
 

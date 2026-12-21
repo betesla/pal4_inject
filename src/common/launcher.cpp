@@ -490,6 +490,10 @@ bool ResolveLaunchPaths(
     }
 
     if (!options.executable_path.empty()) {
+        if (_wcsicmp(options.executable_path.filename().c_str(), L"PAL4.exe") != 0) {
+            if (error) *error = "Only PAL4.exe is supported";
+            return false;
+        }
         *exe_path = options.executable_path;
         *workdir = options.executable_path.parent_path();
         if (!std::filesystem::exists(*exe_path)) {
@@ -511,11 +515,11 @@ bool ResolveLaunchPaths(
         return false;
     }
 
-    *exe_path = options.game_root / "launch.exe";
+    *exe_path = options.game_root / "PAL4.exe";
     *workdir = options.game_root;
     if (!std::filesystem::exists(*exe_path)) {
         if (error) {
-            *error = "launch.exe not found under game_root";
+            *error = "PAL4.exe not found under game_root";
         }
         return false;
     }

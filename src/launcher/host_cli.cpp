@@ -378,15 +378,13 @@ bool RunHostCommand(const fs::path& executable, const fs::path& manager_root,
         Print({{"installed", true}});
         return true;
     }
-    if (command == L"provision") {
-        Require(args.size() == 1, "Usage: provision");
-        std::string error;
-        if (!mods::PrepareGameExecutable(game, manager_root, error)) throw std::runtime_error(error);
-        Print({{"provisioned", ProvisionBundledMods(game, manager_root)}});
-        return true;
-    }
     if (!mods::IdentifyGame(game)) {
         throw std::runtime_error("Unsupported PAL4 executable. Select the verified RW 1.1 executable.");
+    }
+    if (command == L"provision") {
+        Require(args.size() == 1, "Usage: provision");
+        Print({{"provisioned", ProvisionBundledMods(game, manager_root)}});
+        return true;
     }
     const auto game_root = game.parent_path();
     const auto data = PackagedPayloadDirectory(game_root);

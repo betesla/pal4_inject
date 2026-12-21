@@ -240,12 +240,10 @@ void SnapToSupportedResolution(const LauncherUiState& state, GameDisplayConfig* 
     }
 }
 
-void SelectLauncherGame(LauncherUiState* state, const std::filesystem::path& executable) {
-    state->game_exe = executable;
-    if (executable.empty()) return;
-    const auto root = executable.parent_path();
+void LoadInstalledGame(LauncherUiState* state) {
+    const auto& root = state->manager_directory;
+    state->game_exe = root / L"PAL4.exe";
     state->config_path = root / "config.cfg";
-    state->runtime_dll = pal4::inject::PackagedPayloadDirectory(root) / "modhost.dll";
     const auto loaded_display = LoadGameConfig(state->config_path);
     state->display = loaded_display.value_or(GameDisplayConfig{});
     state->host_display = pal4::inject::LoadHostDisplaySettings(root);
@@ -262,13 +260,6 @@ void SelectLauncherGame(LauncherUiState* state, const std::filesystem::path& exe
     state->show_custom_resolution = false;
 }
 
-std::filesystem::path DefaultGameExecutable(const std::filesystem::path& directory) {
-    const auto preferred = directory / "PAL4.exe";
-    if (pal4::mods::IdentifyGame(preferred)) return preferred;
-    const auto alternate = directory / "launch.exe";
-    return pal4::mods::IdentifyGame(alternate) ? alternate : preferred;
-}
-
 bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options, LauncherStartPage start_page) {
     LauncherUiState state{};
     state.start_page = start_page;
@@ -279,20 +270,13 @@ bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options, LauncherStar
     std::string dpi_error;
     pal4::inject::ApplyProcessDpiAwareness(&dpi_mode, &dpi_error);
     RefreshLauncherMonitors(state);
-    if (pal4::mods::HasGameResources(state.manager_directory)) {
-        SelectLauncherGame(&state, DefaultGameExecutable(state.manager_directory));
+    std::error_code ec;
+    if (std::filesystem::is_directory(state.manager_directory / "gamedata", ec) ||
+        std::filesystem::is_regular_file(state.manager_directory / "mods/.pal4mods-setup/original/plan.json", ec)) {
+        LoadInstalledGame(&state);
     }
-    std::error_code state_error;
-    if (start_page == LauncherStartPage::game) {
-        const auto mod_state = pal4::inject::InstalledModsDirectory(state.game_exe.parent_path()) / "state.json";
-        if (state.game_exe.empty() || (!std::filesystem::exists(mod_state, state_error) &&
-            pal4::inject::launcher::HasBundledMods(state.manager_directory))) {
-            state.start_page = LauncherStartPage::installed_mods;
-        }
-    }
-
     std::wstring error;
-    if (!pal4::inject::launcher::RunLauncherUi(&state, &SelectLauncherGame, &error)) {
+    if (!pal4::inject::launcher::RunLauncherUi(&state, &error)) {
         ShowGuiError(error);
         return false;
     }
@@ -308,11 +292,11 @@ bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options, LauncherStar
         return false;
     }
     if (!std::filesystem::is_regular_file(state.game_exe)) {
-        ShowGuiError(L"请在「MOD 管理」选择实际的游戏程序。");
+        ShowGuiError(L"找不到 PAL4.exe，请使用安装器修复当前游戏目录。");
         return false;
     }
     if (!pal4::mods::IdentifyGame(state.game_exe)) {
-        ShowGuiError(L"无法核对原版 RW 1.1 的文件指纹。请在「MOD 管理」选择该版本的游戏程序。");
+        ShowGuiError(L"无法核对原版 RW 1.1 的文件指纹。请使用安装器修复游戏目录。");
         return false;
     }
     try {
@@ -439,7 +423,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (options.executable_path.empty()) {
-        options.executable_path = DefaultGameExecutable(options.game_root);
+        options.executable_path = options.game_root / L"PAL4.exe";
     }
     if (!pal4::mods::IdentifyGame(options.executable_path)) {
         std::cerr << "Unsupported PAL4 executable. Select the verified RW 1.1 executable.\n";

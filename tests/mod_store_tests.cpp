@@ -1,6 +1,7 @@
 #include "../src/mods/store.h"
 #include "../src/mods/bounded_jobs.h"
 #include "../src/mods/catalog_urls.h"
+#include "../src/launcher/mod_batch.h"
 #include "../src/launcher/update_client.h"
 #include "../src/launcher/update_manifest.h"
 #include "../src/mods/game_profile.h"
@@ -291,6 +292,90 @@ void TestInstall() {
     Check(!fs::exists(fixture.root / L"escape"), "ZIP escaped stage");
 }
 
+void TestBatchUpdate() {
+    namespace launcher = pal4::inject::launcher;
+    using Phase = mods::Store::TransferPhase;
+    Fixture fixture;
+    const auto transport = std::make_shared<Offline>();
+    mods::Store store(fixture.root, transport);
+    const auto seed = [&](const std::string& id, bool broken) {
+        const auto source = "https://example.invalid/" + id + ".json";
+        const auto download = "https://example.invalid/" + id + ".zip";
+        auto doc = Document(id);
+        doc["update_url"] = source;
+        doc["panel"] = Json::array({{{"fields", Json::array({
+            {{"id", "volume"}, {"label", "Volume"}, {"type", "int"}, {"default", 100}, {"min", 0}, {"max", 100}}
+        })}}});
+        const auto original = fixture.root / (id + "-old.zip");
+        Write(original, Package(doc));
+        store.InstallPackage(original);
+
+        doc["version"] = "1.1.0";
+        const auto next = fixture.root / (id + "-new.zip");
+        Write(next, Package(doc));
+        transport->downloads[download] = next;
+        transport->documents[source] = Json{{"schema", 1}, {"id", id}, {"version", "1.1.0"},
+            {"url", download}, {"size", fs::file_size(next)},
+            {"sha256", broken ? std::string(64, '0') : updater::Sha256(next)}}.dump();
+    };
+    seed("test.batch.disabled", false);
+    seed("test.batch.broken", true);
+    seed("test.batch.enabled", false);
+    store.SetEnabled("test.batch.enabled", true);
+    store.Move("test.batch.enabled", -2);
+    const Json settings = {{"volume", 42}};
+    store.WriteSettings("test.batch.enabled", settings);
+    store.WriteSettings("test.batch.disabled", settings);
+    const std::vector<std::string> order = {"test.batch.enabled", "test.batch.disabled", "test.batch.broken"};
+
+    const auto installed = store.List();
+    std::unordered_map<std::string, mods::Update> selected;
+    for (const auto& row : installed)
+        selected.emplace(row.manifest.id, store.CheckUpdate(row.manifest.id).value());
+    const auto pending = launcher::PendingModUpdates(installed, selected);
+
+    // Put the corrupt package between the two good ones, independently of load order.
+    std::vector<launcher::UpdateBatchItem> batch;
+    for (const auto* id : {"test.batch.enabled", "test.batch.broken", "test.batch.disabled"}) {
+        const auto item = std::find_if(pending.begin(), pending.end(), [&](const auto& candidate) {
+            return candidate.entry.id == id;
+        });
+        Check(item != pending.end(), "checked MOD missing from batch");
+        batch.push_back(*item);
+    }
+
+    launcher::TransferControl control(std::make_unique<Offline>());
+    const auto result = launcher::RunModBatch(batch, store, control, [](auto&&...) {});
+    Check(result.completed == std::vector<std::string>{order[0], order[1]} &&
+          result.failures.size() == 1 && !result.cancelled && result.skipped == 0,
+          "corrupt package blocked a later update or reported success");
+
+    const auto after = store.List();
+    Check(after.size() == 3, "batch altered the installed MOD count");
+    for (std::size_t i = 0; i < after.size(); ++i)
+        Check(after[i].manifest.id == order[i] && after[i].enabled == (i == 0),
+              "batch changed the player's priority or enabled state");
+    Check(after[0].manifest.version == "1.1.0" && after[1].manifest.version == "1.1.0" &&
+          after[2].manifest.version == "1.0.0" && after[0].settings == settings && after[1].settings == settings,
+          "batch lost versions or user settings");
+    store.Rollback(order[0]);
+    store.Rollback(order[1]);
+    Check(store.List()[0].manifest.version == "1.0.0" && store.List()[1].manifest.version == "1.0.0",
+          "successful batch updates did not retain rollback versions");
+
+    const std::vector<launcher::UpdateBatchItem> good{batch.front(), batch.back()};
+    const auto stopped = launcher::RunModBatch(good, store, control,
+        [&](const auto&, std::size_t item, std::size_t, Phase phase, auto, auto) {
+            if (phase != Phase::verifying) return;
+            if (item == 1) control.Skip();
+            else control.Cancel();
+        });
+    Check(stopped.completed.empty() && stopped.failures.empty() && stopped.skipped == 1 &&
+          stopped.cancelled && stopped.remaining == 1, "skip/cancel did not stop the selected items cleanly");
+    Check(store.List()[0].manifest.version == "1.0.0" && store.List()[1].manifest.version == "1.0.0",
+          "skipped or cancelled update reached the install transaction");
+}
+
 void TestDependencies() {
     Fixture fixture;
     mods::Store store(fixture.root);
@@ -361,7 +446,7 @@ void TestDependencies() {
     Rejects([&] { mods::ParseManifest(bad_order.dump()); }, "invalid load order accepted");
 }
 
-void TestBundledGameExecutableSafety() {
+void TestProxyNeverProvisionsExecutable() {
     Fixture fixture;
     const auto payload = fixture.root / "payload";
     const auto game = fixture.root / "game";
@@ -374,23 +459,21 @@ void TestBundledGameExecutableSafety() {
     const auto alternate_hash = updater::Sha256(alternate);
 
     std::string error;
-    Check(!mods::HasGameResources(game), "package-only root considered a game directory");
-    Check(!mods::PrepareGameExecutable(executable, payload, error) && !fs::exists(executable),
+    Check(!mods::InstallProxy(executable, payload, error) && !fs::exists(executable),
           "installed an executable into a directory without game resources");
     fs::create_directory(game / "gamedata");
     Write(game / "gamedata/ui.cpk", "fixture UI");
     Write(game / "gamedata/script.cpk", "fixture scripts");
-    Check(mods::HasGameResources(game), "game resource markers not recognized");
-    Check(!mods::PrepareGameExecutable(executable, payload, error) && !fs::exists(executable),
+    Check(!mods::InstallProxy(executable, payload, error) && !fs::exists(executable),
           "unverified bundled executable reached the target path");
     Write(executable, "existing incompatible game");
     const auto existing_hash = updater::Sha256(executable);
-    Check(!mods::PrepareGameExecutable(executable, payload, error) && updater::Sha256(executable) == existing_hash,
+    Check(!mods::InstallProxy(executable, payload, error) && updater::Sha256(executable) == existing_hash,
           "overwrote an existing incompatible PAL4.exe");
-    Check(!mods::PrepareGameExecutable(alternate, payload, error) && updater::Sha256(alternate) == alternate_hash,
+    Check(!mods::InstallProxy(alternate, payload, error) && updater::Sha256(alternate) == alternate_hash,
           "modified an existing launch.exe");
     fs::remove(alternate);
-    Check(!mods::PrepareGameExecutable(alternate, payload, error) && !fs::exists(alternate),
+    Check(!mods::InstallProxy(alternate, payload, error) && !fs::exists(alternate),
           "created launch.exe instead of PAL4.exe");
 }
 
@@ -1388,9 +1471,10 @@ int main(int argc, char** argv) {
             return 0;
         }
         TestInstall();
+        TestBatchUpdate();
         TestDependencies();
         TestLargeDownloadProgress();
-        TestBundledGameExecutableSafety();
+        TestProxyNeverProvisionsExecutable();
         TestHostProvisioningOnEnable();
         TestUninstall();
         TestBundleDefaults();
