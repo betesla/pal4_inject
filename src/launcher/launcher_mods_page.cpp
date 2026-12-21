@@ -975,7 +975,7 @@ void DrawCatalogDescription(std::string_view description) {
     }
 }
 
-void DrawCatalogRow(ModsPage& page, const CatalogEntry& entry) {
+void DrawCatalogRow(ModsPage& page, const CatalogEntry& entry, bool show_project_link) {
     ImGui::PushID(entry.id.c_str());
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
@@ -989,10 +989,11 @@ void DrawCatalogRow(ModsPage& page, const CatalogEntry& entry) {
         ImGui::TextWrapped("%s", entry.name.c_str());
     }
     DrawCatalogReleaseColumns(page, entry);
-    ImGui::TableSetColumnIndex(3);
-    if (CanOpenHomepage(entry.homepage)) ImGui::TextLinkOpenURL("主页", entry.homepage.c_str());
-    if (ImGui::TableSetColumnIndex(4)) DrawCatalogDescription(entry.description);
-    ImGui::TableSetColumnIndex(5);
+    if (show_project_link && ImGui::TableNextColumn() && CanOpenHomepage(entry.homepage)) {
+        ImGui::TextLinkOpenURL("主页", entry.homepage.c_str());
+    }
+    if (ImGui::TableNextColumn()) DrawCatalogDescription(entry.description);
+    ImGui::TableNextColumn();
     const auto installed = std::find_if(page.installed.cbegin(), page.installed.cend(),
         [&](const auto& mod) { return mod.manifest.id == entry.id; });
 
@@ -1224,11 +1225,16 @@ void DrawCatalogEntries(ModsPage& page, const char* table_id, const std::vector<
     if (ImGui::SmallButton("全部折叠")) expand_all = false;
     if (batch_anchor) DrawInstallFeedback(page, batch_anchor);
 
-    if (ImGui::BeginTable("mods", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
+    // Only the official catalog has author-level actions. Other sources may
+    // link to independent projects, even for the same author display name.
+    const bool show_project_link = !batch_anchor;
+    if (ImGui::BeginTable("mods", show_project_link ? 6 : 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
         ImGui::TableSetupColumn("MOD", ImGuiTableColumnFlags_WidthStretch, 1.0F);
         ImGui::TableSetupColumn("版本", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 4.8F);
         ImGui::TableSetupColumn("大小", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 6.0F);
-        ImGui::TableSetupColumn("链接", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 3.0F);
+        if (show_project_link) {
+            ImGui::TableSetupColumn("链接", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 3.0F);
+        }
         ImGui::TableSetupColumn("说明", ImGuiTableColumnFlags_WidthStretch, 2.1F);
         ImGui::TableSetupColumn("状态 / 操作", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 8.2F);
         ImGui::TableHeadersRow();
@@ -1256,12 +1262,18 @@ void DrawCatalogEntries(ModsPage& page, const char* table_id, const std::vector<
                 const float button_width =
                     ImGui::CalcTextSize("安装全部").x + ImGui::GetStyle().FramePadding.x * 2.0F;
                 ImGui::PushID(group.author.c_str());
-                // The header spans all columns, so submit the button through the
-                // background channel that owns that full-width clip rect.
+                // The header spans all columns. Keep both actions clickable
+                // in its full-width clip rect, even while the group is closed.
                 ImGui::TablePushBackgroundChannel();
+                const float gap = ImGui::GetStyle().ItemSpacing.x;
+                const float install_x = header_max.x - button_width - gap;
+                if (const auto* url = group.Homepage(); url && CanOpenHomepage(*url)) {
+                    ImGui::SameLine();
+                    ImGui::SetCursorScreenPos(ImVec2(install_x - gap - ImGui::CalcTextSize("作者主页").x, header_min.y));
+                    ImGui::TextLinkOpenURL("作者主页", url->c_str());
+                }
                 ImGui::SameLine();
-                ImGui::SetCursorScreenPos(ImVec2(
-                    header_max.x - button_width - ImGui::GetStyle().ItemSpacing.x, header_min.y));
+                ImGui::SetCursorScreenPos(ImVec2(install_x, header_min.y));
                 ImGui::BeginDisabled(page.job.valid() || pending == 0);
                 if (ImGui::SmallButton("安装全部")) {
                     const auto author = group.author.empty() ? std::string("未署名") : group.author;
@@ -1279,7 +1291,7 @@ void DrawCatalogEntries(ModsPage& page, const char* table_id, const std::vector<
 
             for (const auto* entry : group.entries) {
                 if (entry == author_source) ImGui::PushID("author_source");
-                DrawCatalogRow(page, *entry);
+                DrawCatalogRow(page, *entry, show_project_link);
                 if (entry == author_source) ImGui::PopID();
             }
         }

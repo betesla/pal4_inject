@@ -108,6 +108,7 @@ struct CatalogEntry {
     std::string update_url;
     std::string public_key;
     std::optional<std::uint64_t> download_size;
+    std::string author_homepage;  // Registry profile, distinct from the MOD's project page.
 };
 
 struct PlanItem {

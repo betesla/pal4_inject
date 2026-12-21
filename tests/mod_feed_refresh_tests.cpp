@@ -247,6 +247,20 @@ void TestCatalogAuthorGroups() {
           with_source[1].author == "Zulu" && with_source[2].author.empty(),
           "manual source did not lead the grouping or lost a duplicate catalog ID");
 
+    auto links = entries;
+    links[0].homepage = links[3].homepage = "https://example.org/zulu";
+    links[1].homepage = "https://example.org/anonymous";
+    const auto profiles = GroupCatalog(links);
+    Check(profiles[0].Homepage() && *profiles[0].Homepage() == links[0].homepage &&
+          !profiles[1].Homepage() && !profiles[2].Homepage(), "legacy author homepage selection failed");
+    links[3].homepage = "https://example.org/project";
+    Check(!profiles[0].Homepage(), "ambiguous project URLs were promoted to an author profile");
+    links[3].author_homepage = "https://example.org/registered";
+    Check(profiles[0].Homepage() && *profiles[0].Homepage() == links[3].author_homepage,
+          "registered profile did not take precedence over MOD links");
+    links[0].author_homepage = "https://example.org/namesake";
+    Check(!profiles[0].Homepage(), "namesakes with distinct registered profiles shared one link");
+
     Check(GroupCatalog({}).empty(), "empty catalog produced an author group");
     const auto source_only = GroupCatalog({}, &source);
     Check(source_only.size() == 1 && source_only[0].author == "Alpha" &&

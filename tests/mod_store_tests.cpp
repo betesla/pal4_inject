@@ -751,6 +751,7 @@ void TestFederatedCatalog() {
 
     auto fresh_entry = extension("artist.new");
     fresh_entry["description"] = "New author-published MOD";
+    fresh_entry["homepage"] = "https://author.invalid/project";
     transport->documents[author_url] =
         catalog(Json::array({extension("artist.featured"), fresh_entry})).dump();
     auto wrong_key = extension("invalid.wrongkey");
@@ -764,7 +765,8 @@ void TestFederatedCatalog() {
         return entry.id == "artist.new";
     });
     Check(fresh != entries.end() && fresh->public_key == author_key && fresh->author == "Enrolled author" &&
-          fresh->homepage == author_homepage && fresh->description == "New author-published MOD",
+          fresh->author_homepage == author_homepage && fresh->homepage == "https://author.invalid/project" &&
+          fresh->description == "New author-published MOD",
           "federated entry lost its central identity or author-supplied description");
 
     auto manifest = Document("artist.new");

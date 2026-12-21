@@ -12,6 +12,23 @@ namespace pal4::inject::launcher {
 struct CatalogGroup {
     std::string author;
     std::vector<const mods::CatalogEntry*> entries;
+
+    // Prefer the registered profile. For legacy entries only promote a URL
+    // shared by the group; never pick an arbitrary project or namesake.
+    const std::string* Homepage() const {
+        if (author.empty()) return nullptr;
+        for (auto field : {&mods::CatalogEntry::author_homepage, &mods::CatalogEntry::homepage}) {
+            const std::string* link = nullptr;
+            for (const auto* entry : entries) {
+                const auto& url = entry->*field;
+                if (url.empty()) continue;
+                if (link && *link != url) return nullptr;
+                link = &url;
+            }
+            if (link) return link;
+        }
+        return nullptr;
+    }
 };
 
 // Borrow the input rows for the current frame, in first-appearance order.

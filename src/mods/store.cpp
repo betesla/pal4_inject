@@ -1449,6 +1449,7 @@ CatalogDocument ParseCatalog(const std::string& text, const CatalogAuthor* autho
             Require(entry.public_key.empty() || entry.public_key == author->key, "MOD 公钥与作者登记不符。");
             entry.public_key = author->key;
             entry.author = author->name;
+            entry.author_homepage = author->homepage;
             if (entry.homepage.empty()) entry.homepage = author->homepage;
         }
         if (!SupportsModId(entry.id)) continue;
