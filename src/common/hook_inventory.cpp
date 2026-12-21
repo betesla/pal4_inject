@@ -6,6 +6,9 @@ namespace pal4::inject {
 
 bool IsBootstrapHook(const HookId id) noexcept {
     switch (id) {
+    case HookId::skin_mesh:
+    case HookId::skeleton_pose:
+    case HookId::script_query:
     case HookId::vr_world_draw:
     case HookId::vr_ui_draw:
     case HookId::vr_show_raster:
@@ -63,6 +66,15 @@ bool IsBootstrapHook(const HookId id) noexcept {
 
 std::vector<HookDescriptor> BuildHookInventorySkeleton() {
     return {
+        {HookId::skin_mesh, ida::kSkinNode, CallingConvention::cdecl_call,
+         HookMode::replace_with_fallback, {0x83,0xec,0x20,0x8b,0x54,0x24,0x28,0x8b},
+         7, nullptr, nullptr, 211, false},
+        {HookId::skeleton_pose, ida::kHAnimUpdateMatrices, CallingConvention::cdecl_call,
+         HookMode::replace_with_fallback, {0x81,0xEC,0x14,0x0A,0x00,0x00,0x53,0x55},
+         6, nullptr, nullptr, 210, false},
+        {HookId::script_query, ida::kGiGetVisibleObject, CallingConvention::cdecl_call,
+         HookMode::replace_with_fallback, {0x8B, 0x44, 0x24, 0x04, 0x8B, 0x40, 0x04, 0x85, 0xC0, 0x75, 0x05},
+         7, nullptr, nullptr, 212, false},
         {HookId::vr_camera_task_init, ida::kVrCameraTaskInit, CallingConvention::thiscall_call,
          HookMode::replace_with_fallback, {0x81, 0xEC, 0x18, 0x01, 0x00, 0x00},
          6, nullptr, nullptr, 207, false},

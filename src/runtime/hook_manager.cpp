@@ -171,6 +171,8 @@ bool HookManager::InstallBootstrapHooks(std::string* error) {
 
     const auto should_install = [](const HookRegistration& registration) {
         const auto id = registration.descriptor.id;
+        if ((id == HookId::skeleton_pose || id == HookId::skin_mesh || id == HookId::script_query) &&
+            !IsModSession()) return false;
         return registration.install_on_bootstrap &&
             (IsModSession() ? ModSessionNeedsHook(id) : (!IsVrHook(id) || VrEnabled()));
     };

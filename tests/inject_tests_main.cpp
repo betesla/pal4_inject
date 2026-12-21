@@ -310,6 +310,7 @@ void TestHookInventory() {
     bool found_process_ui_event = false;
     bool found_handle_ui_message = false;
     bool found_gi_talk = false;
+    bool found_script_query = false;
     bool found_cegui_renderer_ctor = false;
     bool found_cegui_system_init = false;
     bool found_load_font_file = false;
@@ -353,6 +354,13 @@ void TestHookInventory() {
         if (hook.id == HookId::handle_ui_message) {
             found_handle_ui_message = true;
             assert(hook.mode == pal4::inject::HookMode::replace_with_fallback);
+        }
+        if (hook.id == HookId::script_query) {
+            found_script_query = true;
+            assert(hook.ida_ea == pal4::inject::ida::kGiGetVisibleObject);
+            assert(hook.patch_span == 7);
+            assert(!hook.bootstrap_required);
+            assert(pal4::inject::IsBootstrapHook(hook.id));
         }
         if (hook.id == HookId::gi_talk) {
             found_gi_talk = true;
@@ -583,6 +591,7 @@ void TestHookInventory() {
     assert(found_process_ui_event);
     assert(found_handle_ui_message);
     assert(found_gi_talk);
+    assert(found_script_query);
     assert(found_cegui_renderer_ctor);
     assert(found_cegui_system_init);
     assert(found_load_font_file);

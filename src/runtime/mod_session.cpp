@@ -77,6 +77,32 @@ struct ModSession {
 
 ModSession* g_session = nullptr;
 
+constexpr std::string_view kScriptQueryProfile = "pal4_rw_11";
+
+struct ScriptObjectName {
+    std::uint32_t reserved;
+    const char* text;
+};
+
+using ScriptObjectVisibleFn = bool (__cdecl*)(const ScriptObjectName*);
+ScriptObjectVisibleFn g_original_script_object_visible = nullptr;
+
+bool __cdecl HookScriptObjectVisible(const ScriptObjectName* name) {
+    // The original native callback reads the script string pointer at +4.
+    const char* text = name ? name->text : nullptr;
+    constexpr char prefix[] = "P4M:";
+    if (text && std::strncmp(text, prefix, sizeof(prefix) - 1) == 0) {
+        const std::string_view key(text);
+        if (std::all_of(key.begin(), key.end(), [](unsigned char c) {
+            return c >= 0x20 && c <= 0x7E;
+        })) {
+            GetRuntimeState().IncrementHookCall(HookId::script_query);
+            return DispatchModEvent(PAL4_MOD_EVENT_SCRIPT_QUERY, PAL4_MOD_BEFORE, 0, 0, nullptr, text);
+        }
+    }
+    return g_original_script_object_visible && g_original_script_object_visible(name);
+}
+
 fs::path PathFromUtf8(std::string_view text) {
     return fs::path(std::u8string(text.begin(), text.end()));
 }
@@ -124,7 +150,10 @@ std::int32_t PAL4_MOD_CALL Claim(void* data, const char* capability) {
 
 bool SupportsEventPhase(std::uint32_t event, std::uint32_t phase) {
     if (event == PAL4_MOD_EVENT_SESSION_READY) return phase == PAL4_MOD_AFTER;
-    if (event == PAL4_MOD_EVENT_BOOTSTRAP) return phase == PAL4_MOD_BEFORE;
+    if (event == PAL4_MOD_EVENT_SKELETON_POSE || event == PAL4_MOD_EVENT_SKIN_MESH) return phase == PAL4_MOD_BEFORE;
+    if (event == PAL4_MOD_EVENT_BOOTSTRAP || event == PAL4_MOD_EVENT_SCRIPT_QUERY) {
+        return phase == PAL4_MOD_BEFORE;
+    }
     return event >= PAL4_MOD_EVENT_FRAME && event <= PAL4_MOD_EVENT_UI_LAYOUT &&
            (phase == PAL4_MOD_BEFORE || phase == PAL4_MOD_AFTER);
 }
@@ -133,6 +162,7 @@ std::int32_t PAL4_MOD_CALL Subscribe(void* data, std::uint32_t event, std::uint3
                                     Pal4ModCallbackV1 callback, void* userdata) {
     auto& plugin = *static_cast<NativePlugin*>(data);
     if (!plugin.registering || !callback || !SupportsEventPhase(event, phase) ||
+        (event == PAL4_MOD_EVENT_SCRIPT_QUERY && plugin.session->profile != kScriptQueryProfile) ||
         plugin.listeners.size() >= 128) {
         return 0;
     }
@@ -175,7 +205,8 @@ bool Dispatch(const Pal4ModEventV1& event, std::string_view target = {}) {
                 try {
                     const auto result = listener.callback(listener.userdata, &event);
                     if (result && event.phase == PAL4_MOD_BEFORE &&
-                        (event.event_id == PAL4_MOD_EVENT_KEY || event.event_id == PAL4_MOD_EVENT_SETTING)) {
+                        (event.event_id == PAL4_MOD_EVENT_KEY || event.event_id == PAL4_MOD_EVENT_SETTING ||
+                         event.event_id == PAL4_MOD_EVENT_SCRIPT_QUERY)) {
                         return true;
                     }
                 } catch (...) {
@@ -415,7 +446,7 @@ bool ModSessionHasListeners(std::uint32_t id) noexcept {
 }
 
 bool DispatchModEvent(std::uint32_t id, std::uint32_t phase, std::int32_t code, std::int32_t value,
-                      const void* payload) noexcept {
+                      const void* payload, const char* key) noexcept {
     if (!g_session || !g_session->activation_complete.load(std::memory_order_acquire) ||
         id == PAL4_MOD_EVENT_SESSION_READY || !SupportsEventPhase(id, phase)) {
         return false;
@@ -434,10 +465,18 @@ bool DispatchModEvent(std::uint32_t id, std::uint32_t phase, std::int32_t code, 
         if (id == PAL4_MOD_EVENT_UI_LAYOUT &&
             (!payload || g_session->input_thread.load() != GetCurrentThreadId())) return false;
 
-        return Dispatch({sizeof(Pal4ModEventV1), id, phase, code, value, nullptr, nullptr, payload});
+        return Dispatch({sizeof(Pal4ModEventV1), id, phase, code, value, key, nullptr, payload});
     } catch (...) {
         return false;
     }
+}
+
+void* ScriptQueryEntry() noexcept {
+    return reinterpret_cast<void*>(&HookScriptObjectVisible);
+}
+
+void SetScriptQueryOriginal(void* trampoline) noexcept {
+    g_original_script_object_visible = reinterpret_cast<ScriptObjectVisibleFn>(trampoline);
 }
 
 void RecordModPhase(std::string_view phase) {
@@ -506,6 +545,10 @@ void PrepareModPreferences(InjectPersistedSettings& settings) {
 }
 
 bool ModSessionNeedsHook(HookId id) noexcept {
+    if (id == HookId::script_query) {
+        return g_session && g_session->profile == kScriptQueryProfile &&
+            ModSessionHasListeners(PAL4_MOD_EVENT_SCRIPT_QUERY);
+    }
     if (!g_session || g_session->required_hooks.contains(id)) return true;
     switch (id) {
     case HookId::process_inputs:
@@ -515,6 +558,10 @@ bool ModSessionNeedsHook(HookId id) noexcept {
         return true;
     case HookId::d3d9_set_present_parameters:
         return g_session->display.borderless;
+    case HookId::skin_mesh:
+        return ModSessionHasListeners(PAL4_MOD_EVENT_SKIN_MESH);
+    case HookId::skeleton_pose:
+        return ModSessionHasListeners(PAL4_MOD_EVENT_SKELETON_POSE);
     case HookId::bink_player_open_file:
         return std::any_of(g_session->resources.begin(), g_session->resources.end(), [](const auto& resource) {
             constexpr std::wstring_view directory = L"gamedata/video/";

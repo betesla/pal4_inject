@@ -6,6 +6,7 @@
 #include "feature_providers.h"
 #include "four_party_combat.h"
 #include "vr_runtime.h"
+#include "skeleton_pose.h"
 
 #include <atomic>
 #include <cstdint>
@@ -1084,6 +1085,9 @@ char __cdecl Hook_GiTalk(void* text_arg, void* voice_key_arg) {
 }
 
 void* GetReplacementForHook(const HookId id) {
+    if (id == HookId::skin_mesh) return SkinMeshEntry();
+    if (id == HookId::skeleton_pose) return SkeletonPoseEntry();
+    if (id == HookId::script_query) return ScriptQueryEntry();
     switch (id) {
     case HookId::process_ui_event:
         return reinterpret_cast<void*>(&Hook_ProcessUiEvent);
@@ -1144,6 +1148,9 @@ void* GetReplacementForHook(const HookId id) {
 }
 
 void SetOriginalTrampoline(const HookId id, void* trampoline) {
+    if (id == HookId::skin_mesh) return SetSkinMeshOriginal(trampoline);
+    if (id == HookId::skeleton_pose) return SetSkeletonPoseOriginal(trampoline);
+    if (id == HookId::script_query) return SetScriptQueryOriginal(trampoline);
     switch (id) {
     case HookId::process_ui_event:
         g_original_process_ui_event = reinterpret_cast<ProcessUiEventFn>(trampoline);

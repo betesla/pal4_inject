@@ -43,7 +43,7 @@ constexpr std::array<EnumName<ScriptMode>, 3> kScriptModes{{
     {ScriptMode::csb, "csb"},
 }};
 
-constexpr std::array<EnumName<HookId>, 52> kHookIds{{
+constexpr std::array<EnumName<HookId>, 55> kHookIds{{
     {HookId::process_ui_event, "process_ui_event"},
     {HookId::handle_ui_message, "handle_ui_message"},
     {HookId::simulate_key_press_and_release, "simulate_key_press_and_release"},
@@ -90,6 +90,9 @@ constexpr std::array<EnumName<HookId>, 52> kHookIds{{
     {HookId::vr_world_draw, "vr_world_draw"},
     {HookId::vr_ui_draw, "vr_ui_draw"},
     {HookId::vr_show_raster, "vr_show_raster"},
+    {HookId::skin_mesh, "skin_mesh"},
+    {HookId::skeleton_pose, "skeleton_pose"},
+    {HookId::script_query, "script_query"},
     {HookId::vr_shutdown, "vr_shutdown"},
     {HookId::vr_minimap_draw, "vr_minimap_draw"},
     {HookId::vr_screen_effect_draw, "vr_screen_effect_draw"},

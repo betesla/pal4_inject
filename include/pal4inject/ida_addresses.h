@@ -12,6 +12,10 @@ inline constexpr std::uint32_t kLaunchExeBase = pal4::ida::kLaunchExeBase;
 // Verified in IDA for the VR rendering path; see docs/vr.md.
 inline constexpr std::uint32_t kVrWorldDraw = 0x519C50;
 inline constexpr std::uint32_t kVrUiDraw = 0x4BF240;
+inline constexpr std::uint32_t kHAnimUpdateMatrices = 0x796150;
+inline constexpr std::uint32_t kSkinNode = 0x799ad0;
+inline constexpr std::uint32_t kSkinHierarchy = 0x798330;
+inline constexpr std::uint32_t kGiGetVisibleObject = 0x5D6C70;
 inline constexpr std::uint32_t kVrShowRaster = 0x408200;
 inline constexpr std::uint32_t kVrShutdown = 0x4082C0;
 inline constexpr std::uint32_t kVrMinimapDraw = 0x40DF00;

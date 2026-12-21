@@ -2,9 +2,9 @@
 
 PAL4Plus 是《仙剑奇侠传四》的 MOD 宿主和管理器。请先通过正版平台安装游戏。
 
-## 安装 PAL4Mods 0.3.21
+## 安装 PAL4Mods 0.3.22
 
-**[Gitee 下载](https://gitee.com/betesla/pal4_inject/releases/tag/v0.3.21) · [GitHub 下载](https://github.com/betesla/pal4_inject/releases/tag/v0.3.21)** — 首次安装或完整迁移只下载 `PAL4Mods_Setup_v0.3.21.exe`。
+**[Gitee 下载](https://gitee.com/betesla/pal4_inject/releases/tag/v0.3.22) · [GitHub 下载](https://github.com/betesla/pal4_inject/releases/tag/v0.3.22)** — 首次安装或完整迁移只下载 `PAL4Mods_Setup_v0.3.22.exe`。
 
 1. 退出游戏和管理器，运行安装器。选择 Steam、方块、WeGame 检测结果，或手动选择包含 `gamedata` 的游戏根目录。
 2. 查看 CPK 校验结果。如有异常，建议先[按平台修复](docs/mod_host.md#安装)并复检，也可明确接受崩溃风险后继续。安装器不修改 CPK。
@@ -17,7 +17,7 @@ PAL4Plus 是《仙剑奇侠传四》的 MOD 宿主和管理器。请先通过正
 
 - [安装、打包及发行版验收](docs/mod_host.md)
 - [MOD 作者手册](docs/mod_author_guide.md) · [作者 Skill](sdk/skills/pal4-mod-author/SKILL.md) · 作者入驻或迁移：[Gitee（入驻表单）](https://gitee.com/betesla/pal4_inject/issues/new?template=mod-submission.yml) / [GitHub（入驻表单）](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml)（任选其一）
-- [v0.3.21 发布说明](docs/release_notes_v0.3.21.md)
+- [v0.3.22 发布说明](docs/release_notes_v0.3.22.md)
 - [v0.3.20 发布说明](docs/release_notes_v0.3.20.md)
 - [v0.3.19 发布说明](docs/release_notes_v0.3.19.md)
 - [v0.3.18 发布说明](docs/release_notes_v0.3.18.md)

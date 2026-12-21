@@ -29,7 +29,9 @@ std::span<const ModDatabaseSource> ModDatabaseSources() noexcept;
 bool ModSessionHasListeners(std::uint32_t id) noexcept;
 bool DispatchModEvent(std::uint32_t id, std::uint32_t phase,
                       std::int32_t code = 0, std::int32_t value = 0,
-                      const void* payload = nullptr) noexcept;
+                      const void* payload = nullptr, const char* key = nullptr) noexcept;
+void* ScriptQueryEntry() noexcept;
+void SetScriptQueryOriginal(void* trampoline) noexcept;
 void RecordModPhase(std::string_view phase);
 bool SaveModSetting(std::string_view id, std::string_view key, std::string_view value_json,
                     std::string& error);

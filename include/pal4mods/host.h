@@ -28,7 +28,12 @@ enum Pal4ModEventId {
     // AFTER once, on the game's input thread before the first FRAME event.
     PAL4_MOD_EVENT_SESSION_READY = 6,
     // BEFORE once, on synchronous host startup after MOD activation.
-    PAL4_MOD_EVENT_BOOTSTRAP = 7
+    PAL4_MOD_EVENT_BOOTSTRAP = 7,
+    // BEFORE matrix composition, borrowed local transforms in skeleton_pose.h.
+    PAL4_MOD_EVENT_SKELETON_POSE = 8,
+    PAL4_MOD_EVENT_SKIN_MESH = 9,
+    // BEFORE, synchronous on the script thread. key is the complete ASCII P4M: query.
+    PAL4_MOD_EVENT_SCRIPT_QUERY = 10
 };
 
 enum Pal4ModPhase {
@@ -55,7 +60,8 @@ typedef struct Pal4ModEventV1 {
 // Strings use UTF-8. Listeners for each phase run in the player's MOD order
 // and then in registration order within each MOD.
 // A nonzero return consumes a before-key event or rejects a before-setting
-// event. Other events ignore the return value.
+// event. For a script query, the first nonzero return answers true; no such
+// answer means false. Other events ignore the return value.
 typedef int32_t (PAL4_MOD_CALL *Pal4ModCallbackV1)(
     void* userdata, const Pal4ModEventV1* event);
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.19)
-project(pal4_inject VERSION 0.3.21 LANGUAGES CXX)
+project(pal4_inject VERSION 0.3.22 LANGUAGES CXX)
 
 # Public branding is separate from stable internal target, payload, config, and IPC names.
 set(PAL4PLUS_LAUNCHER_BASENAME "PAL4Mods")
@@ -160,6 +160,8 @@ add_library(pal4_inject_runtime_core STATIC
     src/runtime/minimap_hooks.cpp
     src/runtime/mod_overlay.cpp
     src/runtime/mod_session.cpp
+    src/runtime/skeleton_pose.cpp
+    src/runtime/skin_mesh.cpp
     src/runtime/feature_providers.cpp
     src/runtime/mssrsx_abort_hook.cpp
     src/runtime/process_failure_hooks.cpp

@@ -1,6 +1,6 @@
 # PAL4Mods 命令行
 
-在 PowerShell 中运行游戏目录的 `mods/cli.exe`。第一个参数是 `mod`，第二个参数是游戏的 `PAL4.exe` 路径。图形版的 `PAL4Mods.exe --mod-tool` 也使用同一组命令。首次部署或完整迁移时，从 [Gitee](https://gitee.com/betesla/pal4_inject/releases/tag/v0.3.21) 或 [GitHub](https://github.com/betesla/pal4_inject/releases/tag/v0.3.21) 下载 `PAL4Mods_Setup_v0.3.21.exe`，由[安装器](mod_host.md#安装)选择目标；图形管理器不再提供切换游戏目录或程序的入口。安装器的 `--install <游戏目录>` 遇到标准 CPK 异常时，须明确加 `--accept-cpk-risk` 才会继续；该参数独立于冲突 DLL 使用的 `--replace-dll`，不修改 CPK，普通额外包不触发此要求。`install-proxy` 只为已有受支持游戏程序的目录部署宿主，不下载或替换游戏程序。脚本可检查退出码，成功为 0，操作失败为 1，参数错误为 2。读取命令输出 UTF-8 JSON，`list` 默认输出简短文本，可加 `--json`。
+在 PowerShell 中运行游戏目录的 `mods/cli.exe`。第一个参数是 `mod`，第二个参数是游戏的 `PAL4.exe` 路径。图形版的 `PAL4Mods.exe --mod-tool` 也使用同一组命令。首次部署或完整迁移时，从 [Gitee](https://gitee.com/betesla/pal4_inject/releases/tag/v0.3.22) 或 [GitHub](https://github.com/betesla/pal4_inject/releases/tag/v0.3.22) 下载 `PAL4Mods_Setup_v0.3.22.exe`，由[安装器](mod_host.md#安装)选择目标；图形管理器不再提供切换游戏目录或程序的入口。安装器的 `--install <游戏目录>` 遇到标准 CPK 异常时，须明确加 `--accept-cpk-risk` 才会继续；该参数独立于冲突 DLL 使用的 `--replace-dll`，不修改 CPK，普通额外包不触发此要求。`install-proxy` 只为已有受支持游戏程序的目录部署宿主，不下载或替换游戏程序。脚本可检查退出码，成功为 0，操作失败为 1，参数错误为 2。读取命令输出 UTF-8 JSON，`list` 默认输出简短文本，可加 `--json`。
 
 ```powershell
 $game = 'I:\Games\original\PAL4.exe'

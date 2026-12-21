@@ -97,6 +97,9 @@ enum class HookId : std::uint8_t {
     vr_device_release,
     loose_file_exists,
     bink_player_open_file,
+    skeleton_pose,
+    skin_mesh,
+    script_query,
 };
 
 struct HookDescriptor {

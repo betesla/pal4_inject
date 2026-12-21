@@ -78,6 +78,8 @@ SDK 头文件是 `include/pal4mods/host.h`。Win32 x86 DLL 使用 `__cdecl`，�
 
 宿主在每个事件阶段按「已安装 MOD」列表从上往下调用，同一 MOD 中按订阅顺序调用。按键被前置回调消费时，后续监听与游戏处理停止。设置事件只发给该字段所属的 MOD，前置回调拒绝或抛出异常时保留原值。其他回调异常会写入宿主日志，该 MOD 保持注册，监听顺序继续。玩家调整 MOD 顺序或启停后，下次启动游戏生效。
 
+CS 可用 `giGetVisibleObject("P4M:author.mod_id:query")` 同步向原生 MOD 查询私有布尔值。原生侧订阅 `PAL4_MOD_EVENT_SCRIPT_QUERY`（10）的 `PAL4_MOD_BEFORE`，检查 `event->key`，得到包含 `P4M:` 前缀在内的完整、可打印 ASCII 键。键仅在本次回调中有效。请用本 MOD 的 ID 命名并只响应自己的键；按玩家 MOD 顺序，第一个非零返回值表示真，其余情况为假。普通对象名仍按原版查询。不需要创建对象或占用游戏变量；接口由 0.3.22 加入，目前仅支持宿主识别的 RW 1.1（含同代码的 4 GB 版），旧宿主会拒绝订阅，CS 端应允许查询为假、保留基本功能。
+
 有序阶段包括 `PAL4_MOD_EVENT_BOOTSTRAP` 的 `PAL4_MOD_BEFORE`，在原版游戏启动时派发一次。UI 或输入相关工作可放到 `PAL4_MOD_EVENT_SESSION_READY` 的 `PAL4_MOD_AFTER`，它在游戏线程的第一次输入处理前派发一次。`PAL4_MOD_EVENT_UI_LAYOUT` 的 `BEFORE` 和 `AFTER` 在同一游戏 UI 线程依次执行，每个阶段独立按玩家排序。需要按玩家排序衔接其他布局时，订阅相同阶段。使用 `include/pal4mods/ui_layout.h` 中的事件数据和几何接口，窗口与几何访问限当次回调。读取 `event->payload` 前检查 `event->struct_size >= PAL4_MOD_EVENT_V1_PAYLOAD_SIZE`。接受早期宿主的原有事件时，用 `PAL4_MOD_EVENT_V1_BASE_SIZE` 检查旧字段。
 
 要查询另一 MOD 是否进入本次会话，先检查 `host->struct_size >= PAL4_MOD_HOST_V1_ACTIVE_SIZE` 以及 `host->is_mod_active`，再传入完整 MOD ID。注册期间结果尚未确定，查询返回 0。从启动回调开始，返回 1 表示内容 MOD 已被接纳或原生 MOD 已成功注册。禁用、被冲突排除、版本不兼容、加载或注册失败、安全模式下未加载的 MOD 均返回 0。查询是这一局启动时的快照，管理器后续改动不会改变当前结果。
@@ -162,6 +164,22 @@ python tools/p4mod.py feed ./my-mod.p4mod.zip --url "https://example.org/release
 - 其余情况（覆盖同一份游戏资源、修改同一段剧情或界面但没有写进登记）管理器无法自动发现，请务必登记到 `conflicts.json`。
 
 修正或移除已有登记：直接在 PR 中修改 `conflicts.json`，或用申报表单说明原因（移除时说明为什么已不再冲突）；维护者确认后生效。
+
+### 骨骼姿势
+
+在 `PAL4_MOD_BEFORE` 订阅 `PAL4_MOD_EVENT_SKELETON_POSE`（8）。读取前检查 `event->struct_size >= PAL4_MOD_EVENT_V1_PAYLOAD_SIZE` 及非空载荷，再校验 [`Pal4SkeletonPoseV1`](../include/pal4mods/skeleton_pose.h) 的 `struct_size`。宿主只接入标准 36 字节 HAnim 插值帧和 2–256 个节点；不处理子插值器或未知格式。
+
+- `instance`、`clip` 是不透明标识，可能复用，不能解引用。`seconds` 是动画局部时间。同一骨架、同一时刻可多次回调，不要重复积分；换片、倒播和时间跳变时请重置自己的状态。
+- 只修改 `bones[i].q`（父空间 XYZW 单位四元数）和 `bones[i].t`（父空间三维平移）。父节点在前，根节点的 `parent` 为 -1。后续监听者能看到已应用的结果，宿主在本次矩阵合成后恢复原插值值，不写回 ANM 或 DFF。
+- 不保存借用的指针，不在回调内执行阻塞 I/O、UI 或重入动画。先筛选模型与动作；不识别的姿势直接跳过。事件不包含物理或碰撞处理。
+
+### 蒙皮网格
+
+在 `PAL4_MOD_BEFORE` 订阅 `PAL4_MOD_EVENT_SKIN_MESH`（9），见 [`Pal4SkinMeshV1`](../include/pal4mods/skin_mesh.h)。仅处理标准、单形变目标的蒙皮绘制。先检查两个结构大小、实例和顶点数。同一实例可能有多组网格，每帧也可能有多次绘制，不要将绘制次数作为动画时钟。
+
+`positions` 和 `normals` 是绑定空间只读数组，法线可空；输出为同样顶点数的连续 XYZ 浮点数组，不改变索引和拓扑。希望叠加前项时读非空的 `output` / `output_normals`，未命中时保留它们。MOD 持有输出数组，至少保证至同一线程的下一次网格事件有效，不能指向回调栈。宿主仅为当前绘制暂时替换顶点（可选法线），结束后恢复原指针；无有效顶点输出时调用原版绘制。
+
+上述动画接口由 0.3.22 加入，仅在有订阅者时挂接。如果功能依赖这些事件，请在发布说明标明最低宿主版本 0.3.22，并检查 `subscribe` 的返回值；不要把未建立的功能报成已启用。
 
 ## 作者入驻与自助发布
 

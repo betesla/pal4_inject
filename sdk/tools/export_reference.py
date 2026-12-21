@@ -40,6 +40,9 @@ KEYWORDS = (
 )
 
 SDK_ENTRIES = (
+    ("PAL4_MOD_EVENT_SCRIPT_QUERY", "脚本", "从 CS 向原生 MOD 同步查询私有布尔状态", "script query giGetVisibleObject P4M 私有查询"),
+    ("PAL4_MOD_EVENT_SKIN_MESH", "动画", "绘制前替换绑定空间顶点与法线", "skin dynamic mesh 顶点"),
+    ("PAL4_MOD_EVENT_SKELETON_POSE", "动画", "插值完成后、构建骨骼矩阵前的局部姿势", "skeleton pose 弹簧骨 骨骼 HAnim"),
     ("PAL4_MOD_EVENT_FRAME", "输入与手柄", "游戏线程的帧回调", "frame 游戏帧 update"),
     ("PAL4_MOD_EVENT_KEY", "输入与手柄", "游戏按键处理", "key 键盘 快捷键 按键"),
     ("PAL4_MOD_EVENT_SETTING", "配置", "声明式 MOD 面板设置变更", "setting 参数 实时配置"),
