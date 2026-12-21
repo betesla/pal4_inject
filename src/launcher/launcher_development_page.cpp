@@ -9,7 +9,7 @@
 
 namespace pal4::inject::launcher {
 
-void DrawDevelopmentPage(void* avatar, void* qq_qr) {
+void DrawDevelopmentPage(void* qq_qr) {
     ImGui::SeparatorText("MOD 作者自助发布");
     ImGui::TextWrapped("已收录的 MOD 可沿用原 ID、签名密钥和更新地址。提交作者清单，核对通过后即可自行上架、更新和下架。");
     ImGui::TextLinkOpenURL("发布与迁移指南", kAuthorGuideUrl);
@@ -41,32 +41,17 @@ void DrawDevelopmentPage(void* avatar, void* qq_qr) {
 
     ImGui::Spacing();
     ImGui::SeparatorText("帮助与支持");
-    if (!ImGui::BeginTable("support_links", 2,
-            ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoSavedSettings)) return;
-    ImGui::TableNextColumn();
-    ImGui::TextLinkOpenURL("北风7P 的 B 站主页", kDeveloperBilibiliUrl);
-    const float avatar_width = ImGui::GetContentRegionAvail().x;
-    ImGui::TableNextColumn();
     ImGui::TextLinkOpenURL("加入 QQ 群「仙剑4研究所」", kSupportGroupUrl);
+    ImGui::SameLine();
     ImGui::Text("群号 %s", kSupportGroupNumber);
+    ImGui::PushFont(nullptr, 15.0F);
+    ImGui::PushTextWrapPos(0.0F);
+    ImGui::TextDisabled("（请确认您已经（曾经）购买过正版仙剑4）");
+    ImGui::PopTextWrapPos();
+    ImGui::PopFont();
 
-    const float image_side = std::min({272.0F * ImGuiHostDpiScale(), avatar_width, ImGui::GetContentRegionAvail().x});
-    if (image_side > 0.0F) {
-        const ImVec2 image_size(image_side, image_side);
-        ImGui::TableNextRow();
-        ImGui::TableNextColumn();
-        if (avatar) {
-            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0F, 0.0F));
-            const bool pressed = ImGui::ImageButton("##bilibili_avatar", avatar, image_size);
-            ImGui::PopStyleVar();
-            if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            const auto open_url = ImGui::GetPlatformIO().Platform_OpenInShellFn;
-            if (pressed && open_url) open_url(ImGui::GetCurrentContext(), kDeveloperBilibiliUrl);
-        }
-        ImGui::TableNextColumn();
-        if (qq_qr) ImGui::Image(qq_qr, image_size);
-    }
-    ImGui::EndTable();
+    const float side = std::min(272.0F * ImGuiHostDpiScale(), ImGui::GetContentRegionAvail().x);
+    if (qq_qr && side > 0.0F) ImGui::Image(qq_qr, ImVec2(side, side));
 }
 
 }  // namespace pal4::inject::launcher

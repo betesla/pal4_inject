@@ -799,10 +799,7 @@ bool DrawLaunchButton(bool disabled) {
     return pressed;
 }
 
-enum LauncherImageIndex { kDeveloperAvatar, kSupportQr };
-
 constexpr std::array kLauncherImages{
-    ImGuiImageResource{IDR_DEVELOPER_AVATAR_PNG, {164, 0, 924, 760}},
     ImGuiImageResource{IDR_SUPPORT_QQ_JPEG, {184, 727, 1100, 1643}},
 };
 
@@ -863,7 +860,7 @@ bool DrawLauncherFrame(const std::span<void* const> images, void* const context)
         break;
     }
     case LauncherPage::development:
-        DrawDevelopmentPage(images[kDeveloperAvatar], images[kSupportQr]);
+        DrawDevelopmentPage(images.front());
         break;
     case LauncherPage::usage:
         DrawUsagePage();
