@@ -116,6 +116,27 @@ void EnsureDialogueVoiceTablesLoaded() {
                     " rejected=" + std::to_string(total_rejected));
 }
 
+// Find the full-width colon (GBK A3 BA) that separates speaker from line, scanning whole
+// GBK characters so a lead/trail byte pair across a character boundary is not mistaken for
+// a colon (e.g. 福 = B8 A3 followed by 海 = BA A3 yields A3 BA at offset 3).
+std::size_t FindDialogueVoiceColon(const std::string& plain) {
+    for (std::size_t i = 0; i + 1 < plain.size();) {
+        const unsigned char lead = static_cast<unsigned char>(plain[i]);
+        const unsigned char trail = static_cast<unsigned char>(plain[i + 1]);
+        if (lead == 0xA3U && trail == 0xBAU) {
+            if (i > 0) return i;
+            i += 2;
+            continue;
+        }
+        if (lead >= 0x81U && lead <= 0xFEU && trail >= 0x40U && trail <= 0xFEU) {
+            i += 2;
+            continue;
+        }
+        ++i;
+    }
+    return std::string::npos;
+}
+
 }  // namespace
 
 std::string NormalizeDialogueVoiceText(std::string_view raw_gbk) {
@@ -153,7 +174,7 @@ DialogueVoiceKey CanonicalDialogueVoiceKey(std::string_view raw_gbk) {
     }
     DialogueVoiceKey key;
     // giTalk receives "<speaker>：<line>".
-    const auto colon = plain.find("\xA3\xBA", 1);
+    const auto colon = FindDialogueVoiceColon(plain);
     if (colon != std::string::npos && colon > 0 && colon + 2 < plain.size()) {
         key.speaker = plain.substr(0, colon);
         key.text = plain.substr(colon + 2);

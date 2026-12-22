@@ -2085,11 +2085,27 @@ void TestDialogueVoiceLookup() {
     const auto marked = pal4::inject::CanonicalDialogueVoiceKey(
         prefix + "he<colour red=255 green=187 blue=0 alpha=255>llo</colour>");
     assert(marked.text == "hello");
+    // GBK speaker whose bytes contain A3|BA across a character boundary must not be split:
+    // 王福海 = CD F5 B8 A3 BA A3, then the real colon is A3 BA at offset 6.
+    const std::string wang_speaker = "\xCD\xF5\xB8\xA3\xBA\xA3";
+    const std::string wang_prefix = wang_speaker + "\xA3\xBA";
+    const auto wang_key = pal4::inject::CanonicalDialogueVoiceKey(wang_prefix + "hello");
+    assert(wang_key.speaker == wang_speaker);
+    assert(wang_key.text == "hello");
     auto prefixed = lookup.Resolve(prefix + "hello");
     assert(prefixed.kind == DialogueVoiceDecision::Kind::kPlay && prefixed.voice_id == "49000");
     auto marked_hit = lookup.Resolve(prefix + "he<colour red=255>llo</colour>");
     assert(marked_hit.kind == DialogueVoiceDecision::Kind::kPlay &&
            marked_hit.voice_id == "49000");
+    {
+        DialogueVoiceLookup wang_lookup;
+        std::string wang_table = "89247\t" + hex("hello") + "\t\t" + hex(wang_speaker) + "\t王福海\n";
+        std::size_t wang_rejected = 0;
+        assert(wang_lookup.AddTableBytes(wang_table, &wang_rejected) == 1);
+        assert(wang_rejected == 0);
+        auto wang_hit = wang_lookup.Resolve(wang_prefix + "hello");
+        assert(wang_hit.kind == DialogueVoiceDecision::Kind::kPlay && wang_hit.voice_id == "89247");
+    }
     lookup.ResetHistory();
     lookup.RecordText(prefix + "beta");
     auto prefixed_prev = lookup.Resolve(prefix + "...");
