@@ -31,6 +31,7 @@
 #include "pal4inject/borderless_window.h"
 #include "pal4inject/ida_addresses.h"
 #include "pal4inject/dpi_awareness.h"
+#include "dialogue_voice_lookup.h"
 #include "pal4inject/dialogue_voice_volume.h"
 #include "pal4inject/inject_feature_catalog.h"
 #include "pal4inject/inject_settings.h"
@@ -2041,6 +2042,104 @@ void TestGiTalkVoiceVolume() {
     assert(pal4::inject::ComputeGiTalkVolumeOsdOpacity(1600) == 0.0F);
 }
 
+void TestDialogueVoiceLookup() {
+    using pal4::inject::DialogueVoiceDecision;
+    using pal4::inject::DialogueVoiceLookup;
+
+    assert(pal4::inject::NormalizeDialogueVoiceText("A B\t\r\nC") == "ABC");
+    assert(pal4::inject::NormalizeDialogueVoiceText(std::string("X\xA1\xA1Y", 4)) == "XY");
+
+    auto hex = [](const std::string& text) {
+        static const char* digits = "0123456789abcdef";
+        std::string out;
+        for (const unsigned char c : text) {
+            out.push_back(digits[c >> 4]);
+            out.push_back(digits[c & 15]);
+        }
+        return out;
+    };
+
+    DialogueVoiceLookup lookup;
+    std::string table;
+    table += "# comment\n";
+    table += "49000\t" + hex("hello") + "\t" + hex("first") + "\t\thello\n";
+    table += "49000\t" + hex("hello") + "\t" + hex("first") + "\t\tdedup\n";
+    table += "49001\t" + hex("...") + "\t" + hex("alpha") + "\t" + hex("AAA") + "\t..alpha\n";
+    table += "49002\t" + hex("...") + "\t" + hex("beta") + "\t" + hex("BBB") + "\tbeta\n";
+    table += "49004\t" + hex("...") + "\t" + hex("gamma") + "\t" + hex("AAA") + "\t..gamma\n";
+    table += "3\n";       // rejected
+    table += "49003\tzz\n";  // rejected hex
+    table += "0\t" + hex("silent") + "\t\t\tsilent\n";
+    std::size_t rejected = 0;
+    assert(lookup.AddTableBytes(table, &rejected) == 5);
+    assert(rejected == 2);
+
+    // Runtime giTalk text carries a speaker prefix: "<speaker>\xA3\xBA<line>".
+    const std::string prefix = std::string("\xC0\xEE\xC3\xC0") + "\xA3\xBA";
+    const std::string speaker_aaa = std::string("AAA") + "\xA3\xBA";
+    const std::string speaker_bbb = std::string("BBB") + "\xA3\xBA";
+    assert(pal4::inject::CanonicalDialogueVoiceKey(prefix + "hello").text == "hello");
+    assert(pal4::inject::CanonicalDialogueVoiceKey(prefix + "hello").speaker.size() == 4);
+    assert(pal4::inject::CanonicalDialogueVoiceKey("hello").text == "hello");
+    // Rich-text markup is stripped before lookup.
+    const auto marked = pal4::inject::CanonicalDialogueVoiceKey(
+        prefix + "he<colour red=255 green=187 blue=0 alpha=255>llo</colour>");
+    assert(marked.text == "hello");
+    auto prefixed = lookup.Resolve(prefix + "hello");
+    assert(prefixed.kind == DialogueVoiceDecision::Kind::kPlay && prefixed.voice_id == "49000");
+    auto marked_hit = lookup.Resolve(prefix + "he<colour red=255>llo</colour>");
+    assert(marked_hit.kind == DialogueVoiceDecision::Kind::kPlay &&
+           marked_hit.voice_id == "49000");
+    lookup.ResetHistory();
+    lookup.RecordText(prefix + "beta");
+    auto prefixed_prev = lookup.Resolve(prefix + "...");
+    assert(prefixed_prev.kind == DialogueVoiceDecision::Kind::kPlay &&
+           prefixed_prev.voice_id == "49002");
+    lookup.ResetHistory();
+    // Speaker label alone resolves repeated text when the speaker is unique.
+    auto by_speaker = lookup.Resolve(speaker_bbb + "...");
+    assert(by_speaker.kind == DialogueVoiceDecision::Kind::kPlay && by_speaker.voice_id == "49002");
+    // Same speaker twice falls through to the predecessor history.
+    lookup.RecordText(prefix + "gamma");
+    auto by_speaker_prev = lookup.Resolve(speaker_aaa + "...");
+    assert(by_speaker_prev.kind == DialogueVoiceDecision::Kind::kPlay &&
+           by_speaker_prev.voice_id == "49004");
+    lookup.ResetHistory();
+
+    // Single candidate hit.
+    auto hit = lookup.Resolve("hello");
+    assert(hit.kind == DialogueVoiceDecision::Kind::kPlay && hit.voice_id == "49000");
+
+    // Whitespace in the performed text is ignored.
+    hit = lookup.Resolve("he llo\r\n");
+    assert(hit.kind == DialogueVoiceDecision::Kind::kPlay && hit.voice_id == "49000");
+
+    // Unknown text.
+    assert(lookup.Resolve("unknown").kind == DialogueVoiceDecision::Kind::kNoEntry);
+
+    // Deliberate silence.
+    auto silent = lookup.Resolve("silent");
+    assert(silent.kind == DialogueVoiceDecision::Kind::kSilent && silent.voice_id == "0");
+
+    // Repeated text without a matching predecessor stays unresolved.
+    assert(lookup.Resolve("...").kind == DialogueVoiceDecision::Kind::kNoMatch);
+
+    // The most recent known predecessor selects the candidate.
+    lookup.RecordText("alpha");
+    auto chosen = lookup.Resolve("...");
+    assert(chosen.kind == DialogueVoiceDecision::Kind::kPlay && chosen.voice_id == "49001");
+
+    lookup.RecordText("beta");
+    chosen = lookup.Resolve("...");
+    assert(chosen.kind == DialogueVoiceDecision::Kind::kPlay && chosen.voice_id == "49002");
+
+    // Older context still resolves inside the history window.
+    lookup.RecordText("filler");
+    lookup.RecordText("filler2");
+    chosen = lookup.Resolve("...");
+    assert(chosen.kind == DialogueVoiceDecision::Kind::kPlay && chosen.voice_id == "49002");
+}
+
 void TestBorderlessWindowPlan() {
     constexpr std::uint32_t kCaptionedWindowStyle =
         0x00CF0000U | 0x10000000U | 0x02000000U;
@@ -2976,6 +3075,7 @@ int main() {
     TestGamepadTradeMenuNavigation();
     TestGamepadCombatSubstitution();
     TestFieldSaveMenuInput();
+    TestDialogueVoiceLookup();
     TestGiTalkVoiceVolume();
     TestBorderlessWindowPlan();
     TestProtocolRoundTrip();

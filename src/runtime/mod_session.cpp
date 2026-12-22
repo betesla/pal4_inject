@@ -502,6 +502,24 @@ std::optional<fs::path> ResolveModResource(
     return found == g_session->resources.end() ? std::nullopt : std::optional<fs::path>(found->second);
 }
 
+std::vector<fs::path> FindModResources(const std::string_view directory,
+                                       const std::string_view extension) {
+    std::vector<fs::path> result;
+    if (!g_session) return result;
+    auto prefix = ResourceKey(PathFromUtf8(directory));
+    if (!prefix.empty() && prefix.back() != L'/' && prefix.back() != L'\\') prefix.push_back(L'/');
+    const auto suffix = ResourceKey(PathFromUtf8(extension));
+    for (const auto& [key, path] : g_session->resources) {
+        if (key.size() <= prefix.size() || key.compare(0, prefix.size(), prefix) != 0) continue;
+        if (key.size() < suffix.size() ||
+            key.compare(key.size() - suffix.size(), suffix.size(), suffix) != 0) {
+            continue;
+        }
+        result.push_back(path);
+    }
+    return result;
+}
+
 std::span<const ModDatabaseSource> ModDatabaseSources() noexcept {
     if (!g_session || !g_session->activation_complete.load(std::memory_order_acquire)) return {};
     return g_session->database_sources;

@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <sstream>
 #include <string>
 
@@ -27,6 +28,7 @@
 #include "cegui_bindings.h"
 #include "cegui_font_hooks.h"
 #include "d3d9_quality_hooks.h"
+#include "dialogue_voice_lookup.h"
 #include "dialogue_voice_osd.h"
 #include "gamepad_runtime.h"
 #include "gamepad_control_hooks.h"
@@ -146,6 +148,64 @@ std::string ReadGiTalkStringArg(void* argument) {
     }
     return text;
 }
+
+std::string ReadGiTalkStringRawBytes(void* argument) {
+    if (!argument) {
+        return {};
+    }
+    GiTalkStringArg value{};
+    SIZE_T bytes_read = 0;
+    if (!ReadProcessMemory(
+            GetCurrentProcess(),
+            argument,
+            &value,
+            sizeof(value),
+            &bytes_read) ||
+        bytes_read != sizeof(value) || !value.text) {
+        return {};
+    }
+    std::string text;
+    text.reserve(32);
+    for (std::size_t index = 0; index < 255; ++index) {
+        char character = 0;
+        bytes_read = 0;
+        if (!ReadProcessMemory(
+                GetCurrentProcess(),
+                value.text + index,
+                &character,
+                1,
+                &bytes_read) ||
+            bytes_read != 1 || character == '\0') {
+            break;
+        }
+        text.push_back(character);
+    }
+    return text;
+}
+
+// A native voice key is only usable when it is a single plain resource number.
+// Reconstructed scripts contain multi-value keys like "44681; 45692" which never
+// resolve to a file, so those lines fall through to the lookup table.
+bool IsUsableNativeVoiceKey(const std::string& voice_key) {
+    if (voice_key.size() < 4 || voice_key.size() > 6) return false;
+    for (const char ch : voice_key) {
+        if (ch < '0' || ch > '9') return false;
+    }
+    return true;
+}
+
+char g_lookup_voice_id[16] = {0};
+
+// The script VM passes more than a {tag, pointer} pair; keep the full original
+// field block and only replace the text pointer plus a trailing length field.
+struct LookupVoiceArgument {
+    std::uint32_t reserved = 0;
+    const char* text = nullptr;
+    std::uint32_t length = 0;
+    std::uint32_t extra[5] = {0, 0, 0, 0, 0};
+};
+
+LookupVoiceArgument g_lookup_voice_arg{};
 
 std::string FormatWindowsError(const DWORD code) {
     char* buffer = nullptr;
@@ -1054,15 +1114,33 @@ char __cdecl Hook_GiTalk(void* text_arg, void* voice_key_arg) {
     state.SetLastUiEvent("giTalk");
 
     const auto voice_key = ReadGiTalkStringArg(voice_key_arg);
+    const bool native_voice_ok = IsUsableNativeVoiceKey(voice_key);
+    const auto raw_text = ReadGiTalkStringRawBytes(text_arg);
+    const auto lookup = ObserveDialogueLine(raw_text, native_voice_ok);
     std::ostringstream observed;
     observed << "hook=gi_talk media=voice event=requested"
              << " voice_key=" << (voice_key.empty() ? "unknown" : voice_key)
              << " text_arg=" << FormatPointer(text_arg);
     LogHookEvent(HookId::gi_talk, observed.str());
 
+    void* effective_voice_arg = voice_key_arg;
+    if (!native_voice_ok && lookup.kind == DialogueVoiceDecision::Kind::kPlay &&
+        !lookup.voice_id.empty() && lookup.voice_id.size() < sizeof(g_lookup_voice_id)) {
+        std::memcpy(g_lookup_voice_id, lookup.voice_id.c_str(), lookup.voice_id.size() + 1);
+        g_lookup_voice_arg = LookupVoiceArgument{};
+        SIZE_T voice_bytes = 0;
+        if (voice_key_arg) {
+            ReadProcessMemory(GetCurrentProcess(), voice_key_arg, &g_lookup_voice_arg,
+                              sizeof(g_lookup_voice_arg), &voice_bytes);
+        }
+        g_lookup_voice_arg.text = g_lookup_voice_id;
+        g_lookup_voice_arg.length = static_cast<std::uint32_t>(lookup.voice_id.size());
+        effective_voice_arg = &g_lookup_voice_arg;
+    }
+
     const HookMode mode = state.GetHookMode(HookId::gi_talk);
     if (mode == HookMode::observe_only || mode == HookMode::mirror_compare) {
-        return CallOriginalGiTalk(text_arg, voice_key_arg);
+        return CallOriginalGiTalk(text_arg, effective_voice_arg);
     }
 
     std::ostringstream out;
@@ -1081,7 +1159,7 @@ char __cdecl Hook_GiTalk(void* text_arg, void* voice_key_arg) {
 
     return CallOriginalGiTalk(
         &g_injected_gi_talk_arg,
-        voice_key_arg);
+        effective_voice_arg);
 }
 
 void* GetReplacementForHook(const HookId id) {
