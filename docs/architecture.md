@@ -105,6 +105,9 @@
     - 活动 AudioSample 向量对象位于 `AudioSystem+0x30`，实际 begin/end 字段为 `+0x34/+0x38`；该布局由 `AudioSystem_PlaySample @ 0x658E90` 的插入调用与 `AudioSystem_CleanupSounds @ 0x6593E0` 共同确认
   - `dialogue_voice_osd.cpp`
     - 保存最近一次快捷键调整的百分比和显示时刻；renderer 每帧读取无锁快照
+  - `dialogue_voice_lookup.{h,cpp}`
+    - 合并已启用 MOD 的 `gamedata/dialogue_voice/*.tsv`，按台词文本查表得到 `49xxx` 语音号；富文本标签与空白规范化、说话人前缀分离、重复文本按说话人和前一句消歧
+    - `Hook_GiTalk` 在原生语音号为空或不是单个纯数字时用命中结果替换语音号参数；静默项与无法区分的项保持原样，结果写入 `mods/dialogue_voice_lookup.log`
   - `hook_manager.cpp`
     - x86 inline detour、prologue 校验、卸载
     - bootstrap hook 按稳定优先级排序安装；实验性 hook 可后置且失败不阻断主链

@@ -135,6 +135,7 @@ add_library(pal4_inject_runtime_core STATIC
     src/runtime/cegui_font_hooks.cpp
     src/runtime/d3d9_quality_hooks.cpp
     src/runtime/borderless_window_runtime.cpp
+    src/runtime/dialogue_voice_lookup.cpp
     src/runtime/dialogue_voice_osd.cpp
     src/runtime/four_party_provider.cpp
     src/runtime/gamepad_control_hooks.cpp
