@@ -22,6 +22,8 @@
 #include "update_installer.h"
 
 #include "launcher_ui.h"
+#include "game_detection.h"
+#include "steam_session.h"
 #include "bundled_mods.h"
 #include "mod_cli.h"
 #include "../mods/game_profile.h"
@@ -247,6 +249,9 @@ void LoadInstalledGame(LauncherUiState* state) {
     const auto loaded_display = LoadGameConfig(state->config_path);
     state->display = loaded_display.value_or(GameDisplayConfig{});
     state->host_display = pal4::inject::LoadHostDisplaySettings(root);
+    state->steam_install = !pal4::inject::launcher::SteamClientForGame(root).empty();
+    if (!state->steam_install || state->host_display.large_address_aware)
+        state->host_display.launch_via_steam = false;
     std::error_code config_error;
     if (loaded_display && state->host_display.legacy_config_scale != 100 &&
         std::filesystem::exists(state->config_path, config_error)) {
@@ -260,7 +265,7 @@ void LoadInstalledGame(LauncherUiState* state) {
     state->show_custom_resolution = false;
 }
 
-bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options, LauncherStartPage start_page) {
+bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options, LauncherStartPage start_page, bool& via_steam) {
     LauncherUiState state{};
     state.start_page = start_page;
     state.manager_directory = CurrentExecutableDirectory();
@@ -310,6 +315,9 @@ bool ConfigureGuiLaunch(pal4::inject::LaunchOptions* const options, LauncherStar
         ShowGuiError(WideFromUtf8(install_error));
         return false;
     }
+    state.host_display.launch_via_steam = state.steam_install && state.host_display.launch_via_steam &&
+        !state.host_display.large_address_aware;
+    via_steam = state.host_display.launch_via_steam;
     if (!pal4::inject::launcher::SaveLauncherDisplaySettings(state, &error)) {
         ShowGuiError(error);
         return false;
@@ -376,7 +384,8 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
-    if (gui_mode && !ConfigureGuiLaunch(&options, start_page)) {
+    bool via_steam = false;
+    if (gui_mode && !ConfigureGuiLaunch(&options, start_page, via_steam)) {
         return 0;
     }
     if (!gui_mode) {
@@ -415,6 +424,19 @@ int main(int argc, char** argv) {
 
     if (gui_mode) {
         const auto workdir = options.executable_path.parent_path();
+        if (via_steam) {
+            // Recheck after the UI closes: the library may have moved while it was open.
+            const auto steam = pal4::inject::launcher::SteamClientForGame(workdir);
+            if (steam.empty()) {
+                ShowGuiError(L"当前目录已无法确认为 Steam 版仙剑四。为避免打开另一份游戏，本次启动已取消。请重新打开管理器。");
+                return 1;
+            }
+            if (auto error = pal4::inject::launcher::LaunchWithSteamTime(options.executable_path, steam)) {
+                ShowGuiError(error);
+                return 1;
+            }
+            return 0;
+        }
         if (reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", options.executable_path.c_str(),
                                                    nullptr, workdir.c_str(), SW_SHOWNORMAL)) <= 32) {
             ShowGuiError(L"无法启动游戏。");

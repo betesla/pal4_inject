@@ -51,6 +51,8 @@ HostDisplaySettings LoadHostDisplaySettings(const std::filesystem::path& game_ro
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.starts_with("laa=")) {
             settings.large_address_aware = line == "laa=1";
+        } else if (line.starts_with("steam=")) {
+            settings.launch_via_steam = line == "steam=1";
         } else if (line.starts_with("dpi_aware=")) {
             if (line == "dpi_aware=1") settings.high_dpi = true;
             else if (line == "dpi_aware=0") settings.high_dpi = false;
@@ -84,6 +86,7 @@ bool SaveHostDisplaySettings(const std::filesystem::path& game_root,
         file << "[display]\nborderless=" << (settings.borderless ? '1' : '0')
              << "\nmonitor=" << settings.monitor
              << "\nlaa=" << (settings.large_address_aware ? '1' : '0')
+             << "\nsteam=" << (settings.launch_via_steam ? '1' : '0')
              << "\ndpi_aware=" << (settings.high_dpi ? '1' : '0') << '\n';
         file.close();
         if (file && MoveFileExW(temporary.c_str(), target.c_str(),

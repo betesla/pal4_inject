@@ -143,6 +143,12 @@ void Run() {
     Check(LoadHostDisplaySettings(directory.path) == borderless, "legacy config must default LAA and high DPI off");
     std::ofstream(ini, std::ios::app) << "laa=invalid\n";
     Check(LoadHostDisplaySettings(directory.path) == borderless, "malformed LAA option must stay off");
+    std::ofstream(ini, std::ios::app) << "steam=invalid\n";
+    Check(!LoadHostDisplaySettings(directory.path).launch_via_steam, "invalid Steam flag must stay off");
+    auto steam = borderless;
+    steam.launch_via_steam = true;
+    Check(SaveHostDisplaySettings(directory.path, steam, &error) &&
+          LoadHostDisplaySettings(directory.path) == steam, "Steam launch preference must persist");
     const HostDisplaySettings plain{false, borderless.monitor, true};
     Check(SaveHostDisplaySettings(directory.path, plain, &error), "switch to a native display mode");
     Check(LoadHostDisplaySettings(directory.path) == plain, "retain selected display for borderless mode");

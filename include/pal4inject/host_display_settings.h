@@ -18,6 +18,7 @@ struct HostDisplaySettings {
     // Windows DPI. Read once to recover the selected physical resolution; new
     // files omit it because the game now runs with a per-app DPI override.
     int legacy_config_scale = 100;
+    bool launch_via_steam = false;
 
     bool operator==(const HostDisplaySettings&) const = default;
 };

@@ -46,6 +46,7 @@ struct LauncherUiState {
     std::string display_feedback;
     std::vector<MonitorDisplayInfo> monitors;
     bool show_custom_resolution = false;
+    bool steam_install = false;
     bool accepted = false;
     LauncherStartPage start_page = LauncherStartPage::game;
     std::filesystem::path update_stage;

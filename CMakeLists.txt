@@ -251,6 +251,7 @@ add_executable(pal4_injector_launcher
     src/launcher/launcher_development_page.cpp
     src/launcher/launcher_mods_page.cpp
     src/launcher/launcher_ui.cpp
+    src/launcher/steam_session.cpp
     src/launcher/main.cpp
     src/launcher/launcher_resources.rc
 )
@@ -259,7 +260,7 @@ target_include_directories(pal4_injector_launcher PRIVATE
 )
 target_link_libraries(pal4_injector_launcher PRIVATE pal4_inject_common pal4_inject_imgui)
 target_link_libraries(pal4_injector_launcher PRIVATE
-    gdi32 comdlg32 dwmapi ole32 windowscodecs pal4_launcher_cli pal4_sdl_gamepad)
+    wintrust crypt32 gdi32 comdlg32 dwmapi ole32 windowscodecs pal4_launcher_cli pal4_sdl_gamepad)
 set_target_properties(pal4_injector_launcher PROPERTIES
     OUTPUT_NAME "${PAL4PLUS_LAUNCHER_BASENAME}"
     WIN32_EXECUTABLE TRUE
