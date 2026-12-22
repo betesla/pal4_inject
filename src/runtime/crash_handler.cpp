@@ -12,6 +12,7 @@
 #include <DbgHelp.h>
 
 #include "pal4inject/crash_capture.h"
+#include "pal4inject/mod_runtime_check.h"
 #include "pal4inject/runtime_paths.h"
 #include "runtime_state.h"
 
@@ -149,6 +150,12 @@ std::string BuildCrashReportText(
         << "process_id=" << GetCurrentProcessId() << "\n"
         << "thread_id=" << GetCurrentThreadId() << "\n"
         << BuildCrashSummary(snapshot, source) << "\n";
+
+    const auto msvcp140 = QueryMsvcp140Runtime();
+    out
+        << "msvcp140_path=" << (msvcp140.path.empty() ? "unavailable" : msvcp140.path) << "\n"
+        << "msvcp140_version=" << (msvcp140.version.empty() ? "unavailable" : msvcp140.version)
+        << "\n";
 
     if (!runtime_snapshot) {
         out << "runtime_snapshot=unavailable\n";

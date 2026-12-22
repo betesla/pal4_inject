@@ -109,6 +109,7 @@ add_library(pal4_inject_common STATIC
     src/common/launcher.cpp
     src/common/database_merge.cpp
     src/common/loose_file_overlay.cpp
+    src/common/mod_runtime_check.cpp
     src/common/memory_debug.cpp
     src/common/protocol.cpp
     src/common/runtime_paths.cpp
@@ -124,7 +125,7 @@ target_include_directories(pal4_inject_common
         ${PAL4_INJECT_GENERATED_DIR}
         ${PAL4_INJECT_PAL4_RE_ROOT}/rebuild/include
 )
-target_link_libraries(pal4_inject_common PUBLIC advapi32 user32)
+target_link_libraries(pal4_inject_common PUBLIC advapi32 user32 version)
 add_dependencies(pal4_inject_common pal4_inject_build_info)
 
 add_library(pal4_inject_runtime_core STATIC
@@ -295,7 +296,7 @@ add_executable(pal4_setup WIN32
     src/launcher/launcher_resources.rc
 )
 target_link_libraries(pal4_setup PRIVATE pal4_inject_common pal4_inject_imgui
-    gdi32 comdlg32 dwmapi ole32 windowscodecs pal4_launcher_cli pal4_sdl_gamepad)
+    gdi32 comdlg32 dwmapi ole32 windowscodecs urlmon wintrust crypt32 pal4_launcher_cli pal4_sdl_gamepad)
 add_dependencies(pal4_setup pal4_injector_launcher pal4_inject_cli pal4_mod_host pal4_d3d9_proxy)
 
 if(PAL4_INJECT_BUILD_TESTS)

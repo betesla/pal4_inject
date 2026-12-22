@@ -20,6 +20,7 @@
 
 #include "game_detection.h"
 #include "imgui.h"
+#include "pal4inject/mod_runtime_check.h"
 #include "setup_engine.h"
 
 namespace pal4::inject::launcher {
@@ -32,13 +33,16 @@ constexpr ImVec4 kGood{0.55F, 0.83F, 0.71F, 1.0F};
 constexpr ImVec4 kBad{1.0F, 0.56F, 0.54F, 1.0F};
 constexpr auto kCpkPopup = "CPK 校验未通过";
 constexpr auto kDllPopup = "确认备份并替换 DLL";
+constexpr auto kRedistDownloadPopup = "下载 VC++ 运行库 (x86)";
+constexpr auto kRedistRunPopup = "运行 vc_redist.x86.exe";
 
-enum class Action { none, detect, scan, install, uninstall };
+enum class Action { none, detect, scan, install, uninstall, download_redist };
 
 struct JobResult {
     std::vector<GameLocation> locations;
     std::vector<CpkResult> cpks;
     bool dll_conflict = false;
+    std::filesystem::path redist_path;
     std::string error;
 };
 
@@ -60,6 +64,11 @@ struct SetupView {
     std::string notice;
     std::string error;
     Action action = Action::none;
+    Msvcp140Runtime runtime = QueryMsvcp140Runtime();
+    std::filesystem::path redist_path;
+    std::filesystem::path pending_redist;
+    bool request_redist_download = false;
+    bool request_redist_run = false;
 
     std::mutex exchange;
     std::string progress_message;
@@ -144,6 +153,35 @@ void InvalidateDirectoryCheck(SetupView& view) {
     view.error.clear();
     view.notice.clear();
     view.outcome = 2;
+}
+
+fs::path ChooseVcRedist() {
+    const auto initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(initialized)) throw std::runtime_error("无法打开文件选择窗口。");
+    struct Uninitialize { ~Uninitialize() { CoUninitialize(); } } uninitialize;
+    Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
+    if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(dialog.GetAddressOf())))) {
+        throw std::runtime_error("无法打开文件选择窗口。");
+    }
+    dialog->SetTitle(L"选择 vc_redist.x86.exe");
+    const COMDLG_FILTERSPEC filters[] = {
+        {L"Microsoft Visual C++ 运行库安装程序", L"vc_redist.x86.exe"},
+        {L"可执行文件", L"*.exe"},
+    };
+    dialog->SetFileTypes(2, filters);
+    dialog->SetFileTypeIndex(1);
+    dialog->SetOptions(FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
+    const auto status = dialog->Show(GetActiveWindow());
+    if (status == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return {};
+    Microsoft::WRL::ComPtr<IShellItem> selected;
+    PWSTR path = nullptr;
+    if (FAILED(status) || FAILED(dialog->GetResult(selected.GetAddressOf())) ||
+        FAILED(selected->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+        throw std::runtime_error("无法读取选中的文件路径。");
+    }
+    const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> owner(path, CoTaskMemFree);
+    return path;
 }
 
 void SelectDirectory(SetupView& view, const GameLocation& location) {
@@ -260,7 +298,13 @@ void Poll(SetupView& view) {
         break;
     case Action::install:
         view.outcome = 0;
-        view.notice = "安装完成。可打开 PAL4Mods 管理器。";
+        view.notice = view.runtime.supports_dynamic_crt
+            ? "安装完成。可打开 PAL4Mods 管理器。"
+            : "安装完成。当前系统 VC++ 运行库低于 14.40，请先运行 vc_redist.x86.exe 再启动游戏。";
+        break;
+    case Action::download_redist:
+        view.redist_path = std::move(result.redist_path);
+        view.notice = "vc_redist.x86.exe 已下载并通过 Microsoft 签名校验，可点击「运行已下载的 vc_redist.x86.exe…」。";
         break;
     case Action::uninstall:
         view.outcome = 0;
@@ -412,6 +456,40 @@ void DrawOptions(SetupView& view) {
     if (view.dll_conflict && view.outcome != 0) {
         Wrapped(kAccent, "检测到 DLL 冲突（d3d9.dll 或 mods/modhost.dll）。安装前需明确同意备份并替换。");
     }
+}
+
+void DrawRuntimeCheck(SetupView& view) {
+    if (!view.uninstall_root.empty() || view.runtime.supports_dynamic_crt) return;
+    ImGui::SeparatorText("VC++ 运行库检查");
+    std::string detected = "未找到 msvcp140.dll";
+    if (view.runtime.found) {
+        detected = view.runtime.version.empty()
+            ? "无法读取 msvcp140.dll 版本"
+            : "msvcp140.dll " + view.runtime.version;
+    }
+    Wrapped(kBad, "当前系统 " + detected + "，低于 14.40.33807.0。依赖动态 CRT 的原生 MOD"
+                   "（如对白音量 1.3.0）会被宿主拒绝加载并提示更新运行库。建议安装 "
+                   "Microsoft Visual C++ 2015–2022 Redistributable (x86)。");
+    ImGui::BeginDisabled(view.job.valid());
+    if (ImGui::Button("下载 vc_redist.x86.exe…")) view.request_redist_download = true;
+    if (ImGui::GetContentRegionAvail().x >= Px(330.0F)) ImGui::SameLine();
+    std::error_code redist_error;
+    const bool have_download = !view.redist_path.empty() &&
+        fs::is_regular_file(view.redist_path, redist_error) && !redist_error;
+    if (ImGui::Button(have_download ? "运行已下载的 vc_redist.x86.exe…"
+                                    : "选择并运行 vc_redist.x86.exe…")) {
+        try {
+            auto path = have_download ? view.redist_path : ChooseVcRedist();
+            if (!path.empty()) {
+                view.pending_redist = std::move(path);
+                view.request_redist_run = true;
+            }
+        } catch (const std::exception& problem) {
+            view.error = problem.what();
+        }
+    }
+    ImGui::EndDisabled();
+    if (have_download) Wrapped(kMuted, "已下载：" + DisplayPath(view.redist_path));
 }
 
 void LaunchManager(SetupView& view) {
@@ -571,6 +649,7 @@ bool DrawSetupFrame(std::span<void* const>, void* context) {
     } else {
         DrawDirectory(view);
         DrawOptions(view);
+        DrawRuntimeCheck(view);
         DrawCpkDetails(view);
     }
     if (pin_actions) ImGui::EndChild();
@@ -582,6 +661,49 @@ bool DrawSetupFrame(std::span<void* const>, void* context) {
     if (Confirm(kDllPopup, "检测到 DLL 冲突（d3d9.dll 或 mods/modhost.dll）。安装器会先备份，再替换为 PAL4Mods 的 DLL。仍要继续吗？", "备份并安装")) {
         view.pending_dll.replace_dll = true;
         Install(view, std::move(view.pending_dll));
+    }
+    if (std::exchange(view.request_redist_download, false)) ImGui::OpenPopup(kRedistDownloadPopup);
+    if (ImGui::BeginPopupModal(kRedistDownloadPopup, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::PushTextWrapPos(Px(440.0F));
+        ImGui::TextUnformatted("将从 Microsoft 官方地址下载最新 Microsoft Visual C++ 2015–2022 "
+                               "Redistributable (x86)（vc_redist.x86.exe）到临时目录：");
+        ImGui::PopTextWrapPos();
+        Wrapped(kMuted, DisplayPath(VcRedistTargetPath()));
+        Wrapped(kMuted, "下载完成后会校验 Microsoft 数字签名，不会自动运行或静默安装；是否继续下载？");
+        if (AccentButton("下载")) {
+            ImGui::CloseCurrentPopup();
+            StartJob(view, Action::download_redist, "正在准备下载 vc_redist.x86.exe…", [&view] {
+                JobResult result;
+                result.redist_path = DownloadVcRedist([&view](const std::string& message, float fraction) {
+                    SetProgress(view, message, fraction);
+                });
+                return result;
+            });
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("取消", ImVec2(0, Px(40.0F)))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    if (std::exchange(view.request_redist_run, false)) ImGui::OpenPopup(kRedistRunPopup);
+    if (ImGui::BeginPopupModal(kRedistRunPopup, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::PushTextWrapPos(Px(440.0F));
+        ImGui::TextUnformatted("将以管理员权限运行 Microsoft Visual C++ 2015–2022 Redistributable (x86) 安装程序：");
+        ImGui::PopTextWrapPos();
+        Wrapped(kMuted, DisplayPath(view.pending_redist));
+        Wrapped(kMuted, "不会静默安装，安装过程由 Windows 安装程序界面控制；是否继续？");
+        if (AccentButton("运行安装程序")) {
+            ImGui::CloseCurrentPopup();
+            try {
+                RunVcRedist(view.pending_redist);
+                view.notice = "已启动 vc_redist.x86.exe。完成安装后请重新启动游戏。";
+                view.error.clear();
+            } catch (const std::exception& problem) {
+                view.error = problem.what();
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("取消", ImVec2(0, Px(40.0F)))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
     }
     UpdateTitleBarClose(view, *viewport);
     ImGui::End();

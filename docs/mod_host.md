@@ -55,7 +55,17 @@ ShiZi-OuO 维护的第三方「四人出战」仍可从当前官方目录选择�
 
 - 系统须安装提供安全 DLL 搜索选项的 Windows 更新（KB2533623 或后续包含该修复的更新）。
 - 本地装包、解压和更新建议安装 Windows PowerShell 5.1（WMF 5.1）及 .NET Framework 4.8；ZIP 属性检查至少需要 .NET Framework 4.7.2。
-- 从目录下载的原生 MOD 是独立 DLL，仍可能需要与其构建版本兼容的 x86 VC++/UCRT 运行库。这不是宿主自身的依赖。
+- 从目录下载的原生 MOD 是独立 DLL。管理器、CLI 和宿主自身静态链接 CRT，不依赖单独安装 VC++ 运行库；原生 MOD 仍可能依赖与其构建工具集兼容的 x86 VC++ 运行库：
+  - 依赖动态 CRT 的原生 MOD 需要 **Microsoft Visual C++ 2015–2022 Redistributable (x86)**。
+  - 用 VS 2022 17.10（MSVC 14.40）及以后工具集构建、且未定义 `_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR` 的原生 MOD，需要 `msvcp140.dll` 文件版本不低于 14.40.33807.0；旧版运行库（如 2017 年的 14.1x）在首次使用其 `std::mutex` 时会崩溃。
+  - 安装器在安装时会检测 x86 `msvcp140.dll` 版本；缺失或低于 14.40 时在界面提示，并提供下载或运行 Microsoft 官方 `vc_redist.x86.exe` 的入口（需用户确认，不自动下载/静默安装）。
+  - 宿主在加载原生 MOD 前会检查其是否依赖 `MSVCP140.dll` / `VCRUNTIME140.dll` 以及当前 `msvcp140.dll` 版本。版本不满足时会在 `mods/mod_host.log` 写入 `mod_runtime_warning` 与 `mod_load_error`，跳过该 MOD 并提示安装最新运行库，不会让游戏在第一次对白时崩溃。启动日志里的 `host_runtime msvcp140=...` 记录当前检测到的版本，崩溃报告文本包含 `msvcp140_path` / `msvcp140_version`。
+- 检查当前 32 位进程加载的运行库版本（64 位 Windows 上为 SysWOW64，32 位系统为 System32）：
+
+  ```powershell
+  (Get-Item "$env:WINDIR\SysWOW64\msvcp140.dll").VersionInfo.FileVersion
+  # 低于 14.40（如 2017 年的 14.11.xxxxx）时，请安装最新 Microsoft Visual C++ 2015–2022 Redistributable (x86)
+  ```
 - 安装器下载游戏程序和管理器在线下载依赖系统 WinHTTP、启用的 TLS 1.2 和受信任的服务器证书。已安装宿主可离线导入从其他设备取得的 MOD ZIP。
 
 ## 管理器设置

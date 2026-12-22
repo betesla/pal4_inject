@@ -127,6 +127,15 @@ Bink 替换包使用 `files/gamedata/video/<游戏请求的原文件名>.bik`。
 
 同一时刻只能有一个宽屏 provider 生效。启用另一项会切换当前 provider；停用当前项不会自动选择替代项，重启游戏后生效。第三方 native feature 不因此获得其他官方 feature 的私有 API。
 
+### 原生 MOD 的运行库与 ABI
+
+宿主、管理器和 `modhost.dll` 静态链接 CRT；玩家的 `msvcp140.dll` 却可能仍是旧版（如 2017 年 14.1x），不要假设对方安装过新版 VC++ 运行库。
+
+- 推荐 DLL 静态链接 CRT（SDK CMake 模板已把 `CMAKE_MSVC_RUNTIME_LIBRARY` 设为 `/MT` 对应值），对外只导出 C ABI 的 `pal4_mod_register_v1`。
+- 必须动态链接 CRT（`/MD`）时，不要跨模块使用新版 STL 同步对象。MSVC 14.40（VS 2022 17.10）起 `std::mutex` 构造函数为 `constexpr`，静态 mutex 零初始化后直接调用 `_Mtx_lock`；旧运行库会按旧布局解引用空指针崩溃。改用 `SRWLOCK` / `CRITICAL_SECTION`，或定义 `_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR` 恢复运行期构造。
+- 打包前检查导入表：`dumpbin /imports <mod>.dll`。动态依赖 `MSVCP140.dll` 且出现 `_Mtx_lock` 却没有 `_Mtx_init_in_situ`，说明构建产物需要 `msvcp140.dll` ≥ 14.40.33807.0。
+- 宿主加载原生 MOD 前会检查动态 CRT 依赖和当前 `msvcp140.dll` 版本；低于 14.40 时不加载该 MOD，并在 `mods/mod_host.log` 写 `mod_runtime_warning` / `mod_load_error`，提示玩家安装最新 Microsoft Visual C++ 2015–2022 Redistributable (x86)。玩家侧检查：`(Get-Item "$env:WINDIR\SysWOW64\msvcp140.dll").VersionInfo.FileVersion`（32 位系统用 `System32`）。
+
 ## 构建、签名与更新包
 
 在 SDK 根目录操作。内容包无需编译 DLL；原生示例在 Win32 下构建。以 `init native` 或 `init panel` 生成的项目为例：

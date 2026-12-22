@@ -52,6 +52,7 @@ enum class HookId : std::uint8_t {
     update_input_device_state,
     initialize_direct_input,
     gi_talk,
+    dialogue_text_show,
     cegui_renderer_constructor_2,
     cegui_system_initialize,
     load_font_file,

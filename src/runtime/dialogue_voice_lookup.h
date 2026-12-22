@@ -77,6 +77,10 @@ private:
 // Loads every active MOD table once (retries until the MOD session exists) and
 // appends human-readable lines to mods/dialogue_voice_lookup.log.
 DialogueVoiceDecision ObserveDialogueLine(std::string_view raw_gbk, bool has_native_voice);
+// Same lookup for lines shown through the dialogue-box text setter outside giTalk
+// (giRandTalk random NPC chatter). Logs with hook=dialogue_text_show.
+DialogueVoiceDecision ObserveDialogueLineFromDialogShow(std::string_view raw_gbk,
+                                                        bool has_native_voice);
 void ResetDialogueVoiceLookupForTests();
 
 

@@ -80,6 +80,16 @@ python tools/p4mod.py inspect ./my-mod.p4mod.zip
 
 ## 原生和配置接口
 
+### 原生 MOD 的运行库与 ABI
+
+宿主、管理器和 `modhost.dll` 均静态链接 CRT，不要求玩家安装特定 VC++ 运行库；但原生 MOD 是独立 DLL，运行库依赖由作者负责。玩家的 `msvcp140.dll` 可能很旧（例如 2017 年的 14.1x），不要假设对方装过新版运行库。
+
+- 推荐整个 DLL 静态链接 CRT（CMake 设置 `CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"`，即 `/MT`）。SDK 示例默认采用静态 CRT；对外只暴露 `pal4_mod_register_v1` 的 C ABI，不跨 DLL 传递 C++ 对象。
+- 若必须动态链接 CRT（`/MD`）：
+  - MSVC 14.40（VS 2022 17.10）起 `std::mutex` 构造函数改为 `constexpr`，静态 mutex 直接零初始化并调用 `msvcp140.dll` 的 `_Mtx_lock`；旧运行库按旧布局解释会空指针崩溃。不要跨模块依赖这类新版 STL ABI：优先改用 Win32 `SRWLOCK`（`SRWLOCK_INIT` 静态初始化）或 `CRITICAL_SECTION`，或定义 `_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR` 恢复运行期构造（导入表会重新出现 `_Mtx_init_in_situ`）。
+  - 打包前用 `dumpbin /imports <你的.dll>` 检查：若导入 `MSVCP140.dll` 且能看到 `_Mtx_lock` 却看不到 `_Mtx_init_in_situ`，就是命中了上述新布局；只有玩家 `msvcp140.dll` 版本不低于 14.40.33807.0 时才安全。
+- 宿主加载原生 MOD 前会解析其导入表：依赖动态 CRT 且 `msvcp140.dll` 低于 14.40.33807.0 时不加载该 MOD，在 `mods/mod_host.log` 写 `mod_runtime_warning` / `mod_load_error`，并以 `message=install the latest Microsoft Visual C++ 2015-2022 Redistributable (x86)` 提示玩家更新运行库，避免首次对白崩溃。启动时 `host_runtime msvcp140=...` 可用来核对玩家环境，崩溃报告文本包含 `msvcp140_path` / `msvcp140_version`。
+
 ### 宽屏实现
 
 签名原生包在清单中声明 `"feature": "widescreen"`，并在注册阶段检查 `host->struct_size >= PAL4_MOD_HOST_V1_FEATURE_SIZE` 和 `host->offer_feature`，通过 `PAL4_FEATURE_WIDESCREEN_V1` 提供 `include/pal4mods/official_features.h` 中完整的 `Pal4WidescreenV1` 表。表及函数须保持到进程退出，所有回调均必填，`layout_event_version` 为 1；布局通过 `PAL4_MOD_EVENT_UI_LAYOUT` 订阅。宿主使用同一适配器处理渲染、鼠标映射、小地图、战斗浮字和字体，因此必须保证这些坐标与自己的布局一致。该能力依赖新宿主，旧宿主不会接受第三方提供者。声明所需 `required_hooks` 并在对应游戏版本实际验证。

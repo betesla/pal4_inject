@@ -30,6 +30,7 @@ bool IsBootstrapHook(const HookId id) noexcept {
     case HookId::flush_main_camera_tail_yaw:
     case HookId::set_camera_mode_script:
     case HookId::gi_talk:
+    case HookId::dialogue_text_show:
     case HookId::cegui_renderer_constructor_2:
     case HookId::cegui_system_initialize:
     case HookId::load_font_file:
@@ -257,6 +258,19 @@ std::vector<HookDescriptor> BuildHookInventorySkeleton() {
             nullptr,
             70,
             true,
+        },
+        {
+            HookId::dialogue_text_show,
+            ida::kDialogueTextShow,
+            CallingConvention::thiscall_call,
+            HookMode::observe_only,
+            {0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x6A, 0xFF,
+             0x68, 0x97, 0x30, 0x82, 0x00, 0x50, 0x64, 0x89},
+            8,
+            nullptr,
+            nullptr,
+            71,
+            false,
         },
         {
             HookId::cegui_renderer_constructor_2,

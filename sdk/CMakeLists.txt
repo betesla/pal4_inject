@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
 project(PAL4PlusModExamples LANGUAGES CXX)
 
+if(MSVC)
+    # Keep example native MODs independent of the player's VC++ runtime version.
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "The native MOD examples require Windows x86 (-A Win32).")
 endif()
