@@ -53,6 +53,7 @@
 #include "gamepad_control_hooks.h"
 #include "hook_manager.h"
 #include "loose_file_load_log.h"
+#include "pal4inject/mod_runtime_check.h"
 #include "runtime_state.h"
 #include "x86_trampoline.h"
 #include "pal4inject_build_info.h"
@@ -3047,6 +3048,145 @@ void TestMemoryDebugScenario() {
     CleanupHarness(&harness);
 }
 
+void PutLe16(std::vector<unsigned char>& bytes, const std::size_t offset,
+             const unsigned short value) {
+    bytes[offset] = static_cast<unsigned char>(value & 0xFF);
+    bytes[offset + 1] = static_cast<unsigned char>((value >> 8) & 0xFF);
+}
+
+void PutLe32(std::vector<unsigned char>& bytes, const std::size_t offset,
+             const unsigned int value) {
+    for (int i = 0; i < 4; ++i) {
+        bytes[offset + static_cast<std::size_t>(i)] =
+            static_cast<unsigned char>((value >> (8 * i)) & 0xFF);
+    }
+}
+
+std::vector<unsigned char> BuildSyntheticImportPe(const char* dll_name,
+                                                  const bool with_mtx_init) {
+    std::vector<unsigned char> bytes(0x400, 0);
+    bytes[0] = 'M';
+    bytes[1] = 'Z';
+    PutLe32(bytes, 0x3C, 0x80u);
+    const std::size_t nt = 0x80;
+    bytes[nt] = 'P';
+    bytes[nt + 1] = 'E';
+    PutLe16(bytes, nt + 4 + 0, 0x014C);
+    PutLe16(bytes, nt + 4 + 2, 1);
+    PutLe16(bytes, nt + 4 + 16, 0x00E0);
+    const std::size_t optional = nt + 24;
+    PutLe16(bytes, optional, 0x010B);
+    PutLe32(bytes, optional + 92, 16);
+    PutLe32(bytes, optional + 96 + 8, 0x1000);
+    PutLe32(bytes, optional + 96 + 12, 0x100);
+    const std::size_t section = optional + 0x00E0;
+    const char name[7] = {'.', 'i', 'd', 'a', 't', 'a', 0};
+    std::memcpy(&bytes[section], name, 7);
+    PutLe32(bytes, section + 8, 0x200);
+    PutLe32(bytes, section + 12, 0x1000);
+    PutLe32(bytes, section + 16, 0x200);
+    PutLe32(bytes, section + 20, 0x200);
+
+    const auto file_at = [](const unsigned int rva) {
+        return static_cast<std::size_t>(rva - 0x1000 + 0x200);
+    };
+    const std::size_t descriptor = file_at(0x1000);
+    PutLe32(bytes, descriptor + 0, 0x1100);
+    PutLe32(bytes, descriptor + 12, 0x1080);
+    PutLe32(bytes, descriptor + 16, 0x1140);
+
+    const std::string dll(dll_name);
+    std::memcpy(&bytes[file_at(0x1080)], dll.c_str(), dll.size() + 1);
+
+    const unsigned int hint_rvas[3] = {0x10A0, 0x10C0, 0x10E0};
+    const char* symbols[3] = {"_Mtx_lock", "_Mtx_unlock", "_Mtx_init_in_situ"};
+    const int count = with_mtx_init ? 3 : 2;
+    for (int i = 0; i < count; ++i) {
+        std::memcpy(&bytes[file_at(hint_rvas[i]) + 2], symbols[i], std::strlen(symbols[i]) + 1);
+        PutLe32(bytes, file_at(0x1100) + static_cast<std::size_t>(i) * 4, hint_rvas[i]);
+        PutLe32(bytes, file_at(0x1140) + static_cast<std::size_t>(i) * 4, hint_rvas[i]);
+    }
+    return bytes;
+}
+
+void TestModRuntimeCheck() {
+    using namespace pal4::inject;
+    assert(!MeetsConstexprMutexRuntimeVersion(14, 39, 99999, 0));
+    assert(!MeetsConstexprMutexRuntimeVersion(14, 40, 33806, 0));
+    assert(MeetsConstexprMutexRuntimeVersion(14, 40, 33807, 0));
+    assert(MeetsConstexprMutexRuntimeVersion(14, 40, 33807, 1));
+    assert(MeetsConstexprMutexRuntimeVersion(14, 41, 0, 0));
+    assert(MeetsConstexprMutexRuntimeVersion(14, 51, 36247, 0));
+    assert(!MeetsConstexprMutexRuntimeVersion(13, 99, 0, 0));
+
+    const auto runtime = QueryMsvcp140Runtime();
+    assert(!runtime.version_read || runtime.found);
+    assert(!runtime.version_read ||
+           runtime.supports_dynamic_crt ==
+               MeetsConstexprMutexRuntimeVersion(runtime.major, runtime.minor, runtime.build,
+                                                 runtime.revision));
+
+    const auto path = std::filesystem::temp_directory_path() /
+        ("pal4_mod_runtime_check_" + std::to_string(GetCurrentProcessId()) + ".dll");
+    const auto write_case = [&](const char* dll_name, const bool with_mtx_init) {
+        const auto bytes = BuildSyntheticImportPe(dll_name, with_mtx_init);
+        std::ofstream file(path, std::ios::binary | std::ios::trunc);
+        file.write(reinterpret_cast<const char*>(bytes.data()),
+                   static_cast<std::streamsize>(bytes.size()));
+    };
+
+    write_case("MSVCP140.dll", false);
+    {
+        const auto imports = InspectNativeDllImports(path);
+        assert(imports.valid);
+        assert(imports.imports_msvcp140);
+        assert(!imports.imports_vcruntime140);
+        assert(imports.imports_constexpr_mutex);
+        assert(imports.msvcp140_symbols.count("_Mtx_lock") == 1);
+        assert(imports.msvcp140_symbols.count("_Mtx_unlock") == 1);
+        assert(imports.msvcp140_symbols.count("_Mtx_init_in_situ") == 0);
+        const auto risk = EvaluateNativeDllRuntime(path);
+        assert(risk.inspected);
+        assert(risk.imports_dynamic_crt);
+        assert(risk.imports_constexpr_mutex);
+        assert(risk.unsafe == !risk.runtime.supports_dynamic_crt);
+    }
+
+    write_case("MSVCP140.dll", true);
+    {
+        const auto imports = InspectNativeDllImports(path);
+        assert(imports.valid);
+        assert(imports.imports_msvcp140);
+        assert(!imports.imports_constexpr_mutex);
+        assert(imports.msvcp140_symbols.count("_Mtx_init_in_situ") == 1);
+    }
+
+    write_case("VCRUNTIME140.dll", false);
+    {
+        const auto imports = InspectNativeDllImports(path);
+        assert(imports.valid);
+        assert(!imports.imports_msvcp140);
+        assert(imports.imports_vcruntime140);
+        assert(!imports.imports_constexpr_mutex);
+        const auto risk = EvaluateNativeDllRuntime(path);
+        assert(risk.inspected);
+        assert(risk.imports_dynamic_crt);
+        assert(risk.unsafe == !risk.runtime.supports_dynamic_crt);
+    }
+
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+
+    wchar_t exe_path[MAX_PATH]{};
+    const DWORD length = GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+    assert(length > 0 && length < MAX_PATH);
+    const auto self = InspectNativeDllImports(std::filesystem::path(exe_path));
+    assert(self.valid);
+    assert(!self.imports_msvcp140);
+    assert(!self.imports_vcruntime140);
+    assert(!self.imports_constexpr_mutex);
+}
+
 void MaybeRunIntegrationSmoke() {
     char* run_integration = nullptr;
     std::size_t run_integration_len = 0;
@@ -3102,6 +3242,7 @@ int main() {
     TestGamepadCombatSubstitution();
     TestFieldSaveMenuInput();
     TestDialogueVoiceLookup();
+    TestModRuntimeCheck();
     TestGiTalkVoiceVolume();
     TestBorderlessWindowPlan();
     TestProtocolRoundTrip();

@@ -12,6 +12,11 @@
 #include <stdexcept>
 #include <string_view>
 
+#include <shellapi.h>
+#include <softpub.h>
+#include <urlmon.h>
+#include <wintrust.h>
+
 namespace pal4::inject::launcher {
 namespace {
 namespace fs = std::filesystem;
@@ -24,8 +29,40 @@ constexpr std::array kTargets{
 constexpr size_t kHostFiles = kTargets.size() - 2;
 constexpr auto kState = "mods/.pal4mods-setup";
 constexpr auto kGameUrl = "https://gitee.com/betesla/pal4_originalexe/releases/download/rw-1.1/PAL4.exe";
+constexpr auto kVcRedistUrl = "https://aka.ms/vs/17/release/vc_redist.x86.exe";
+constexpr std::uintmax_t kMinVcRedistBytes = 1024u * 1024u;
+constexpr std::uintmax_t kMaxVcRedistBytes = 64u * 1024u * 1024u;
 
 std::string Name(const fs::path& path) { return update::Utf8(path.native()); }
+
+bool MicrosoftSigned(const fs::path& file) {
+    WINTRUST_FILE_INFO file_info{};
+    file_info.cbStruct = sizeof(file_info);
+    file_info.pcwszFilePath = file.c_str();
+    WINTRUST_DATA trust{};
+    trust.cbStruct = sizeof(trust);
+    trust.dwUIChoice = WTD_UI_NONE;
+    trust.dwUnionChoice = WTD_CHOICE_FILE;
+    trust.pFile = &file_info;
+    trust.dwStateAction = WTD_STATEACTION_VERIFY;
+    trust.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL | WTD_REVOCATION_CHECK_NONE;
+    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    bool valid = false;
+    if (WinVerifyTrust(nullptr, &action, &trust) == ERROR_SUCCESS) {
+        auto* data = WTHelperProvDataFromStateData(trust.hWVTStateData);
+        auto* signer = data ? WTHelperGetProvSignerFromChain(data, 0, FALSE, 0) : nullptr;
+        auto* cert = signer ? WTHelperGetProvCertFromChain(signer, 0) : nullptr;
+        wchar_t publisher[128]{};
+        if (cert && cert->pCert && CertGetNameStringW(cert->pCert, CERT_NAME_SIMPLE_DISPLAY_TYPE,
+                                                      0, nullptr, publisher, _countof(publisher))) {
+            const std::wstring_view name(publisher);
+            valid = name.find(L"Microsoft Corporation") != std::wstring_view::npos;
+        }
+    }
+    trust.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust(nullptr, &action, &trust);
+    return valid;
+}
 
 bool Present(const fs::path& path, bool directory = false) {
     const DWORD a = GetFileAttributesW(path.c_str());
@@ -342,6 +379,65 @@ void InstallManager(const SetupOptions& options, const SetupProgress& progress) 
         progress("已接受崩溃风险，继续安装：" + warnings, 0.5f);
     }
     Transaction(root, &options, progress);
+}
+
+std::filesystem::path VcRedistTargetPath() {
+    return fs::temp_directory_path() / L"PAL4Mods" / L"vc_redist.x86.exe";
+}
+
+std::filesystem::path DownloadVcRedist(const SetupProgress& progress) {
+    const auto target = VcRedistTargetPath();
+    std::error_code ec;
+    fs::create_directories(target.parent_path(), ec);
+    if (ec) throw Error("无法创建运行库下载目录：" + Name(target.parent_path()));
+    fs::remove(target, ec);
+    if (progress) progress("正在从 Microsoft 官方地址下载 vc_redist.x86.exe…", -1.0f);
+    const HRESULT hr = URLDownloadToFileW(nullptr, L"https://aka.ms/vs/17/release/vc_redist.x86.exe",
+                                          target.c_str(), 0, nullptr);
+    if (FAILED(hr)) {
+        fs::remove(target, ec);
+        throw Error("下载 vc_redist.x86.exe 失败。请检查网络后重试，或手动打开 "
+                    "https://aka.ms/vs/17/release/vc_redist.x86.exe 下载。");
+    }
+    if (!fs::is_regular_file(target, ec) || ec) {
+        throw Error("下载的 vc_redist.x86.exe 不存在。");
+    }
+    const auto size = fs::file_size(target, ec);
+    if (ec || size < kMinVcRedistBytes || size > kMaxVcRedistBytes) {
+        fs::remove(target, ec);
+        throw Error("下载的 vc_redist.x86.exe 大小异常，已删除。");
+    }
+    if (!MicrosoftSigned(target)) {
+        fs::remove(target, ec);
+        throw Error("下载的 vc_redist.x86.exe 未通过 Microsoft 数字签名校验，已删除。");
+    }
+    if (progress) progress("vc_redist.x86.exe 下载完成并通过 Microsoft 签名校验。", 1.0f);
+    return target;
+}
+
+void RunVcRedist(const fs::path& installer) {
+    if (installer.empty()) throw Error("没有指定 vc_redist.x86.exe。");
+    std::error_code ec;
+    if (!fs::is_regular_file(installer, ec) || ec) {
+        throw Error("找不到 vc_redist.x86.exe：" + Name(installer));
+    }
+    if (!MicrosoftSigned(installer)) {
+        throw Error("所选文件未通过 Microsoft 数字签名校验，已拒绝运行。");
+    }
+    const auto directory = installer.parent_path();
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof(info);
+    info.fMask = SEE_MASK_NOCLOSEPROCESS;
+    info.lpVerb = L"runas";
+    info.lpFile = installer.c_str();
+    info.lpDirectory = directory.c_str();
+    info.nShow = SW_SHOWNORMAL;
+    if (!ShellExecuteExW(&info)) {
+        const auto code = GetLastError();
+        if (code == ERROR_CANCELLED) throw Error("已取消管理员授权，未运行 vc_redist.x86.exe。");
+        throw Error("无法运行 vc_redist.x86.exe，请手动双击运行。");
+    }
+    if (info.hProcess) CloseHandle(info.hProcess);
 }
 
 void UninstallManager(const fs::path& root, const SetupProgress& progress) {
