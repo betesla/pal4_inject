@@ -784,6 +784,178 @@ void TestSignature() {
     Check(store.List()[0].manifest.version == "1.0.0", "signed update rollback failed");
 }
 
+// InstallUpdate must resolve the complete dependency graph atomically using the
+// official catalog. Identical author keys are already trusted; a different key
+// must never be silently approved just because the root update was approved.
+void TestUpdateDependencies() {
+    namespace launcher = pal4::inject::launcher;
+    Fixture fixture;
+    auto transport = std::make_shared<Offline>();
+    mods::Store store(fixture.root, transport);
+    AuthorKey author, stranger;
+    const auto source = [](const std::string& id) { return "https://deps.invalid/" + id + ".json"; };
+    const auto download = [](const std::string& id) { return "https://deps.invalid/" + id + ".zip"; };
+    const auto signed_package = [&](Json doc, AuthorKey& key, const std::string& suffix) {
+        doc["public_key"] = key.Public();
+        doc["update_url"] = source(doc.at("id").get<std::string>());
+        const auto raw = doc.dump();
+        const auto path = fixture.root / (doc.at("id").get<std::string>() + suffix + ".zip");
+        Write(path, Zip({{"mod.json", raw}, {"mod.sig", key.Sign(raw)}}));
+        return path;
+    };
+    const auto publish = [&](Json doc, AuthorKey& key) {
+        const auto id = doc.at("id").get<std::string>();
+        const auto version = doc.at("version").get<std::string>();
+        const auto path = signed_package(doc, key, "-" + version);
+        const auto feed = Json{{"schema", 1}, {"id", id}, {"version", version},
+            {"public_key", key.Public()}, {"url", download(id)},
+            {"size", fs::file_size(path)}, {"sha256", updater::Sha256(path)}}.dump();
+        transport->documents[source(id)] = feed;
+        transport->documents[source(id) + ".sig"] = key.Sign(feed);
+        transport->downloads[download(id)] = path;
+        return Json{{"id", id}, {"name", id}, {"update_url", source(id)}, {"public_key", key.Public()}};
+    };
+    const auto install_old = [&](Json doc) {
+        const auto id = doc.at("id").get<std::string>();
+        store.InstallPackage(signed_package(doc, author, "-old"), mods::AuthorApproval{id, author.Public()});
+    };
+    const auto row = [&](const std::string& id) {
+        const auto entries = store.List();
+        const auto it = std::find_if(entries.begin(), entries.end(), [&](const auto& item) {
+            return item.manifest.id == id;
+        });
+        Check(it != entries.end(), "expected dependency not installed");
+        return *it;
+    };
+    const auto has = [&](const std::string& id) {
+        const auto entries = store.List();
+        return std::any_of(entries.begin(), entries.end(), [&](const auto& item) {
+            return item.manifest.id == id;
+        });
+    };
+    const auto dependency = [](const char* id, const char* version) {
+        return Json{{"id", id}, {"min_version", version}};
+    };
+
+    auto base = Document("test.update.base");
+    auto main = Document("test.update.main");
+    main["dependencies"] = Json::array({dependency("test.update.base", "1.0.0")});
+    install_old(base); install_old(main);
+    store.SetEnabled("test.update.base", true);
+    store.SetEnabled("test.update.main", true);
+    auto base_new = base; base_new["version"] = "2.0.0";
+    base_new["dependencies"] = Json::array({dependency("test.update.transitive", "1.0.0")});
+    auto extra = Document("test.update.extra");
+    auto transitive = Document("test.update.transitive");
+    auto main_new = main; main_new["version"] = "2.0.0";
+    main_new["dependencies"] = Json::array({dependency("test.update.base", "2.0.0"),
+                                              dependency("test.update.extra", "1.0.0")});
+    const auto main_entry = publish(main_new, author);
+    const auto base_entry = publish(base_new, author);
+    const auto extra_entry = publish(extra, author);
+    const auto transitive_entry = publish(transitive, author);
+    transport->documents[mods::kOfficialCatalogUrl] = Json{{"schema", 1}, {"entries", Json::array({
+        main_entry, base_entry, extra_entry, transitive_entry})}}.dump();
+    const auto update = store.CheckUpdate("test.update.main");
+    Check(update.has_value(), "root update missing");
+    int verified = 0;
+    Rejects([&] {
+        store.InstallUpdate(*update, [&](auto phase, auto, auto) {
+            if (phase == mods::Store::TransferPhase::verifying && ++verified == 3)
+                throw std::runtime_error("cancelled by player");
+        });
+    }, "cancelled dependency update accepted");
+    Check(verified == 3 && !has("test.update.extra") &&
+          row("test.update.main").manifest.version == "1.0.0" && row("test.update.main").enabled &&
+          row("test.update.base").manifest.version == "1.0.0" && row("test.update.base").enabled,
+          "cancellation left a partial upgrade");
+    store.InstallUpdate(*update);
+    Check(row("test.update.main").manifest.version == "2.0.0" && row("test.update.main").enabled,
+          "root update did not preserve enabled state");
+    Check(row("test.update.base").manifest.version == "2.0.0" && row("test.update.base").enabled &&
+          row("test.update.extra").enabled && row("test.update.transitive").enabled,
+          "update did not install and enable full dependency graph");
+    Rejects([&] { store.Rollback("test.update.base"); }, "dependency rollback broke enabled root");
+    store.Rollback("test.update.main");
+    store.Rollback("test.update.base");
+    Check(row("test.update.main").manifest.version == "1.0.0" &&
+          row("test.update.base").manifest.version == "1.0.0", "individual rollback versions lost");
+
+    // The dependency may also be queued later in "update all". Do not
+    // apply the same version twice or report a spurious failure.
+    const auto base_update = store.CheckUpdate("test.update.base");
+    Check(base_update.has_value(), "batch dependency update missing");
+    const std::vector<launcher::UpdateBatchItem> batch{{*update, "main"}, {*base_update, "base"}};
+    launcher::TransferControl control(std::make_unique<Offline>());
+    const auto result = launcher::RunModBatch(batch, store, control, [](auto&&...) {});
+    Check(result.completed.size() == 2 && result.failures.empty() &&
+          row("test.update.main").enabled && row("test.update.base").enabled,
+          "dependency already upgraded by a batch item was reapplied");
+
+    // A newly required different author is not covered by the root's approval.
+    auto unsafe = main_new; unsafe["version"] = "3.0.0";
+    unsafe["dependencies"] = Json::array({dependency("test.update.foreign", "1.0.0")});
+    auto foreign = Document("test.update.foreign");
+    const auto unsafe_entry = publish(unsafe, author);
+    const auto foreign_entry = publish(foreign, stranger);
+    transport->documents[mods::kOfficialCatalogUrl] = Json{{"schema", 1}, {"entries", Json::array({
+        unsafe_entry, foreign_entry})}}.dump();
+    const auto before_main = row("test.update.main");
+    const auto before_base = row("test.update.base");
+    const auto untrusted = store.CheckUpdate("test.update.main");
+    Check(untrusted.has_value(), "untrusted scenario root update missing");
+    Rejects([&] { store.InstallUpdate(*untrusted); }, "different author's dependency was silently trusted");
+    Check(!has("test.update.foreign") && row("test.update.main").manifest.version == before_main.manifest.version &&
+          row("test.update.main").enabled == before_main.enabled &&
+          row("test.update.base").manifest.version == before_base.manifest.version &&
+          row("test.update.base").enabled == before_base.enabled,
+          "failed dependency update changed installed state");
+
+    auto unavailable = main_new; unavailable["version"] = "4.0.0";
+    unavailable["dependencies"] = Json::array({dependency("test.update.absent", "1.0.0")});
+    const auto unavailable_entry = publish(unavailable, author);
+    transport->documents[mods::kOfficialCatalogUrl] = Json{{"schema", 1},
+        {"entries", Json::array({unavailable_entry})}}.dump();
+    const auto missing = store.CheckUpdate("test.update.main");
+    Check(missing.has_value(), "missing-dependency scenario update missing");
+    Rejects([&] { store.InstallUpdate(*missing); }, "unavailable dependency update accepted");
+    Check(!has("test.update.absent") && row("test.update.main").manifest.version == before_main.manifest.version &&
+          row("test.update.main").enabled == before_main.enabled &&
+          row("test.update.base").manifest.version == before_base.manifest.version,
+          "missing dependency update changed state");
+
+    publish(unsafe, author);
+    transport->documents[mods::kOfficialCatalogUrl] = Json{{"schema", 1},
+        {"entries", Json::array({unsafe_entry, foreign_entry})}}.dump();
+    int approvals = 0;
+    store.SetUpdateHooks({[&](const mods::CatalogEntry& entry) {
+        ++approvals;
+        return entry.id == "test.update.foreign" && entry.public_key == stranger.Public();
+    }, {}});
+    store.InstallUpdate(store.CheckUpdate("test.update.main").value());
+    Check(approvals == 1 && row("test.update.foreign").enabled,
+          "explicit author approval did not install the dependency");
+    store.SetUpdateHooks({});
+
+    // Installing dependencies for a disabled root must not activate the root.
+    auto disabled = Document("test.update.disabled");
+    install_old(disabled);
+    auto disabled_new = disabled; disabled_new["version"] = "2.0.0";
+    disabled_new["dependencies"] = Json::array({dependency("test.update.disableddep", "1.0.0")});
+    auto disabled_dep = Document("test.update.disableddep");
+    const auto disabled_entry = publish(disabled_new, author);
+    const auto disabled_dep_entry = publish(disabled_dep, author);
+    transport->documents[mods::kOfficialCatalogUrl] = Json{{"schema", 1}, {"entries", Json::array({
+        disabled_entry, disabled_dep_entry})}}.dump();
+    const auto disabled_update = store.CheckUpdate("test.update.disabled");
+    Check(disabled_update.has_value(), "disabled root update missing");
+    store.InstallUpdate(*disabled_update);
+    Check(row("test.update.disabled").manifest.version == "2.0.0" && !row("test.update.disabled").enabled,
+          "updating disabled root enabled it");
+    Check(has("test.update.disableddep") && !row("test.update.disableddep").enabled,
+          "disabled root unexpectedly activated newly installed dependency");
+}
+
 void TestFederatedCatalog() {
     Fixture fixture;
     const auto transport = std::make_shared<Offline>();
@@ -1484,6 +1656,7 @@ int main(int argc, char** argv) {
         TestEnablePlan();
         TestRequiredHooks();
         TestSignature();
+        TestUpdateDependencies();
         TestFederatedCatalog();
         TestCatalogMigration();
         TestBoundedJobs();

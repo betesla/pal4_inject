@@ -172,7 +172,15 @@ struct TransferStatus {
 
 enum class BatchKind { none, install, update };
 
+struct DependencyQuestion {
+    CatalogEntry entry;
+    std::promise<bool> response;
+};
+
 struct TransferState {
+    std::shared_ptr<DependencyQuestion> question;
+    std::string dependency;
+    std::string subject;
     std::mutex mutex;
     std::optional<TransferStatus> status;
     std::shared_ptr<TransferControl> control;
@@ -376,6 +384,28 @@ bool BeginJob(ModsPage& page, JobKind kind, const char* progress, Action action)
 // Store::TransferProgress that also honors pause / skip / cancel at phase
 // boundaries. Downloads are interrupted by the transport itself; the
 // remaining phases only check between steps.
+void ConfigureUpdateHooks(Store& store, const std::shared_ptr<TransferState>& state) {
+    store.SetUpdateHooks({
+        [state](const CatalogEntry& entry) {
+            auto question = std::make_shared<DependencyQuestion>();
+            question->entry = entry;
+            auto answer = question->response.get_future();
+            {
+                std::scoped_lock lock(state->mutex);
+                state->question = question;
+            }
+            // Never wait with the UI mutex held. Closing the manager cancels the worker.
+            while (answer.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready)
+                state->control->Checkpoint();
+            return answer.get();
+        },
+        [state](const std::string& id) {
+            std::scoped_lock lock(state->mutex);
+            state->dependency = id;
+        }
+    });
+}
+
 Store::TransferProgress TransferReporter(const std::shared_ptr<TransferState>& state) {
     return [state](Store::TransferPhase phase, std::uint64_t downloaded, std::uint64_t total) {
         {
@@ -394,6 +424,7 @@ void BeginTransferJob(ModsPage& page, ImGuiID anchor, const char* message, Actio
     const bool started = BeginJob(page, JobKind::operation, nullptr, transport,
         [state, action = std::move(action)](Store& store) {
             try {
+                ConfigureUpdateHooks(store, state);
                 return action(store, TransferReporter(state), *state->control);
             } catch (const TransferCancelled&) {
                 JobResult result;
@@ -429,6 +460,23 @@ void Perform(ModsPage& page, Action action, std::string success, bool recheck_up
 }
 
 void CollectJob(ModsPage& page, const std::filesystem::path& target, const GameDisplayConfig& display) {
+    if (page.transfer && !page.confirm && !page.transfer->control->Cancelling()) {
+        std::shared_ptr<DependencyQuestion> question;
+        {
+            std::scoped_lock lock(page.transfer->mutex);
+            question = std::exchange(page.transfer->question, nullptr);
+        }
+        if (question) {
+            const auto& dep = question->entry;
+            auto prompt = "新版需要安装 " + dep.name + "（" + dep.id + "）\n作者：" + dep.author +
+                "\n来源：" + dep.update_url + "\n" +
+                (dep.public_key.empty() ? "该内容包未签名。" : "作者公钥：" + dep.public_key) +
+                "\n仅在信任此来源时继续。取消会保留当前版本。";
+            AskConfirm(page, "确认新增依赖", std::move(prompt),
+                [question](ModsPage&) { question->response.set_value(true); },
+                [question](ModsPage&) { question->response.set_value(false); }, "信任并安装");
+        }
+    }
     if (!page.job.valid() || page.job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
         return;
     }
@@ -812,10 +860,15 @@ void DrawInstallFeedback(ModsPage& page, ImGuiID anchor) {
 
     const auto state = page.transfer;
     std::optional<TransferStatus> transfer;
+    std::string dependency;
     if (state) {
         std::scoped_lock lock(state->mutex);
         transfer = state->status;
+        dependency = state->dependency;
     }
+    if (transfer && state->batch == BatchKind::none && !state->subject.empty())
+        ImGui::TextWrapped("%s", state->subject.c_str());
+    if (!dependency.empty()) ImGui::TextWrapped("正在处理依赖：%s", dependency.c_str());
     if (!transfer) {
         ImGui::TextWrapped("%s", page.install_feedback->message.c_str());
         if (state && state->control) DrawTransferButtons(*state);
@@ -1011,6 +1064,7 @@ void BeginModBatch(ModsPage& page, ImGuiID anchor, std::vector<Item> items) {
     state->batch = updating ? BatchKind::update : BatchKind::install;
     const bool started = BeginJob(page, JobKind::operation, nullptr, state->control,
         [state, items = std::move(items), profile = page.game->profile](Store& store) {
+            ConfigureUpdateHooks(store, state);
             auto batch = RunModBatch(items, store, *state->control,
                 [&](const std::string& name, std::size_t index, std::size_t count, Store::TransferPhase phase,
                     std::uint64_t downloaded, std::uint64_t total) {
@@ -1365,17 +1419,21 @@ void DrawInstalledInfoTooltip(const ModsPage& page, const Installed& mod, const 
     ImGui::EndTooltip();
 }
 
-void InstallModUpdate(ModsPage& page, ImGuiID anchor, const Update& update) {
-    BeginTransferJob(page, anchor, "正在获取 MOD 更新清单…",
+void InstallModUpdate(ModsPage& page, ImGuiID anchor, const Update& update, const std::string& name) {
+    const auto message = "正在更新 " + name + " → " + update.version;
+    BeginTransferJob(page, anchor, message.c_str(),
         [next = update, profile = page.game->profile](Store& store, const Store::TransferProgress& progress,
                                                       TransferControl&) {
-            store.InstallUpdate(next, progress);
+            const auto applied = store.InstallUpdate(next, progress);
             JobResult result;
             result.local = ReadLocalMods(store, profile);
-            result.erase_updates.push_back(next.id);
-            result.message = "已更新，下一次启动生效";
+            for (const auto& item : applied) result.erase_updates.push_back(item.id);
+            result.message = applied.size() > 1
+                ? "已更新并补齐 " + std::to_string(applied.size() - 1) + " 项依赖，下一次启动生效"
+                : "已更新，下一次启动生效";
             return result;
         });
+    if (page.transfer) page.transfer->subject = message;
 }
 
 void DrawInstalledActions(ModsPage& page, const Installed& mod, ImGuiID update_anchor) {
@@ -1394,7 +1452,7 @@ void DrawInstalledActions(ModsPage& page, const Installed& mod, ImGuiID update_a
     }
     if (const auto update = page.updates.find(id);
         update != page.updates.end() && ImGui::MenuItem("安装更新")) {
-        InstallModUpdate(page, update_anchor, update->second);
+        InstallModUpdate(page, update_anchor, update->second, mod.manifest.name);
     }
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 20.0F);
     ImGui::InputTextWithHint("##update_source", "作者的 HTTPS 更新源",
@@ -1805,7 +1863,7 @@ void DrawInstalled(ModsPage& page) {
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         if (checking) ImGui::SetTooltip("正在检查更新，请稍候");
         else if (page.updates.empty()) ImGui::SetTooltip("暂无可更新的 MOD，可点击上方「检查 MOD 更新」重新检查");
-        else ImGui::SetTooltip("更新已安装的 %zu 个 MOD（含未启用项），保留启用状态和设置。", page.updates.size());
+        else ImGui::SetTooltip("更新 %zu 个 MOD 并补齐所需依赖（含未启用项），保留各主包的勾选和设置。", page.updates.size());
     }
     ImGui::SameLine();
     const auto enabled_count = std::count_if(page.installed.cbegin(), page.installed.cend(),
@@ -1820,6 +1878,8 @@ void DrawInstalled(ModsPage& page) {
     ImGui::SameLine();
     ImGui::TextDisabled("禁用不会卸载 MOD，也不影响设置和存档");
     DrawInstallFeedback(page, batch_anchor);
+    const auto update_anchor = ImGui::GetID("##installed_update_status");
+    DrawInstallFeedback(page, update_anchor);
     DrawInstallFeedback(page, 0);
     const auto& style = ImGui::GetStyle();
     const float font_size = ImGui::GetFontSize();
@@ -1883,7 +1943,6 @@ void DrawInstalled(ModsPage& page) {
                 ImGui::OpenPopup("mod_actions");
             }
             DrawInstalledInfoTooltip(page, row, incompatible);
-            const auto update_anchor = ImGui::GetID("##installed_update_status");
             DrawInstalledActions(page, row, update_anchor);
             ImGui::TableSetColumnIndex(1);
             ImGui::AlignTextToFramePadding();
@@ -1892,12 +1951,11 @@ void DrawInstalled(ModsPage& page) {
                 ImGui::SameLine(0.0F, style.ItemInnerSpacing.x);
                 ImGui::BeginDisabled(page.job.valid());
                 if (DrawUpdateArrowButton("##update", update_button_size)) {
-                    InstallModUpdate(page, update_anchor, update->second);
+                    InstallModUpdate(page, update_anchor, update->second, mod.name);
                 }
                 ImGui::EndDisabled();
                 ImGui::SetItemTooltip("更新到 %s", update->second.version.c_str());
             }
-            DrawInstallFeedback(page, update_anchor);
             ImGui::TableSetColumnIndex(2);
             ImGui::BeginDisabled(page.job.valid());
             if (row.error.empty() && !mod.panel.empty()) {

@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <utility>
 
 #include "nlohmann/json.hpp"
 
@@ -185,7 +186,13 @@ public:
     bool InstallInitialBundle(const std::filesystem::path& zip, const std::vector<AuthorApproval>& approvals);
 
     std::optional<Update> CheckUpdate(std::string_view id) const;
-    void InstallUpdate(const Update& update, const TransferProgress& progress = {});
+    struct UpdateHooks {
+        std::function<bool(const CatalogEntry&)> approve;
+        std::function<void(const std::string&)> activity;
+    };
+    void SetUpdateHooks(UpdateHooks hooks) { update_hooks_ = std::move(hooks); }
+    // Includes dependencies committed by this update (for batch de-duplication).
+    std::vector<Update> InstallUpdate(const Update& update, const TransferProgress& progress = {});
     void SetUpdateSource(std::string_view id, std::string_view https_url);
     // Optional diagnostics for skipped author sources and cached responses.
     std::vector<CatalogEntry> ReadCatalog(std::string_view https_url,
@@ -210,6 +217,7 @@ private:
     std::filesystem::path root_;
     std::shared_ptr<pal4::inject::update::Transport> transport_;
     EnsureHost ensure_host_;
+    UpdateHooks update_hooks_;
 };
 
 }  // namespace pal4::mods

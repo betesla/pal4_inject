@@ -1346,15 +1346,15 @@ Update ReadUpdate(updater::Transport& transport, std::string_view source, std::s
     return update;
 }
 
-void DownloadAndInstall(const fs::path& base, const fs::path& root, updater::Transport& transport,
-    const Update& update, std::string_view key, std::string_view source, bool trust_new_key,
-    bool require_newer, const Store::EnsureHost& ensure_host, const Store::TransferProgress& progress) {
+std::pair<fs::path, Verified> DownloadVerified(const fs::path& base, const Stage& stage,
+    updater::Transport& transport, const Update& update, std::string_view key,
+    const Store::TransferProgress& progress, std::size_t index) {
     using Phase = Store::TransferPhase;
     const auto report = [&](Phase phase, std::uint64_t bytes) {
         if (progress) progress(phase, bytes, update.size);
     };
-    Stage stage(base, root);
-    const auto package = stage.directory / L"update.zip";
+    const auto name = L"update-" + std::to_wstring(index);
+    const auto package = stage.directory / (name + L".zip");
     updater::CheckUpdateSpace(stage.directory, update.size);
     report(Phase::downloading, 0);
     transport.Download(update.url, package, update.size, [&](std::uint64_t downloaded) {
@@ -1363,16 +1363,11 @@ void DownloadAndInstall(const fs::path& base, const fs::path& root, updater::Tra
     report(Phase::verifying, update.size);
     updater::VerifyFile(package, update.size, update.sha256);
     report(Phase::extracting, update.size);
-    const auto payload = stage.Unpack(package, L"package");
-    const auto verified = ReadManifest(base, payload, true);
+    const auto payload = stage.Unpack(package, L"package", name);
+    auto verified = ReadManifest(base, payload, true);
     Require(verified.manifest.id == update.id && verified.manifest.version == update.version &&
         verified.manifest.public_key == key, "下载的 MOD 与更新清单不同。");
-    StoreLock lock(base, root);
-    auto state = LoadState(base, root);
-    report(Phase::installing, update.size);
-    Promote(base, root, payload, verified, state, trust_new_key, require_newer, ensure_host);
-    state.entries.at(update.id)["source"] = source;
-    SaveState(root, state);
+    return {payload, std::move(verified)};
 }
 
 constexpr std::size_t kMaxCatalogEntries = 1024;
@@ -1881,6 +1876,26 @@ void CheckBundleConflicts(const fs::path& base, const fs::path& root,
     }
 }
 
+void CommitPackages(const fs::path& root, const State& state, const BundledPackages& packages,
+                    const std::vector<std::optional<fs::path>>& destinations) {
+    std::vector<std::size_t> moved;
+    moved.reserve(destinations.size());
+    try {
+        for (std::size_t index = 0; index < packages.size(); ++index) {
+            const auto& destination = destinations[index];
+            MovePayload(packages[index].first, destination);
+            if (destination) moved.push_back(index);
+        }
+        SaveState(root, state);
+    } catch (...) {
+        std::error_code error;
+        for (const auto index : moved) fs::rename(*destinations[index], packages[index].first, error);
+        throw;
+    }
+}
+
+#include "update_dependencies.inc"
+
 }  // namespace
 
 std::vector<Manifest> Store::InspectBundle(const fs::path& zip) const {
@@ -1939,20 +1954,7 @@ bool Store::InstallBundleImpl(const fs::path& zip, const std::vector<AuthorAppro
         ensure_host_();
     }
 
-    std::vector<std::size_t> moved;
-    moved.reserve(destinations.size());
-    try {
-        for (std::size_t index = 0; index < packages.size(); ++index) {
-            const auto& destination = destinations[index];
-            MovePayload(packages[index].first, destination);
-            if (destination) moved.push_back(index);
-        }
-        SaveState(root_, state);
-    } catch (...) {
-        std::error_code error;
-        for (const auto index : moved) fs::rename(*destinations[index], packages[index].first, error);
-        throw;
-    }
+    CommitPackages(root_, state, packages, destinations);
     return true;
 }
 
@@ -1966,7 +1968,7 @@ std::optional<Update> Store::CheckUpdate(std::string_view id) const {
     return update;
 }
 
-void Store::InstallUpdate(const Update& selected, const TransferProgress& progress) {
+std::vector<Update> Store::InstallUpdate(const Update& selected, const TransferProgress& progress) {
     const auto state = LoadState(game_root_, root_);
     const auto& record = Record(state, selected.id);
     const auto source = CurrentOfficialFeed(record.value("source", std::string{}), selected.id);
@@ -1974,7 +1976,7 @@ void Store::InstallUpdate(const Update& selected, const TransferProgress& progre
     auto transport = Http(transport_);
     const auto live = ReadUpdate(*transport, source, selected.id, key);
     Require(live.version == selected.version && live.sha256 == selected.sha256, "作者已更换更新包，请重新检查更新。");
-    DownloadAndInstall(game_root_, root_, *transport, live, key, source, false, true, ensure_host_, progress);
+    return DownloadAndInstall(*this, update_hooks_, game_root_, root_, *transport, live, key, source, false, true, ensure_host_, progress);
 }
 
 void Store::SetUpdateSource(std::string_view id, std::string_view https_url) {
@@ -2175,7 +2177,7 @@ void Store::InstallFromCatalog(const CatalogEntry& entry, bool trust_new_native_
                                const TransferProgress& progress) {
     auto transport = Http(transport_);
     const auto update = ReadUpdate(*transport, entry.update_url, entry.id, entry.public_key);
-    DownloadAndInstall(game_root_, root_, *transport, update, entry.public_key,
+    DownloadAndInstall(*this, update_hooks_, game_root_, root_, *transport, update, entry.public_key,
         entry.update_url, trust_new_native_key, false, ensure_host_, progress);
 }
 

@@ -4,6 +4,7 @@
 #include "transfer_control.h"
 
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -24,15 +25,13 @@ struct UpdateBatchItem {
     std::string name;
 
     const std::string& Name() const { return name.empty() ? entry.id : name; }
-    void Apply(mods::Store& store, const mods::Store::TransferProgress& progress) const {
-        // Re-read the pinned feed and verify the selected version and hash just
-        // like a single update. Never turn an update into a new catalog install.
-        store.InstallUpdate(entry, progress);
+    std::vector<mods::Update> Apply(mods::Store& store, const mods::Store::TransferProgress& progress) const {
+        return store.InstallUpdate(entry, progress);
     }
 };
 
 // Snapshot the UI's completed checks. Visit installed dependencies first, but
-// never change the player's load order or fetch a dependency that isn't installed.
+// let the store resolve any additional dependencies declared by the new version.
 inline std::vector<UpdateBatchItem> PendingModUpdates(
     const std::vector<mods::Installed>& installed,
     const std::unordered_map<std::string, mods::Update>& updates) {
@@ -72,6 +71,7 @@ ModBatchResult RunModBatch(const std::vector<Item>& items, mods::Store& store,
                            TransferControl& control, Report report) {
     using Phase = mods::Store::TransferPhase;
     ModBatchResult result;
+    std::unordered_map<std::string, mods::Update> applied;
     for (std::size_t index = 0; index < items.size(); ++index) {
         const auto& item = items[index];
         const auto progress = [&](Phase phase, std::uint64_t downloaded, std::uint64_t total) {
@@ -81,7 +81,17 @@ ModBatchResult RunModBatch(const std::vector<Item>& items, mods::Store& store,
         try {
             progress(Phase::downloading, 0, 0);
             control.Checkpoint();
-            item.Apply(store, progress);
+            if constexpr (std::is_same_v<Item, UpdateBatchItem>) {
+                // A new dependency of an earlier update may itself be in this batch.
+                const auto it = applied.find(item.entry.id);
+                if (it == applied.end() || it->second.version != item.entry.version ||
+                    it->second.sha256 != item.entry.sha256) {
+                    for (auto& release : item.Apply(store, progress))
+                        applied.insert_or_assign(release.id, std::move(release));
+                }
+            } else {
+                item.Apply(store, progress);
+            }
             result.completed.push_back(item.entry.id);
         } catch (const TransferSkipped&) {
             ++result.skipped;

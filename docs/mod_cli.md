@@ -37,6 +37,8 @@ $cli = Join-Path (Split-Path -Parent $game) 'mods\cli.exe'
 
 `set-settings` 合并提供的字段。`settings` 读取包含默认值的生效配置。`resources` 显示应用依赖约束后的资源提供者。`list --json` 的 `dependency_issue` 显示未满足的依赖，`conflict_issue` 显示已启用但会因冲突跳过加载的 MOD；有依赖时先安装并启用依赖项，再启用使用者。违反依赖约束的移动、停用和回滚会被拒绝。
 
+更新时无需先停用。命令 update 按新版清单递归补齐依赖，已安装的依赖优先使用各自绑定的更新源，缺失时查询官方目录。新增依赖与主包使用同一签名公钥时自动安装；其他作者或无签名的新依赖须先单独确认安装，或使用管理器交互确认。失败或提交前取消不会切换版本。
+
 `safe-mode on` 对应关闭管理器顶部的「启用 MOD」总开关。`safe-mode off` 重新打开总开关。每个 MOD 的单独勾选保留，两种操作都在下次启动时生效。
 
 游戏退出后可用 `tidy-directory` 将多余根目录项目移至 `mods/rootelse`，再用 `restore-directory` 撤销该次移动。`directory-status` 输出恢复状态及配置路径。原版的 `config.cfg` 和 `pal4.set` 留在游戏根目录。
