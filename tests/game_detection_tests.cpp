@@ -70,6 +70,59 @@ void TestDiscovery() {
     Check(DetectGamesFromRoots(roots).size() == 1, "unrelated manifest or stale selection accepted");
 }
 
+void TestSteamLaunchGuard() {
+    Fixture f;
+    const auto client = f.root / L"Steam";
+    const auto library = f.root / L"其他库";
+    const auto game = library / L"steamapps/common/Custom PAL4";
+    const auto cube = f.root / L"Cube/games/apps";
+    const auto wegame = f.root / L"WeGame";
+    fs::create_directories(game / L"gamedata");
+    fs::create_directories(cube / L"1000001/gamedata");
+    fs::create_directories(wegame / L"gamedata");
+    std::string escaped;
+    for (const auto c : library.u8string()) {
+        if (c == '\\') escaped += '\\';
+        escaped += static_cast<char>(c);
+    }
+    const auto vdf = client / L"steamapps/libraryfolders.vdf";
+    const auto acf = library / L"steamapps/appmanifest_681820.acf";
+    const auto manifest = cube / L"app_1000001.manifest";
+    Write(vdf, "\"libraryfolders\" { \"1\" { \"path\" \"" + escaped + "\" } }");
+    Write(acf, R"("AppState" { "appid" "681820" "installdir" "Custom PAL4" })");
+    Write(manifest, "{\"appid\":1000001,\"name\":\"\xcf\xc9\xbd\xa3\"}");
+    const PlatformRoots roots{{client}, {f.root / L"Cube"}, {wegame, wegame / L".", f.root / L"stale", client}};
+    const auto steam = client / L"steam.exe";
+    Write(steam, "client");
+    Check(!CanLaunchViaSteam(game, steam, roots), "missing launch.exe accepted");
+    Write(game / L"launch.exe", "game");
+    Check(CanLaunchViaSteam(game, steam, roots), "registered legacy Steam installation rejected");
+    for (const auto& other : {wegame, cube / L"1000001", f.root / L"copy"}) {
+        Write(other / L"launch.exe", "game");
+        Write(other / kSetupPlatformFile, "steam");
+        Write(other / L"mods/display.ini", "[display]\nborderless=0\nmonitor=\nsteam=1\n");
+        Check(!CanLaunchViaSteam(other, steam, roots), "copied Steam configuration authorized another game");
+    }
+    for (const auto* marker : {"cube", "wegame", "manual", "unknown", ""}) {
+        Write(game / kSetupPlatformFile, marker);
+        Check(!CanLaunchViaSteam(game, steam, roots), "conflicting platform marker accepted");
+    }
+    Write(game / kSetupPlatformFile, "steam");
+    Check(CanLaunchViaSteam(game, steam, roots), "registered Steam game with marker rejected");
+    auto conflict = roots;
+    conflict.wegame_installs.push_back(game);
+    Check(!CanLaunchViaSteam(game, steam, conflict), "overlapping WeGame path accepted");
+    Write(client / L"steamapps/appmanifest_681820.acf", R"("appid" "681820" "installdir" "duplicate")");
+    fs::create_directories(client / L"steamapps/common/duplicate/gamedata");
+    Check(!CanLaunchViaSteam(game, steam, roots), "ambiguous Steam libraries accepted");
+    fs::remove(client / L"steamapps/appmanifest_681820.acf");
+    Write(f.root / L"second/steam.exe", "client");
+    Check(!CanLaunchViaSteam(game, f.root / L"second/steam.exe", roots), "wrong Steam client accepted");
+    Check(!CanLaunchViaSteam(game, {}, roots), "missing Steam client accepted");
+    Write(acf, R"("AppState" { "appid" "9999" "installdir" "Custom PAL4" })");
+    Check(!CanLaunchViaSteam(game, steam, roots), "changed Steam AppID accepted");
+}
+
 void TestPlatformMarker() {
     const auto steam = CpkRepairAdvice(GamePlatform::steam);
     const auto cube = CpkRepairAdvice(GamePlatform::cube);
@@ -176,6 +229,7 @@ void TestInstalled() {
 int main(int argc, char** argv) {
     try {
         TestDiscovery();
+        TestSteamLaunchGuard();
         TestPlatformMarker();
         TestResources();
         if (argc == 2 && std::string_view(argv[1]) == "--installed") TestInstalled();

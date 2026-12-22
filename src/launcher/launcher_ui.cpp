@@ -534,48 +534,68 @@ void DrawCustomResolution(LauncherUiState* const state) {
     ImGui::Dummy(ImVec2(badge.x, row));
 }
 
-void DrawVisualOptions(LauncherUiState* const state) {
-    bool vsync = state->display.sync != 0;
-    ImGui::TextUnformatted("画面选项");
+// Align wrapped help with the checkbox label, including at high display scales.
+bool DrawLaunchOption(const char* group, const char* label, bool& value, const char* help,
+                      const char* disabled_reason = nullptr) {
+    ImGui::Dummy(ImVec2(0, Px(4.0F)));
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(group);
     ImGui::SameLine(Px(135.0F));
-    if (ImGui::Checkbox("垂直同步", &vsync)) {
-        state->display.sync = vsync ? 1 : 0;
+    const float text_x = ImGui::GetCursorPosX() + ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x;
+    ImGui::BeginDisabled(disabled_reason != nullptr);
+    const bool changed = ImGui::Checkbox(label, &value);
+    ImGui::EndDisabled();
+
+    const float indent = text_x - ImGui::GetCursorPosX();
+    ImGui::Indent(indent);
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.72F, 0.71F, 0.75F, 1.0F));
+    ImGui::PushTextWrapPos(0.0F);
+    ImGui::TextUnformatted(help);
+    if (disabled_reason) {
+        ImGui::TextColored(kChampagne, "%s", disabled_reason);
     }
-    ImGui::SameLine(Px(245.0F));
-    ImGui::Checkbox("启用高 DPI，兼容 Windows 缩放（实验性）", &state->host_display.high_dpi);
-    if (ImGui::IsItemHovered()) {
-        ImGui::BeginTooltip();
-        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 26.0F);
-        ImGui::TextUnformatted(
-            "为游戏程序（PAL4.exe 与 PAL4-LAA.exe）设置「替代高 DPI 缩放行为：应用程序」兼容标志，"
-            "让游戏按物理像素创建窗口；普通窗口、无边框窗口和独占全屏都不再被 Windows 显示缩放放大，"
-            "分辨率按原值写入 config.cfg。\n\n"
-            "该选项默认关闭，三种显示模式都直接写入所选物理分辨率。\n\n"
-            "高缩放下若窗口被系统放大，可勾选启用；遇到窗口位置异常等兼容问题，取消勾选即可恢复 Windows 默认缩放。"
-            "关闭后在高缩放下普通窗口可能超出桌面，可把 Windows 缩放设为 100% 或选择较低分辨率。");
-        ImGui::PopTextWrapPos();
-        ImGui::EndTooltip();
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+    ImGui::Unindent(indent);
+    return changed;
+}
+
+void DrawLaunchOptions(LauncherUiState& state) {
+    auto& settings = state.host_display;
+    bool vsync = state.display.sync != 0;
+    bool changed = DrawLaunchOption("画面选项", "垂直同步", vsync,
+        "转动视角时，如果画面像被横着切开一样，开启此项可以减少撕裂。建议开启。");
+    if (changed) state.display.sync = vsync ? 1 : 0;
+    changed |= DrawLaunchOption("窗口缩放", "高 DPI 适配（实验性）", settings.high_dpi,
+        "可避免游戏窗口被放大后超出屏幕。如果 Windows「显示设置 → 缩放与布局」中的缩放比例超过 100%，建议启用此项。");
+    changed |= DrawLaunchOption("内存选项", "启用 4GB 内存支持（实验性）", settings.large_address_aware,
+        "遇到内存问题，建议优先启用「内存优化补丁」MOD。若仍因内存不足而闪退，再尝试开启此项。\n"
+        "4GB 内存支持仅适用于 64 位 Windows，可能导致高位地址错误，不建议长期启用。",
+        settings.launch_via_steam ? "如需启用，请先取消勾选下方的「记录 Steam 游戏时长」。" : nullptr);
+    if (state.steam_install) {
+        changed |= DrawLaunchOption("启动方式", "记录 Steam 游戏时长", settings.launch_via_steam,
+            "请先登录 Steam。游戏会直接启动并加载 MOD，退出游戏后自动停止计时。",
+            settings.large_address_aware ? "如需启用，请先取消勾选上方的「启用 4GB 内存支持」。" : nullptr);
     }
-    ImGui::TextUnformatted("内存选项");
-    ImGui::SameLine(Px(135.0F));
-    ImGui::Checkbox("启用 4GB 内存支持（实验性）", &state->host_display.large_address_aware);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("64 位 Windows 下，游戏可用虚拟地址空间上限从 2 GiB 提升至 4 GiB。\n启动独立的 PAL4-LAA.exe。若出现异常，请取消勾选并重新启动游戏。");
+    if (changed) state.display_feedback.clear();
 }
 
 void DrawDisplaySettings(LauncherUiState* const state) {
     ImGui::BeginChild(
-        "display_settings",
-        ImVec2(0.0F, Px(330.0F)),
-        ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
+        "display_settings", ImVec2(0.0F, 0.0F),
+        ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened | ImGuiChildFlags_AutoResizeY);
+    ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x - Px(135.0F));
     DrawDisplayModeSetting(state);
     const auto available = DrawDisplayMonitorSetting(state);
     DrawResolutionCombo(*state, available);
     if (state->show_custom_resolution) DrawCustomResolution(state);
-    ImGui::PushTextWrapPos(0.0F);
-    ImGui::TextDisabled("高缩放下若窗口被 Windows 放大，可开启「高 DPI」让游戏按物理像素显示；出现窗口位置异常时取消勾选，并把 Windows 缩放设为 100% 或选择较低分辨率。");
-    ImGui::PopTextWrapPos();
-    DrawVisualOptions(state);
+    ImGui::PopItemWidth();
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, Px(2.0F)));
+    ImGui::Separator();
+    DrawLaunchOptions(*state);
+    ImGui::PopStyleVar();
+    ImGui::Dummy(ImVec2(0, Px(1.0F)));
+    ImGui::SetCursorPosX(Px(135.0F));
     if (ImGui::Button("保存启动设置")) {
         std::wstring error;
         if (!pal4::mods::IdentifyGame(state->game_exe)) {

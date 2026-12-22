@@ -576,6 +576,9 @@ bool RunImGuiHost(
     CleanupDevice();
     if (IsWindow(hwnd)) {
         DestroyWindow(hwnd);
+        // WM_DESTROY posts WM_QUIT. Don't let it dismiss a subsequent launch error dialog.
+        MSG quit{};
+        PeekMessageW(&quit, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE);
     }
     UnregisterClassW(window_class.lpszClassName, window_class.hInstance);
     if (error) {

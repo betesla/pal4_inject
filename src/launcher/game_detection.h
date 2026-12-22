@@ -20,6 +20,8 @@ std::string CpkRepairAdvice(GamePlatform platform);
 inline constexpr auto kSetupPlatformFile = "mods/.pal4mods-setup/original/platform";
 std::string PlatformId(GamePlatform platform);
 std::vector<GameLocation> DetectGames();
+// Empty unless this exact installation belongs to the current Steam client.
+std::filesystem::path SteamClientForGame(const std::filesystem::path& directory);
 // Only pre-marker installations fall back to matching registered directories.
 GamePlatform InstalledPlatform(const std::filesystem::path& directory);
 
@@ -30,6 +32,8 @@ struct PlatformRoots {
     std::vector<std::filesystem::path> wegame_installs;
 };
 std::vector<GameLocation> DetectGamesFromRoots(const PlatformRoots& roots);
+bool CanLaunchViaSteam(const std::filesystem::path& directory, const std::filesystem::path& steam,
+                       const PlatformRoots& roots);
 
 enum class CpkStatus { original, modified, missing, unreadable, extra };
 
