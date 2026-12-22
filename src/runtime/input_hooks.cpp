@@ -60,6 +60,7 @@ using UpdateKeyTimingInfoFn = int (__thiscall*)(void*, int, int, int);
 using InitializeDirectInputFn = int (__thiscall*)(void*, HINSTANCE, int, int);
 using UiFrameManagerSetCursorFn = char (__thiscall*)(void*, const char*);
 using GiTalkFn = char (__cdecl*)(void*, void*);
+using DialogueTextShowFn = void* (__thiscall*)(void*, void*, float);
 using MapVirtualKeyToUiKeyFn = int (__thiscall*)(void*, unsigned int);
 using EnableMouseCaptureFn = void (__thiscall*)(unsigned char*);
 using DisableMouseCaptureFn = void (__thiscall*)(unsigned char*);
@@ -95,6 +96,7 @@ UpdateInputDeviceStateFn g_original_update_input_device_state = nullptr;
 InitializeDirectInputFn g_original_initialize_direct_input = nullptr;
 UiFrameManagerSetCursorFn g_original_ui_frame_manager_set_cursor = nullptr;
 GiTalkFn g_original_gi_talk = nullptr;
+DialogueTextShowFn g_original_dialogue_text_show = nullptr;
 std::atomic<DWORD> g_process_inputs_thread_id{0};
 SynchronousUiMessageQueue g_main_thread_ui_queue;
 constexpr std::uint32_t kMainThreadUiDispatchTimeoutMs = 5000;
@@ -1108,6 +1110,34 @@ char CallOriginalGiTalk(void* const text_arg, void* const voice_key_arg) {
     return g_original_gi_talk(text_arg, voice_key_arg);
 }
 
+// Dialogue-box text setter reached by giTalk (0x5DFB10) and giRandTalk (0x5DFEE0).
+// giTalk handles its own voice from its voice-key argument; giRandTalk shows random
+// town NPC lines without ever calling giTalk, so resolve the voice table here.
+void* __fastcall Hook_DialogueTextShow(
+    void* const self,
+    void* const,
+    void* const text_arg,
+    const float delay) {
+    auto& state = GetRuntimeState();
+    state.IncrementHookCall(HookId::dialogue_text_show);
+    if (text_arg && !IsGiTalkVoiceRequestActive()) {
+        const auto raw_text = ReadGiTalkStringRawBytes(text_arg);
+        if (!raw_text.empty()) {
+            const auto lookup = ObserveDialogueLineFromDialogShow(raw_text, false);
+            if (lookup.kind == DialogueVoiceDecision::Kind::kPlay &&
+                !lookup.voice_id.empty()) {
+                PlayDialogueVoiceSample(lookup.voice_id);
+            }
+        }
+    }
+    if (!g_original_dialogue_text_show) {
+        state.SetHookError(HookId::dialogue_text_show,
+                           "original dialogue text show trampoline is null");
+        return nullptr;
+    }
+    return g_original_dialogue_text_show(self, text_arg, delay);
+}
+
 char __cdecl Hook_GiTalk(void* text_arg, void* voice_key_arg) {
     auto& state = GetRuntimeState();
     state.IncrementHookCall(HookId::gi_talk);
@@ -1183,6 +1213,8 @@ void* GetReplacementForHook(const HookId id) {
         return reinterpret_cast<void*>(&Hook_InitializeDirectInput);
     case HookId::gi_talk:
         return reinterpret_cast<void*>(&Hook_GiTalk);
+    case HookId::dialogue_text_show:
+        return reinterpret_cast<void*>(&Hook_DialogueTextShow);
     default:
         if (void* replacement = GetGamepadControlReplacementForHook(id)) {
             return replacement;
@@ -1257,6 +1289,10 @@ void SetOriginalTrampoline(const HookId id, void* trampoline) {
         break;
     case HookId::gi_talk:
         g_original_gi_talk = reinterpret_cast<GiTalkFn>(trampoline);
+        break;
+    case HookId::dialogue_text_show:
+        g_original_dialogue_text_show =
+            reinterpret_cast<DialogueTextShowFn>(trampoline);
         break;
     default:
         SetVrOriginalTrampoline(id, trampoline);

@@ -43,7 +43,7 @@ constexpr std::array<EnumName<ScriptMode>, 3> kScriptModes{{
     {ScriptMode::csb, "csb"},
 }};
 
-constexpr std::array<EnumName<HookId>, 55> kHookIds{{
+constexpr std::array<EnumName<HookId>, 56> kHookIds{{
     {HookId::process_ui_event, "process_ui_event"},
     {HookId::handle_ui_message, "handle_ui_message"},
     {HookId::simulate_key_press_and_release, "simulate_key_press_and_release"},
@@ -51,6 +51,7 @@ constexpr std::array<EnumName<HookId>, 55> kHookIds{{
     {HookId::update_input_device_state, "update_input_device_state"},
     {HookId::initialize_direct_input, "initialize_direct_input"},
     {HookId::gi_talk, "gi_talk"},
+    {HookId::dialogue_text_show, "dialogue_text_show"},
     {HookId::cegui_renderer_constructor_2, "cegui_renderer_constructor_2"},
     {HookId::cegui_system_initialize, "cegui_system_initialize"},
     {HookId::load_font_file, "load_font_file"},

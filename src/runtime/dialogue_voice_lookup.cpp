@@ -389,7 +389,10 @@ void DialogueVoiceLookup::RecordText(std::string_view raw_gbk) {
     }
 }
 
-DialogueVoiceDecision ObserveDialogueLine(std::string_view raw_gbk, bool has_native_voice) {
+namespace {
+
+DialogueVoiceDecision ObserveDialogueLineTagged(std::string_view raw_gbk, bool has_native_voice,
+                                                const char* hook_name) {
     EnsureDialogueVoiceTablesLoaded();
     auto& lookup = GlobalLookup();
     DialogueVoiceDecision decision;
@@ -397,7 +400,7 @@ DialogueVoiceDecision ObserveDialogueLine(std::string_view raw_gbk, bool has_nat
         decision = lookup.Resolve(raw_gbk);
         const std::string display =
             !decision.display.empty() ? decision.display : DecodeGbkForLog(raw_gbk);
-        std::string line = "hook=gi_talk media=voice event=voice_lookup ";
+        std::string line = std::string("hook=") + hook_name + " media=voice event=voice_lookup ";
         switch (decision.kind) {
             case DialogueVoiceDecision::Kind::kPlay:
                 line += "result=hit voice_key=" + decision.voice_id;
@@ -420,6 +423,17 @@ DialogueVoiceDecision ObserveDialogueLine(std::string_view raw_gbk, bool has_nat
     }
     lookup.RecordText(raw_gbk);
     return decision;
+}
+
+}  // namespace
+
+DialogueVoiceDecision ObserveDialogueLine(std::string_view raw_gbk, bool has_native_voice) {
+    return ObserveDialogueLineTagged(raw_gbk, has_native_voice, "gi_talk");
+}
+
+DialogueVoiceDecision ObserveDialogueLineFromDialogShow(std::string_view raw_gbk,
+                                                        bool has_native_voice) {
+    return ObserveDialogueLineTagged(raw_gbk, has_native_voice, "dialogue_text_show");
 }
 
 void ResetDialogueVoiceLookupForTests() {

@@ -311,6 +311,7 @@ void TestHookInventory() {
     bool found_process_ui_event = false;
     bool found_handle_ui_message = false;
     bool found_gi_talk = false;
+    bool found_dialogue_text_show = false;
     bool found_script_query = false;
     bool found_cegui_renderer_ctor = false;
     bool found_cegui_system_init = false;
@@ -367,6 +368,14 @@ void TestHookInventory() {
             found_gi_talk = true;
             assert(hook.mode == pal4::inject::HookMode::observe_only);
             assert(hook.patch_span == 8);
+        }
+        if (hook.id == HookId::dialogue_text_show) {
+            found_dialogue_text_show = true;
+            assert(hook.mode == pal4::inject::HookMode::observe_only);
+            assert(hook.patch_span == 8);
+            assert(hook.ida_ea == pal4::inject::ida::kDialogueTextShow);
+            assert(!hook.bootstrap_required);
+            assert(pal4::inject::IsBootstrapHook(hook.id));
         }
         if (hook.id == HookId::cegui_renderer_constructor_2) {
             found_cegui_renderer_ctor = true;
@@ -592,6 +601,7 @@ void TestHookInventory() {
     assert(found_process_ui_event);
     assert(found_handle_ui_message);
     assert(found_gi_talk);
+    assert(found_dialogue_text_show);
     assert(found_script_query);
     assert(found_cegui_renderer_ctor);
     assert(found_cegui_system_init);

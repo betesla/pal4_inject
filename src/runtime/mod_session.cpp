@@ -569,10 +569,12 @@ bool ModSessionNeedsHook(HookId id) noexcept {
     }
     if (!g_session || g_session->required_hooks.contains(id)) return true;
     switch (id) {
-    case HookId::gi_talk: {
-        // Dialogue-voice lookup tables are consulted by the giTalk hook, so the hook must
-        // be installed whenever any active MOD ships gamedata/dialogue_voice/*.tsv. It used
-        // to be installed only because the official dialogue_volume MOD required it.
+    case HookId::gi_talk:
+    case HookId::dialogue_text_show: {
+        // Dialogue-voice lookup tables are consulted by the giTalk hook and by the
+        // dialogue-text hook (random town NPC chatter goes through giRandTalk, which
+        // never calls giTalk), so both must be installed whenever any active MOD
+        // ships gamedata/dialogue_voice/*.tsv.
         for (const auto& entry : g_session->resources) {
             const auto& key = entry.first;
             if (key.starts_with(L"gamedata/dialogue_voice/") && key.ends_with(L".tsv")) {
