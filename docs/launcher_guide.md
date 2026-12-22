@@ -1,6 +1,6 @@
 # PAL4Plus（P4P）使用说明
 
-本文以下内容仅适用于 v0.2.x 历史整合包，不适用于当前 `PAL4Mods.exe`。v0.3.24 首次安装或完整迁移请从 [Gitee](https://gitee.com/betesla/pal4_inject/releases/tag/v0.3.24) 或 [GitHub](https://github.com/betesla/pal4_inject/releases/tag/v0.3.24) 下载 `PAL4Mods_Setup_v0.3.24.exe`，在检测到的平台游戏目录或手选目录执行相同的原版资源校验。安装目标只在安装器中选择。标准 CPK 缺失、被修改或读取失败时，建议回相应平台修复（手选目录回原购买平台），之后重新检查；安装器不修改 CPK，明确接受崩溃风险才可带异常继续安装。安装后从对应游戏目录运行管理器，不再切换目录或程序；「游戏」页显示原版或修改版、平台（手选目录为未知）和 CPK 异常，也可手动复检。已有兼容宿主在游戏目录使用正确的 `PAL4.exe` 时可自动更新；自动更新不创建首次备份或卸载器。完整步骤见[安装与卸载](mod_host.md#安装)。
+本文以下内容仅适用于 v0.2.x 历史整合包，不适用于当前 `PAL4Mods.exe`。v0.3.25 首次安装或完整迁移请从 [Gitee](https://gitee.com/betesla/pal4_inject/releases/tag/v0.3.25) 或 [GitHub](https://github.com/betesla/pal4_inject/releases/tag/v0.3.25) 下载 `PAL4Mods_Setup_v0.3.25.exe`，在检测到的平台游戏目录或手选目录执行相同的原版资源校验。安装目标只在安装器中选择。标准 CPK 缺失、被修改或读取失败时，建议回相应平台修复（手选目录回原购买平台），之后重新检查；安装器不修改 CPK，明确接受崩溃风险才可带异常继续安装。安装后从对应游戏目录运行管理器，不再切换目录或程序；「游戏」页显示原版或修改版、平台（手选目录为未知）和 CPK 异常，也可手动复检。已有兼容宿主在游戏目录使用正确的 `PAL4.exe` 时可自动更新；自动更新不创建首次备份或卸载器。完整步骤见[安装与卸载](mod_host.md#安装)。
 
 双击 `PAL4Plus.exe` 会打开中文启动器。所有常用配置都在游戏启动前保存，runtime DLL 不再创建游戏内控制面板。
 
