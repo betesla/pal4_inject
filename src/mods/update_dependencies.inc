@@ -144,6 +144,7 @@ std::vector<Update> DownloadAndInstall(const Store& store, const Store::UpdateHo
     }
     Require(state.order.size() <= 1024, "安装依赖后 MOD 数量超出限制。");
     if (enable) for (const auto& id : plan.required) Record(state, id)["enabled"] = true;
+    RetireMergedPackages(base, root, state, replacements);
     const auto manifests = ReadManifests(base, root, state, replacements);
     ArrangePriority(state, manifests);
     CheckAffectedDependents(state, manifests, plan.required);

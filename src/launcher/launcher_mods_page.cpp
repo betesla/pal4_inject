@@ -514,6 +514,11 @@ void CollectJob(ModsPage& page, const std::filesystem::path& target, const GameD
     if (result.status) page.status = std::move(*result.status);
     if (result.local) {
         page.installed = std::move(result.local->installed);
+        // A merged release can remove several former dependencies at once.
+        std::erase_if(page.updates, [&](const auto& item) {
+            return std::none_of(page.installed.begin(), page.installed.end(),
+                [&](const auto& row) { return row.manifest.id == item.first; });
+        });
         page.resources = std::move(result.local->resources);
         page.edit_id.clear();
     }
@@ -1431,6 +1436,14 @@ void InstallModUpdate(ModsPage& page, ImGuiID anchor, const Update& update, cons
             result.message = applied.size() > 1
                 ? "已更新并补齐 " + std::to_string(applied.size() - 1) + " 项依赖，下一次启动生效"
                 : "已更新，下一次启动生效";
+            for (const auto& row : result.local->installed) {
+                if (row.manifest.id != next.id || row.manifest.replaces.empty()) continue;
+                for (const auto& other : result.local->installed) {
+                    const auto& ids = row.manifest.replaces;
+                    if (std::find(ids.begin(), ids.end(), other.manifest.id) != ids.end())
+                        result.message += "；保留共享或未确认归属的资源包：" + other.manifest.name;
+                }
+            }
             return result;
         });
     if (page.transfer) page.transfer->subject = message;

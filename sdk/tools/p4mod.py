@@ -19,15 +19,10 @@ MOD_ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,95}\Z")
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
 PRIVATE_MAGIC = b"ECS2"
 PUBLIC_MAGIC = b"ECS1"
-MAX_PAYLOAD = 512 * 1024 * 1024
-MAX_MEDIA = 8 * 1024 * 1024 * 1024
 # The archive may be stored, slightly larger than its payload plus ZIP headers
 # and the manifest/signature entries.
-MAX_PACKAGE = MAX_MEDIA + MAX_PAYLOAD + 64 * 1024 * 1024
-MEDIA_RE = re.compile(
-    r"(?:\.cpk\Z|\Agamedata/PALSound/.+\.(?:mp3|wav)\Z|\Agamedata/video/[^/]+\.bik\Z)",
-    re.I,
-)
+MAX_EXPANDED = 8704 * 1024 * 1024
+MAX_PACKAGE = MAX_EXPANDED + 64 * 1024 * 1024
 MAX_ENTRIES = 10_000
 MAX_SUPPORT_IMAGE = 2 * 1024 * 1024
 OFFICIAL_FEATURES = {
@@ -126,6 +121,19 @@ def validate_manifest(manifest):
         required.add(dependency_id)
     for field in ("name", "author", "description"):
         require(isinstance(manifest.get(field), str) and manifest[field].strip(), f"{field} is required.")
+    if "min_host_version" in manifest:
+        minimum = manifest["min_host_version"]
+        require(isinstance(minimum, str) and len(minimum) <= 40 and VERSION.fullmatch(minimum) and
+                all(int(part) <= 0xffffffff for part in minimum.split(".")), "Invalid minimum host version.")
+    replaces = manifest.get("replaces", [])
+    require(isinstance(replaces, list) and len(replaces) <= 128, "Invalid MOD replacement list.")
+    seen = set()
+    for child in replaces:
+        require(isinstance(child, str) and MOD_ID.fullmatch(child) and child[-1].isalnum() and
+                ".." not in child and child != mod_id and child not in required and child not in seen,
+                "Invalid, duplicate or required replacement ID.")
+        safe_path(child)
+        seen.add(child)
     for field in ("homepage", "update_url"):
         value = manifest.get(field)
         if value:
@@ -300,11 +308,6 @@ def verify_signature(data, signature, public_hex):
         key.verify(data, signature)
 
 
-def is_media_path(relative):
-    """Video archives and voice recordings get a separate quota."""
-    return bool(MEDIA_RE.search(relative))
-
-
 def collect_payload(root, kind):
     files = {}
     if not root:
@@ -312,7 +315,6 @@ def collect_payload(root, kind):
     require(root.is_dir(), f"Payload directory not found: {root}")
     folded = set()
     size_total = 0
-    media_total = 0
     for path in sorted(root.rglob("*")):
         info = path.lstat()
         require(not path.is_symlink() and not
@@ -327,12 +329,8 @@ def collect_payload(root, kind):
                                    (kind in ("native", "official") and directory == "bin")),
                 f"Unexpected payload location: {relative}")
         require(relative.lower() not in folded, f"Duplicate Windows path: {relative}")
-        if is_media_path(relative):
-            media_total += info.st_size
-            require(media_total <= MAX_MEDIA, "MOD media payload is too large.")
-        else:
-            size_total += info.st_size
-            require(size_total <= MAX_PAYLOAD, "MOD payload is too large.")
+        size_total += info.st_size
+        require(size_total <= MAX_EXPANDED, "MOD payload is too large.")
         folded.add(relative.lower())
         files[relative] = path
     return files
@@ -351,6 +349,7 @@ def create_package(manifest, payload_root, output, private_key=None):
     manifest["files"] = [
         {"path": name, "size": sizes[name], "sha256": sha256_file(path)} for name, path in paths.items()
     ]
+    require(not manifest.get("replaces") or private_key, "MOD replacements must be signed.")
     manifest.pop("public_key", None)
     if private_key:
         manifest["public_key"] = public_key_from_private(private_key).hex()
@@ -381,16 +380,11 @@ def inspect_package(path):
         require(len(entries) <= MAX_ENTRIES, "Too many MOD archive entries.")
         names = set()
         expanded = 0
-        media = 0
         for entry in entries:
             safe_path(entry.filename)
             canonical = entry.filename.lower()
-            if is_media_path(entry.filename):
-                media += entry.file_size
-                require(media <= MAX_MEDIA, "ZIP media payload is too large.")
-            else:
-                expanded += entry.file_size
-                require(expanded <= MAX_PAYLOAD, "ZIP payload is too large.")
+            expanded += entry.file_size
+            require(expanded <= MAX_EXPANDED, "ZIP payload is too large.")
             require(canonical not in names and not entry.is_dir(), f"Duplicate or directory ZIP entry: {entry.filename}")
             names.add(canonical)
         require(archive.getinfo("mod.json").file_size <= 1024 * 1024, "Manifest is too large.")

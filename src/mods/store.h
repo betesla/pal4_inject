@@ -63,6 +63,7 @@ struct Manifest {
     std::vector<std::string> supports;
     std::vector<std::string> conflicts;
     std::vector<Dependency> dependencies;
+    std::vector<std::string> replaces;
     std::vector<std::string> claims;
     std::vector<PatchRange> patch_ranges;
     std::optional<std::vector<pal4::inject::HookId>> required_hooks;

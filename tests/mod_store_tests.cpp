@@ -956,6 +956,97 @@ void TestUpdateDependencies() {
           "disabled root unexpectedly activated newly installed dependency");
 }
 
+void TestRetiredDependencies() {
+    for (const bool enabled : {true, false}) {
+        Fixture fixture;
+        mods::Store store(fixture.root);
+        AuthorKey author, other;
+        const auto package = [&](const Json& doc, AuthorKey& key, const char* suffix) {
+            auto signed_doc = doc;
+            signed_doc["public_key"] = key.Public();
+            const auto raw = signed_doc.dump();
+            const auto path = fixture.root / (doc.at("id").get<std::string>() + suffix + ".zip");
+            Write(path, Zip({{"mod.json", raw}, {"mod.sig", key.Sign(raw)}}));
+            return path;
+        };
+        const auto install = [&](const Json& doc, AuthorKey& key) {
+            const auto id = doc.at("id").get<std::string>();
+            store.InstallPackage(package(doc, key, "-initial"), mods::AuthorApproval{id, key.Public()});
+        };
+        const auto lookup = [&](const std::string& id) {
+            auto entries = store.List();
+            return std::find_if(entries.begin(), entries.end(), [&](const auto& e) {
+                return e.manifest.id == id;
+            }) != entries.end();
+        };
+        const auto row = [&](const std::string& id) {
+            const auto entries = store.List();
+            const auto it = std::find_if(entries.begin(), entries.end(), [&](const auto& e) {
+                return e.manifest.id == id;
+            });
+            Check(it != entries.end(), "expected retained MOD missing");
+            return *it;
+        };
+        const auto dep = [](const char* id) { return Json{{"id", id}, {"min_version", "1.0.0"}}; };
+        const auto obsolete = Document("test.retire.obsolete");
+        const auto shared = Document("test.retire.shared");
+        const auto foreign = Document("test.retire.foreign");
+        install(obsolete, author); install(shared, author); install(foreign, other);
+        auto consumer = Document("test.retire.consumer");
+        consumer["dependencies"] = Json::array({dep("test.retire.shared")});
+        install(consumer, author); // Disabled references are still ownership references.
+        const auto shared_active = Document("test.retire.sharedactive");
+        install(shared_active, author);
+        auto active_consumer = Document("test.retire.activeconsumer");
+        active_consumer["dependencies"] = Json::array({dep("test.retire.sharedactive")});
+        install(active_consumer, author);
+        auto root = Document("test.retire.root");
+        root["dependencies"] = Json::array({dep("test.retire.obsolete"), dep("test.retire.shared"),
+                                             dep("test.retire.foreign"), dep("test.retire.sharedactive")});
+        install(root, author);
+        if (enabled) {
+            store.SetEnabled("test.retire.obsolete", true);
+            store.SetEnabled("test.retire.shared", true);
+            store.SetEnabled("test.retire.foreign", true);
+            store.SetEnabled("test.retire.sharedactive", true);
+            store.SetEnabled("test.retire.activeconsumer", true);
+            store.SetEnabled("test.retire.root", true);
+        }
+        auto next = root;
+        next["version"] = "2.0.0";
+        next["dependencies"] = Json::array();
+        next["replaces"] = Json::array({"test.retire.obsolete", "test.retire.shared", "test.retire.foreign",
+                                        "test.retire.sharedactive"});
+        const auto new_package = package(next, author, "-next");
+
+        // Merely inspecting or abandoning a proposed update has no effects.
+        (void)store.InspectPackage(new_package);
+        Check(lookup("test.retire.obsolete") && row("test.retire.root").manifest.version == "1.0.0",
+              "inspection retired a dependency");
+        auto future = next;
+        future["min_host_version"] = "99.1.2";
+        const auto future_package = package(future, author, "-future");
+        Rejects([&] { store.InstallPackage(future_package); }, "future minimum host version was accepted");
+        Check(lookup("test.retire.obsolete") && lookup("test.retire.shared") && lookup("test.retire.foreign") &&
+              row("test.retire.root").manifest.version == "1.0.0" && row("test.retire.root").enabled == enabled,
+              "failed update retired a dependency or changed root state");
+
+        store.InstallPackage(new_package);
+        Check(!lookup("test.retire.obsolete"), "obsolete unshared same-author dependency not retired");
+        Check(lookup("test.retire.shared"), "dependency referenced by disabled MOD was retired");
+        Check(lookup("test.retire.sharedactive"), "dependency referenced by another MOD was retired");
+        Check(lookup("test.retire.foreign"), "different-author dependency was retired");
+        Check(row("test.retire.root").manifest.version == "2.0.0" && row("test.retire.root").enabled == enabled,
+              "root update changed enabled state");
+        store.Rollback("test.retire.root");
+        Check(lookup("test.retire.obsolete") && row("test.retire.root").manifest.version == "1.0.0" &&
+              row("test.retire.root").enabled == enabled,
+              "rollback did not restore retired dependency and root state");
+        Check(row("test.retire.obsolete").enabled == enabled && !row("test.retire.consumer").enabled,
+              "rollback changed restored dependency or disabled consumer state");
+    }
+}
+
 void TestFederatedCatalog() {
     Fixture fixture;
     const auto transport = std::make_shared<Offline>();
@@ -1657,6 +1748,7 @@ int main(int argc, char** argv) {
         TestRequiredHooks();
         TestSignature();
         TestUpdateDependencies();
+        TestRetiredDependencies();
         TestFederatedCatalog();
         TestCatalogMigration();
         TestBoundedJobs();

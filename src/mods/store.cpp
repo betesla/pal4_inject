@@ -31,16 +31,12 @@ namespace fs = std::filesystem;
 namespace updater = pal4::inject::update;
 using Json = nlohmann::json;
 
-constexpr std::uint64_t kMaxPayload = 512ULL * 1024 * 1024;
-constexpr std::uint64_t kMaxMedia = 8ULL * 1024 * 1024 * 1024;
-constexpr std::uint64_t kMaxExpanded = kMaxMedia + kMaxPayload;
+constexpr std::uint64_t kMaxExpanded = 8704ULL * 1024 * 1024;
 // A stored archive is slightly larger than its payload; leave room for ZIP
 // headers, mod.json and mod.sig.
 constexpr std::uint64_t kMaxPackage = kMaxExpanded + 64ULL * 1024 * 1024;
 constexpr std::uint64_t kMaxBundleExpanded = 6144ULL * 1024 * 1024;
 // Keep in sync with MEDIA_RE in sdk/tools/p4mod.py.
-constexpr wchar_t kMediaPattern[] =
-    LR"RE((?:\.cpk\z|\Agamedata/PALSound/.+\.(?:mp3|wav)\z|\Agamedata/video/[^/]+\.bik\z))RE";
 constexpr std::size_t kMaxDocument = 2 * 1024 * 1024;
 constexpr std::size_t kMaxSupportImage = 2 * 1024 * 1024;
 constexpr std::size_t kMaxEntries = 10000;
@@ -261,6 +257,8 @@ private:
 struct State {
     Json entries = Json::object();
     std::vector<std::string> order;
+    // Version directories archived or restored at the state commit boundary.
+    std::vector<std::pair<fs::path, fs::path>> moves;
 };
 
 State LoadState(const fs::path& base, const fs::path& root) {
@@ -289,7 +287,27 @@ State LoadState(const fs::path& base, const fs::path& root) {
 }
 
 void SaveState(const fs::path& root, const State& state) {
-    AtomicWrite(root / L"state.json", Json{{"schema", 1}, {"entries", state.entries}, {"order", state.order}}.dump(2));
+    std::size_t moved = 0;
+    try {
+        for (const auto& [from, to] : state.moves) {
+            Require(!fs::exists(to), "回滚备份目录已经存在，未覆盖任何文件。");
+            fs::create_directories(to.parent_path());
+            fs::rename(from, to);
+            ++moved;
+        }
+        AtomicWrite(root / L"state.json", Json{{"schema", 1}, {"entries", state.entries}, {"order", state.order}}.dump(2));
+    } catch (...) {
+        while (moved) {
+            const auto& [from, to] = state.moves[--moved];
+            std::error_code ec;
+            fs::rename(to, from, ec);
+        }
+        throw;
+    }
+    for (const auto& [from, to] : state.moves) {
+        std::error_code ec;
+        if (fs::is_empty(from.parent_path(), ec)) fs::remove(from.parent_path(), ec);
+    }
 }
 
 const Json& Record(const State& state, std::string_view id) {
@@ -436,6 +454,13 @@ Manifest ParseManifest(std::string_view input) {
     manifest.supports = StringFields(doc, "supports");
     manifest.conflicts = StringFields(doc, "conflicts");
     manifest.claims = StringFields(doc, "claims");
+    manifest.replaces = StringFields(doc, "replaces");
+    const auto minimum = Field(doc, "min_host_version", 40);
+    if (!minimum.empty()) {
+        Require(ValidVersion(minimum), "最低宿主版本格式无效。");
+        if (updater::IsNewerVersion(minimum, PAL4_MOD_HOST_VERSION))
+            throw std::runtime_error("请先更新 PAL4Mods 管理器至 " + minimum + " 或更新版本。");
+    }
     Require(ValidId(manifest.id) && ValidVersion(manifest.version), "MOD ID 或版本无效。");
     if (const auto dependencies = doc.find("dependencies"); dependencies != doc.end()) {
         Require(dependencies->is_array() && dependencies->size() <= 128, "MOD 依赖列表无效。");
@@ -453,6 +478,11 @@ Manifest ParseManifest(std::string_view input) {
             }
             manifest.dependencies.push_back(std::move(dependency));
         }
+    }
+    for (const auto& id : manifest.replaces) {
+        Require(ValidId(id) && id != manifest.id && !manifest.public_key.empty() &&
+                std::none_of(manifest.dependencies.begin(), manifest.dependencies.end(),
+                    [&](const auto& dep) { return dep.id == id; }), "被合并的 MOD 声明无效。");
     }
     Require((manifest.homepage.empty() || updater::IsHttpsUrl(manifest.homepage)) &&
         (manifest.update_url.empty() || updater::IsHttpsUrl(manifest.update_url)),
@@ -732,7 +762,7 @@ std::string PriorityOrderError(const Manifest& first, const Manifest& second) {
 
 namespace {
 
-constexpr char kZipScript[] = R"PS(param([string]$Package,[string]$Destination,[string]$Kind,[string]$SpaceReport,[string]$MediaPattern,[long]$MediaLimit,[long]$PayloadLimit)
+constexpr char kZipScript[] = R"PS(param([string]$Package,[string]$Destination,[string]$Kind,[string]$SpaceReport,[long]$ExpandedLimit)
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -lt 5) { exit 27 }
 try {
@@ -744,7 +774,6 @@ try {
     if ($archive.Entries.Count -gt 10000) { throw 'Too many entries' }
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $total = [long]0
-    $mediaTotal = [long]0
     $root = [IO.Path]::GetFullPath($Destination) + [IO.Path]::DirectorySeparatorChar
     foreach ($entry in $archive.Entries) {
         $raw = $entry.FullName
@@ -771,21 +800,11 @@ try {
             !$name.StartsWith('gamedata/',[StringComparison]::Ordinal) -and
             !$name.StartsWith('bin/',[StringComparison]::Ordinal) -and
             !$name.StartsWith('assets/',[StringComparison]::Ordinal)) { throw 'Unexpected package entry' }
-        # Resource-heavy payloads (video archives and voice recordings) get their own
-        # quota so a content MOD can ship real assets without raising the limit for
-        # everything else. The pattern and both limits come from the host so they
-        # stay in sync with the SDK.
-        $isMedia = $name -match $MediaPattern
         $limit = if ($name -ceq 'mod.json' -or $name -ceq 'bundle.json') { 2097152 }
-            elseif ($name -ceq 'mod.sig') { 64 }
-            elseif ($name.StartsWith('assets/',[StringComparison]::Ordinal)) { 2097152 }
-            elseif ($isMedia) { $MediaLimit } else { $PayloadLimit }
+            elseif ($name -ceq 'mod.sig') { 64 } else { $ExpandedLimit }
         if ($entry.Length -lt 0 -or $entry.Length -gt $limit -or
-            ($isMedia -and $mediaTotal -gt ($MediaLimit - $entry.Length)) -or
-            (!$isMedia -and $total -gt ($PayloadLimit - $entry.Length))) {
-            throw 'Expanded ZIP limit'
-        }
-        if ($isMedia) { $mediaTotal += $entry.Length } else { $total += $entry.Length }
+            $total -gt ($ExpandedLimit - $entry.Length)) { throw 'Expanded ZIP limit' }
+        $total += $entry.Length
         if ($isDir -and $entry.Length -ne 0) { throw 'Invalid ZIP directory' }
     }
     # The staging directory exists, but the payload directory does not. Query
@@ -803,7 +822,7 @@ public static class Pal4StageSpace {
     [UInt64]$free = 0
     if (![Pal4StageSpace]::GetDiskFreeSpaceEx([IO.Path]::GetDirectoryName($Destination),
             [ref]$available, [ref]$capacity, [ref]$free)) { exit 29 }
-    $required = $total + $mediaTotal
+    $required = $total
     # Always report the expanded size first: the host scales the extraction
     # timeout with it instead of using a fixed deadline.
     $spaceTmp = "$SpaceReport.tmp"
@@ -879,9 +898,7 @@ public:
             L" -Package " + updater::QuoteArgument(fs::absolute(zip).wstring()) +
             L" -Destination " + updater::QuoteArgument(output.wstring()) + L" -Kind " + updater::QuoteArgument(kind) +
             L" -SpaceReport " + updater::QuoteArgument(space_report.wstring()) +
-            L" -MediaPattern " + updater::QuoteArgument(kMediaPattern) +
-            L" -MediaLimit " + std::to_wstring(kMaxMedia) +
-            L" -PayloadLimit " + std::to_wstring(kMaxPayload);
+            L" -ExpandedLimit " + std::to_wstring(kMaxExpanded);
         STARTUPINFOW startup{};
         startup.cb = sizeof(startup);
         PROCESS_INFORMATION process{};
@@ -954,6 +971,8 @@ Installed ReadInstalled(const fs::path& base, const fs::path& root, const State&
     result.update_source = CurrentOfficialFeed(record.value("source", std::string{}), id);
     const auto version = record.at("version").get<std::string>();
     result.directory = VersionDirectory(root, id, version);
+    for (const auto& [from, to] : state.moves)
+        if (to == result.directory.parent_path()) result.directory = from / fs::path(version);
     try {
         result.manifest = ReadManifest(base, result.directory, verify_files).manifest;
         Require(result.manifest.id == id && result.manifest.version == version &&
@@ -1270,11 +1289,14 @@ void MovePayload(const fs::path& payload, const std::optional<fs::path>& destina
     }
 }
 
+#include "package_replacements.inc"
+
 void Promote(const fs::path& base, const fs::path& root, const fs::path& payload,
     const Verified& verified, State& state, bool trust_new_key, bool require_newer,
     const Store::EnsureHost& ensure_host) {
     const auto destination = PreparePromotion(base, root, verified, state, trust_new_key, require_newer);
     const auto& manifest = verified.manifest;
+    RetireMergedPackages(base, root, state, {&manifest});
     const auto manifests = ReadManifests(base, root, state, {&manifest});
     ArrangePriority(state, manifests);
     CheckAffectedDependents(state, manifests, {manifest.id});
@@ -1656,9 +1678,11 @@ void Store::Rollback(std::string_view id) {
     const auto old = ReadManifest(game_root_, VersionDirectory(root_, id, previous), true).manifest;
     Require(old.id == id && old.version == previous && old.public_key == record.value("key", std::string{}),
         "回滚版本与已确认的作者公钥不匹配。");
-    if (record.at("enabled").get<bool>()) CheckConflicts(game_root_, root_, state, old, ReadCachedConflicts());
+    RestoreMergedPackages(game_root_, root_, state, old);
     record["previous"] = record.at("version").get<std::string>();
     record["version"] = previous;
+    RetireMergedPackages(game_root_, root_, state, {&old});
+    if (record.at("enabled").get<bool>()) CheckConflicts(game_root_, root_, state, old, ReadCachedConflicts());
     const auto manifests = ReadManifests(game_root_, root_, state, {&old});
     CheckDependents(state, manifests, id, previous);
     CheckAffectedDependents(state, manifests, {old.id});
@@ -1942,6 +1966,7 @@ bool Store::InstallBundleImpl(const fs::path& zip, const std::vector<AuthorAppro
         destinations.push_back(PreparePromotion(game_root_, root_, verified, state, approved, false));
         replacements.push_back(&manifest);
     }
+    RetireMergedPackages(game_root_, root_, state, replacements);
     const auto manifests = ReadManifests(game_root_, root_, state, replacements);
     ArrangePriority(state, manifests);
     std::set<std::string, std::less<>> changed;

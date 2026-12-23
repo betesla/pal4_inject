@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.19)
-project(pal4_inject VERSION 0.3.25 LANGUAGES CXX)
+project(pal4_inject VERSION 0.3.26 LANGUAGES CXX)
 
 # Public branding is separate from stable internal target, payload, config, and IPC names.
 set(PAL4PLUS_LAUNCHER_BASENAME "PAL4Mods")
@@ -221,7 +221,8 @@ target_include_directories(pal4_mod_services PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/mods
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
-target_compile_definitions(pal4_mod_services PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_definitions(pal4_mod_services PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX
+    PRIVATE PAL4_MOD_HOST_VERSION="${PROJECT_VERSION}")
 target_link_libraries(pal4_mod_services PUBLIC pal4_update pal4_inject_imgui pal4_inject_common)
 target_link_libraries(pal4_inject_runtime_core PRIVATE pal4_mod_services)
 
