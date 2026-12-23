@@ -15,6 +15,7 @@ InjectFeatureCategory BuildCategory(const HookId id) {
     case HookId::player_control_update:
         return InjectFeatureCategory::input_ui;
     case HookId::gi_talk:
+    case HookId::dialogue_text_show:
     case HookId::load_font_file:
         return InjectFeatureCategory::script_text;
     case HookId::cegui_renderer_constructor_2:
@@ -57,6 +58,7 @@ std::vector<InjectFeatureDescriptor> BuildInjectFeatureCatalog() {
         {HookId::update_input_device_state, BuildCategory(HookId::update_input_device_state), BuildGroupLabel(HookId::update_input_device_state), "输入设备观察", "记录 DirectInput 设备状态更新。", true},
         {HookId::initialize_direct_input, BuildCategory(HookId::initialize_direct_input), BuildGroupLabel(HookId::initialize_direct_input), "DirectInput 观察", "诊断 DirectInput 初始化过程。", true},
         {HookId::gi_talk, BuildCategory(HookId::gi_talk), BuildGroupLabel(HookId::gi_talk), "对白文本注入", "接管实际对白回调并支持文本脚本调试。", true},
+        {HookId::dialogue_text_show, BuildCategory(HookId::dialogue_text_show), BuildGroupLabel(HookId::dialogue_text_show), "对白显示统一入口", "观察对白框文本写入；随机路人 NPC 对白不经过 giTalk，由该入口补查配音表。", true},
         {HookId::load_font_file, BuildCategory(HookId::load_font_file), BuildGroupLabel(HookId::load_font_file), "动态字体重同步", "在安全时机重新同步 CEGUI 动态字体。", true},
         {HookId::cegui_renderer_constructor_2, BuildCategory(HookId::cegui_renderer_constructor_2), BuildGroupLabel(HookId::cegui_renderer_constructor_2), "宽屏界面居中", "建立宽屏 CEGUI 逻辑视口并保持界面比例。", true},
         {HookId::cegui_system_initialize, BuildCategory(HookId::cegui_system_initialize), BuildGroupLabel(HookId::cegui_system_initialize), "CEGUI 初始化观察", "记录 CEGUI 系统初始化状态。", true},

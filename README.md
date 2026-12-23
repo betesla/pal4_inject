@@ -2,9 +2,9 @@
 
 PAL4Plus 是《仙剑奇侠传四》的 MOD 宿主和管理器。请先通过正版平台安装游戏。
 
-## 安装 PAL4Mods 0.3.22
+## 安装 PAL4Mods 0.3.25
 
-**[Gitee 下载](https://gitee.com/betesla/pal4_inject/releases/tag/v0.3.22) · [GitHub 下载](https://github.com/betesla/pal4_inject/releases/tag/v0.3.22)** — 首次安装或完整迁移只下载 `PAL4Mods_Setup_v0.3.22.exe`。
+**[Gitee 下载](https://gitee.com/betesla/pal4_inject/releases/tag/v0.3.25) · [GitHub 下载](https://github.com/betesla/pal4_inject/releases/tag/v0.3.25)** — 首次安装或完整迁移只下载 `PAL4Mods_Setup_v0.3.25.exe`。
 
 1. 退出游戏和管理器，运行安装器。选择 Steam、方块、WeGame 检测结果，或手动选择包含 `gamedata` 的游戏根目录。
 2. 查看 CPK 校验结果。如有异常，建议先[按平台修复](docs/mod_host.md#安装)并复检，也可明确接受崩溃风险后继续。安装器不修改 CPK。
@@ -13,10 +13,21 @@ PAL4Plus 是《仙剑奇侠传四》的 MOD 宿主和管理器。请先通过正
 
 **已有用户：** 旧版从游戏根目录原地升级后会自动匹配 Steam、方块或 WeGame，无需为识别平台重装。已在游戏目录使用受支持的 `PAL4.exe` 时，可在管理器内更新宿主。自动更新不会补建首次备份和卸载器。需要完整安装流程请使用安装器；宿主 ZIP 和 `update.json` 是自动更新附件。
 
+## 记录 Steam 游戏时长（实验性）
+
+先登录拥有《仙剑四》的 Steam 账号，在游戏目录打开管理器，勾选「游戏 → 启动设置 → 记录 Steam 游戏时长」，点击「启动游戏」。下次会记住选择。取消勾选即可恢复普通启动。此选项与实验性 4GB 内存支持互斥。
+
+管理器直接启动已校验的游戏并加载 MOD，后台等待游戏退出后断开计时。请勿在游戏中强行结束管理器。无需设置 Steam 启动参数、关闭着色器预缓存或安装其他游戏。从 Steam 库启动仍沿用原流程。
+
+仅当当前 Steam 客户端能唯一确认游戏目录时显示此选项。方块、WeGame 和未登记副本会忽略复制来的 Steam 设置。管理器只加载该客户端目录中经 Valve 签名验证的 32 位 steamclient.dll，不随包分发 Steam DLL。此连接方式依赖客户端提供的版本化接口，未来更新可能影响兼容性。连接失败时可取消勾选后直接游戏。
+
 ## 文档
 
 - [安装、打包及发行版验收](docs/mod_host.md)
 - [MOD 作者手册](docs/mod_author_guide.md) · [作者 Skill](sdk/skills/pal4-mod-author/SKILL.md) · 作者入驻或迁移：[Gitee（入驻表单）](https://gitee.com/betesla/pal4_inject/issues/new?template=mod-submission.yml) / [GitHub（入驻表单）](https://github.com/betesla/pal4_inject/issues/new?template=mod-submission.yml)（任选其一）
+- [v0.3.25 发布说明](docs/release_notes_v0.3.25.md)
+- [v0.3.24 发布说明](docs/release_notes_v0.3.24.md)
+- [v0.3.23 发布说明](docs/release_notes_v0.3.23.md)
 - [v0.3.22 发布说明](docs/release_notes_v0.3.22.md)
 - [v0.3.20 发布说明](docs/release_notes_v0.3.20.md)
 - [v0.3.19 发布说明](docs/release_notes_v0.3.19.md)

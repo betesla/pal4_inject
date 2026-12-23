@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.19)
-project(pal4_inject VERSION 0.3.22 LANGUAGES CXX)
+project(pal4_inject VERSION 0.3.25 LANGUAGES CXX)
 
 # Public branding is separate from stable internal target, payload, config, and IPC names.
 set(PAL4PLUS_LAUNCHER_BASENAME "PAL4Mods")
@@ -109,6 +109,7 @@ add_library(pal4_inject_common STATIC
     src/common/launcher.cpp
     src/common/database_merge.cpp
     src/common/loose_file_overlay.cpp
+    src/common/mod_runtime_check.cpp
     src/common/memory_debug.cpp
     src/common/protocol.cpp
     src/common/runtime_paths.cpp
@@ -124,7 +125,7 @@ target_include_directories(pal4_inject_common
         ${PAL4_INJECT_GENERATED_DIR}
         ${PAL4_INJECT_PAL4_RE_ROOT}/rebuild/include
 )
-target_link_libraries(pal4_inject_common PUBLIC advapi32 user32)
+target_link_libraries(pal4_inject_common PUBLIC advapi32 user32 version)
 add_dependencies(pal4_inject_common pal4_inject_build_info)
 
 add_library(pal4_inject_runtime_core STATIC
@@ -135,6 +136,7 @@ add_library(pal4_inject_runtime_core STATIC
     src/runtime/cegui_font_hooks.cpp
     src/runtime/d3d9_quality_hooks.cpp
     src/runtime/borderless_window_runtime.cpp
+    src/runtime/dialogue_voice_lookup.cpp
     src/runtime/dialogue_voice_osd.cpp
     src/runtime/four_party_provider.cpp
     src/runtime/gamepad_control_hooks.cpp
@@ -250,6 +252,7 @@ add_executable(pal4_injector_launcher
     src/launcher/launcher_development_page.cpp
     src/launcher/launcher_mods_page.cpp
     src/launcher/launcher_ui.cpp
+    src/launcher/steam_session.cpp
     src/launcher/main.cpp
     src/launcher/launcher_resources.rc
 )
@@ -258,7 +261,7 @@ target_include_directories(pal4_injector_launcher PRIVATE
 )
 target_link_libraries(pal4_injector_launcher PRIVATE pal4_inject_common pal4_inject_imgui)
 target_link_libraries(pal4_injector_launcher PRIVATE
-    gdi32 comdlg32 dwmapi ole32 windowscodecs pal4_launcher_cli pal4_sdl_gamepad)
+    wintrust crypt32 gdi32 comdlg32 dwmapi ole32 windowscodecs pal4_launcher_cli pal4_sdl_gamepad)
 set_target_properties(pal4_injector_launcher PROPERTIES
     OUTPUT_NAME "${PAL4PLUS_LAUNCHER_BASENAME}"
     WIN32_EXECUTABLE TRUE
@@ -293,7 +296,7 @@ add_executable(pal4_setup WIN32
     src/launcher/launcher_resources.rc
 )
 target_link_libraries(pal4_setup PRIVATE pal4_inject_common pal4_inject_imgui
-    gdi32 comdlg32 dwmapi ole32 windowscodecs pal4_launcher_cli pal4_sdl_gamepad)
+    gdi32 comdlg32 dwmapi ole32 windowscodecs urlmon wintrust crypt32 pal4_launcher_cli pal4_sdl_gamepad)
 add_dependencies(pal4_setup pal4_injector_launcher pal4_inject_cli pal4_mod_host pal4_d3d9_proxy)
 
 if(PAL4_INJECT_BUILD_TESTS)

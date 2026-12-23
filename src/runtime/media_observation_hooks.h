@@ -18,6 +18,11 @@ public:
 bool IsGiTalkVoiceRequestActive() noexcept;
 bool RefreshActiveGiTalkVoiceVolume(std::string* error);
 
+// Plays gamedata\PALSound\<voice_id>.mp3 through the game's AudioSystem for
+// dialogue lines that reach the dialogue box without going through giTalk
+// (giRandTalk random NPC chatter). Returns true when PlaySample reported an id.
+bool PlayDialogueVoiceSample(const std::string& voice_id);
+
 void* GetMediaObservationReplacementForHook(HookId id);
 void SetMediaObservationOriginalTrampoline(HookId id, void* trampoline);
 

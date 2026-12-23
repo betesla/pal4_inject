@@ -18,6 +18,7 @@
 #include "laa_shader_name_fix.h"
 #include "legacy_mod_adapters.h"
 #include "mod_overlay.h"
+#include "pal4inject/mod_runtime_check.h"
 #include "pal4inject/database_merge.h"
 #include "pal4inject/loose_file_overlay.h"
 #include "pal4inject/hook_inventory.h"
@@ -277,6 +278,27 @@ std::int32_t PAL4_MOD_CALL OfferFeature(void* data, std::uint32_t id, const void
 bool LoadNative(mods::Installed& mod, std::uint32_t feature_id) {
     const auto directory = mod.directory;
     const auto entry = fs::absolute(directory / PathFromUtf8(mod.manifest.entry));
+    const auto runtime = EvaluateNativeDllRuntime(entry);
+    if (runtime.unsafe) {
+        // A native MOD built with MSVC 14.40+ headers stores static std::mutex as
+        // zero-initialized data and calls _Mtx_lock directly. An older system
+        // msvcp140.dll interprets that storage with the pre-14.40 layout and crashes
+        // on the first dialogue. Refuse to load instead of letting the game fault.
+        const std::string runtime_version = runtime.runtime.version.empty()
+            ? (runtime.runtime.found ? "unknown" : "unavailable")
+            : runtime.runtime.version;
+        const std::string runtime_path = runtime.runtime.path.empty()
+            ? "unavailable"
+            : runtime.runtime.path;
+        Log("mod_runtime_warning id=" + mod.manifest.id + " version=" +
+            mod.manifest.version + " msvcp140=" + runtime_version + " path=" +
+            runtime_path + " need=>=14.40 constexpr_mutex=" +
+            (runtime.imports_constexpr_mutex ? "1" : "0"));
+        Log("mod_load_error id=" + mod.manifest.id + " version=" + mod.manifest.version +
+            " reason=old_vc_runtime msvcp140=" + runtime_version +
+            " message=install the latest Microsoft Visual C++ 2015-2022 Redistributable (x86)");
+        return false;
+    }
     const HMODULE dll = LoadLibraryExW(entry.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!dll) {
@@ -341,6 +363,16 @@ bool StartModSession(HMODULE system_d3d9) noexcept {
         " laa=" + std::to_string(profile->large_address_aware) +
         " safe=" + std::to_string(g_session->safe) +
         " pid=" + std::to_string(GetCurrentProcessId()));
+        const auto host_runtime = QueryMsvcp140Runtime();
+        const std::string host_runtime_version = host_runtime.version.empty()
+            ? (host_runtime.found ? "unknown" : "unavailable")
+            : host_runtime.version;
+        const std::string host_runtime_path = host_runtime.path.empty()
+            ? "unavailable"
+            : host_runtime.path;
+        Log("host_runtime msvcp140=" + host_runtime_version + " path=" + host_runtime_path +
+            " loaded=" + (GetModuleHandleW(L"msvcp140.dll") ? "1" : "0") +
+            " need_for_dynamic_crt=>=14.40.33807.0");
         // Host compatibility fix, independent of installed MODs and safe mode.
         if (profile->large_address_aware) {
             const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
@@ -502,6 +534,24 @@ std::optional<fs::path> ResolveModResource(
     return found == g_session->resources.end() ? std::nullopt : std::optional<fs::path>(found->second);
 }
 
+std::vector<fs::path> FindModResources(const std::string_view directory,
+                                       const std::string_view extension) {
+    std::vector<fs::path> result;
+    if (!g_session) return result;
+    auto prefix = ResourceKey(PathFromUtf8(directory));
+    if (!prefix.empty() && prefix.back() != L'/' && prefix.back() != L'\\') prefix.push_back(L'/');
+    const auto suffix = ResourceKey(PathFromUtf8(extension));
+    for (const auto& [key, path] : g_session->resources) {
+        if (key.size() <= prefix.size() || key.compare(0, prefix.size(), prefix) != 0) continue;
+        if (key.size() < suffix.size() ||
+            key.compare(key.size() - suffix.size(), suffix.size(), suffix) != 0) {
+            continue;
+        }
+        result.push_back(path);
+    }
+    return result;
+}
+
 std::span<const ModDatabaseSource> ModDatabaseSources() noexcept {
     if (!g_session || !g_session->activation_complete.load(std::memory_order_acquire)) return {};
     return g_session->database_sources;
@@ -551,6 +601,20 @@ bool ModSessionNeedsHook(HookId id) noexcept {
     }
     if (!g_session || g_session->required_hooks.contains(id)) return true;
     switch (id) {
+    case HookId::gi_talk:
+    case HookId::dialogue_text_show: {
+        // Dialogue-voice lookup tables are consulted by the giTalk hook and by the
+        // dialogue-text hook (random town NPC chatter goes through giRandTalk, which
+        // never calls giTalk), so both must be installed whenever any active MOD
+        // ships gamedata/dialogue_voice/*.tsv.
+        for (const auto& entry : g_session->resources) {
+            const auto& key = entry.first;
+            if (key.starts_with(L"gamedata/dialogue_voice/") && key.ends_with(L".tsv")) {
+                return true;
+            }
+        }
+        return false;
+    }
     case HookId::process_inputs:
     case HookId::handle_ui_message:
     case HookId::vr_show_raster:

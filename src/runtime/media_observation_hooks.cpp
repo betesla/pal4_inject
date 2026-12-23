@@ -329,6 +329,27 @@ bool IsGiTalkVoiceRequestActive() noexcept {
     return g_gi_talk_voice_request_depth != 0;
 }
 
+bool PlayDialogueVoiceSample(const std::string& voice_id) {
+    if (voice_id.empty()) return false;
+    auto& state = GetRuntimeState();
+    const auto base = state.MainModuleBase();
+    if (!base) return false;
+    const auto get_audio = reinterpret_cast<AudioManagerGetInstanceFn>(
+        ida::ResolveRuntimeAddress(base, ida::kAudioManagerGetInstance));
+    const auto play = reinterpret_cast<AudioSystemPlaySampleFn>(
+        ida::ResolveRuntimeAddress(base, ida::kAudioSystemPlayMusic));
+    if (!get_audio || !play) return false;
+    void* const audio = static_cast<void*>(get_audio());
+    if (!audio) return false;
+    const std::string resource = "gamedata\\PALSound\\" + voice_id + ".mp3";
+    std::uint32_t sample_id = 0;
+    // Keep the same request scope as a giTalk voice so an enabled dialogue volume
+    // provider applies its multiplier and logs the open consistently.
+    ScopedGiTalkVoiceRequest request;
+    play(audio, &sample_id, resource.c_str(), 1);
+    return sample_id != 0;
+}
+
 bool RefreshActiveGiTalkVoiceVolume(std::string* const error) {
     const auto sample_id = g_last_gi_talk_sample_id.load(std::memory_order_acquire);
     void* const audio_manager =

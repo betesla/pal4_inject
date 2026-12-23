@@ -203,13 +203,46 @@ GamePlatform InstalledPlatform(const fs::path& directory) {
     return GamePlatform::manual;
 }
 
-std::vector<GameLocation> DetectGames() {
+namespace {
+PlatformRoots RegisteredRoots() {
     PlatformRoots roots;
     for (auto hive : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
         ReadPlatformRoots(hive, KEY_WOW64_32KEY, roots);
         ReadPlatformRoots(hive, KEY_WOW64_64KEY, roots);
     }
-    return DetectGamesFromRoots(roots);
+    return roots;
+}
+}  // namespace
+
+std::vector<GameLocation> DetectGames() {
+    return DetectGamesFromRoots(RegisteredRoots());
+}
+
+bool CanLaunchViaSteam(const fs::path& directory, const fs::path& steam, const PlatformRoots& roots) {
+    std::error_code ec;
+    if (directory.empty() || !steam.is_absolute() || _wcsicmp(steam.filename().c_str(), L"steam.exe") ||
+        !fs::is_regular_file(steam, ec) || !fs::is_regular_file(directory / L"launch.exe", ec)) return false;
+
+    // A setup marker can veto Steam, but can never authorize a copied installation.
+    const auto marker = directory / kSetupPlatformFile;
+    const auto status = fs::symlink_status(marker, ec);
+    if (status.type() != fs::file_type::not_found &&
+        (!fs::is_regular_file(status) || ReadMetadata(marker) != "steam")) return false;
+
+    // Only associate playtime with one unambiguous Steam library
+    // and check other platforms separately before discovery deduplicates paths.
+    const auto games = DetectGamesFromRoots({{steam.parent_path()}, {}, {}});
+    if (games.size() != 1 || !fs::equivalent(directory, games.front().directory, ec)) return false;
+    for (const auto& other : DetectGamesFromRoots({{}, roots.cube_clients, roots.wegame_installs})) {
+        if (fs::equivalent(directory, other.directory, ec) || ec) return false;
+    }
+    return true;
+}
+
+fs::path SteamClientForGame(const fs::path& directory) {
+    fs::path steam = RegistryString(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamExe");
+    if (steam.empty() || !CanLaunchViaSteam(directory, steam, RegisteredRoots())) return {};
+    return steam.make_preferred();
 }
 
 std::vector<GameLocation> DetectGamesFromRoots(const PlatformRoots& roots) {

@@ -6,6 +6,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 #include <Windows.h>
 
 #include "pal4inject/inject_settings.h"
@@ -25,6 +26,10 @@ struct ModDatabaseSource {
     std::string mod_id;
     std::filesystem::path file;
 };
+// Lists every installed resource of active MODs whose normalized resource path
+// starts with `directory` (e.g. "gamedata/dialogue_voice") and ends with `extension`.
+std::vector<std::filesystem::path> FindModResources(std::string_view directory,
+                                                    std::string_view extension);
 std::span<const ModDatabaseSource> ModDatabaseSources() noexcept;
 bool ModSessionHasListeners(std::uint32_t id) noexcept;
 bool DispatchModEvent(std::uint32_t id, std::uint32_t phase,

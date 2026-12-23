@@ -57,6 +57,10 @@ inline constexpr std::uint32_t kAcquireKeyboardDevice = 0x407890;
 inline constexpr std::uint32_t kUpdateKeyOrButtonState = 0x407A00;
 inline constexpr std::uint32_t kUpdateKeyTimingInfo = 0x407FA0;
 inline constexpr std::uint32_t kGiTalkScriptCallback = 0x5DFB10;
+// Sets the visible dialogue line (this= dialogue UI, arg1= {tag, char* text}, float delay).
+// Reached both from the giTalk callback (0x5DFB10) and from giRandTalk (0x5DFEE0), which
+// is the path used by random town NPC chatter that never goes through giTalk.
+inline constexpr std::uint32_t kDialogueTextShow = 0x4B7E00;
 inline constexpr std::uint32_t kCeguiRendererConstructor2 = 0x413580;
 inline constexpr std::uint32_t kCeguiSystemInitialize = 0x410450;
 inline constexpr std::uint32_t kLoadFontFile = 0x4BD3B0;

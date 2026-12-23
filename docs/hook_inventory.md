@@ -42,6 +42,10 @@
   - mode: `replace_with_fallback`
   - patch span: `8`
   - reason: `0x5D8DA0 giTalk` 是注册壳；真正吃对白文本参数的是已注册回调 `ProxyClass_Vtable12 @ 0x5DFB10`
+- `DialogueTextShow @ 0x4B7E00`
+  - mode: `observe_only`
+  - patch span: `8`
+  - reason: 对白框文本写入入口，giTalk 回调（0x5DFB10）与 `giRandTalk`（0x5DFEE0）都会调用；随机路人 NPC 对白只走 giRandTalk，不经过 giTalk，因此在这里补查配音表并用 `AudioSystem_PlaySample` 播放 `gamedata\PALSound\<id>.mp3`。giTalk 调用路径通过 `IsGiTalkVoiceRequestActive()` 跳过，避免与 giTalk 自身配音重复。
 - `AudioSystem_PlaySample @ 0x658E90`
   - persisted hook id: `audio_system_play_music`（为兼容既有配置保留）
   - mode: `observe_only`

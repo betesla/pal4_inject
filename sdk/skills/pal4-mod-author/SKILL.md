@@ -102,6 +102,15 @@ Bink 替换包使用 `files/gamedata/video/<游戏请求的原文件名>.bik`。
 原配音。旧宿主没有这一层，包内 mp3 不会生效。BGM 的虚拟文件名不适用按路径覆盖；音频
 也不做内容校验，坏文件只会让对应声音缺失。实机必须逐句听配音，不能用 `inspect` 代替。
 
+部分对白的语音参数为空或不是单个数字，原版不会发声。0.3.23 起，宿主在 `giTalk`
+回调里按台词文本查表，命中后把语音号替换为表里的编号，再由上面的音频覆盖层从
+`files/gamedata/PALSound/<语音号>.mp3` 播放。内容包把表放在
+`files/gamedata/dialogue_voice/` 下任意 `.tsv` 文件，所有已启用 MOD 的表会合并；表为制表符
+分隔，`#` 开头和空行为注释，每行五列：`语音号<TAB>文本hex<TAB>前一句hex<TAB>说话人hex<TAB>显示用文本（可省）`，
+文本按 GBK 字节写成十六进制并去掉空白和富文本标签。语音号 `0` 表示原文即静默；原本就是
+单个纯数字语音号的台词保留原版配音。逐句结果写入 `mods/dialogue_voice_lookup.log`，
+完整规则见仓库 `docs/mod_author_guide.md`。
+
 ## 原生插件、面板与宽屏
 
 原生 MOD 使用 Win32 x86 工具链。SDK 模板带有 `.def` 导出文件和 CMake 文件；DLL 通过未修饰名称 `pal4_mod_register_v1` 注册。遵守头文件中的 ABI、`struct_size` 检查和回调生命周期：传入回调的数据不应在回调返回后保存；全局表、函数指针与需要跨事件的状态需由 MOD 自己按宿主生命周期管理。多个插件共享 hook / 事件时，不要互相安装同一个底层游戏 hook。
@@ -117,6 +126,15 @@ Bink 替换包使用 `files/gamedata/video/<游戏请求的原文件名>.bik`。
 并通过 `include/pal4mods/official_features.h` 的 `Pal4WidescreenV1`、`PAL4_FEATURE_WIDESCREEN_V1` 与宿主 `offer_feature` 接口注册完整适配器。注册前检查 `host->struct_size >= PAL4_MOD_HOST_V1_FEATURE_SIZE` 和 `offer_feature` 是否存在；适配表的存储需保持到进程退出，所有必需回调均实现，布局事件版本为 1。布局经 `PAL4_MOD_EVENT_UI_LAYOUT` 订阅。宽屏提供者要统一处理渲染、输入映射、小地图、战斗浮字和字体，不能只拉伸一张背景图。具体接口实现可读 SDK `examples/widescreen/`，但示例不是完整 HUD。
 
 同一时刻只能有一个宽屏 provider 生效。启用另一项会切换当前 provider；停用当前项不会自动选择替代项，重启游戏后生效。第三方 native feature 不因此获得其他官方 feature 的私有 API。
+
+### 原生 MOD 的运行库与 ABI
+
+宿主、管理器和 `modhost.dll` 静态链接 CRT；玩家的 `msvcp140.dll` 却可能仍是旧版（如 2017 年 14.1x），不要假设对方安装过新版 VC++ 运行库。
+
+- 推荐 DLL 静态链接 CRT（SDK CMake 模板已把 `CMAKE_MSVC_RUNTIME_LIBRARY` 设为 `/MT` 对应值），对外只导出 C ABI 的 `pal4_mod_register_v1`。
+- 必须动态链接 CRT（`/MD`）时，不要跨模块使用新版 STL 同步对象。MSVC 14.40（VS 2022 17.10）起 `std::mutex` 构造函数为 `constexpr`，静态 mutex 零初始化后直接调用 `_Mtx_lock`；旧运行库会按旧布局解引用空指针崩溃。改用 `SRWLOCK` / `CRITICAL_SECTION`，或定义 `_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR` 恢复运行期构造。
+- 打包前检查导入表：`dumpbin /imports <mod>.dll`。动态依赖 `MSVCP140.dll` 且出现 `_Mtx_lock` 却没有 `_Mtx_init_in_situ`，说明构建产物需要 `msvcp140.dll` ≥ 14.40.33807.0。
+- 宿主加载原生 MOD 前会检查动态 CRT 依赖和当前 `msvcp140.dll` 版本；低于 14.40 时不加载该 MOD，并在 `mods/mod_host.log` 写 `mod_runtime_warning` / `mod_load_error`，提示玩家安装最新 Microsoft Visual C++ 2015–2022 Redistributable (x86)。玩家侧检查：`(Get-Item "$env:WINDIR\SysWOW64\msvcp140.dll").VersionInfo.FileVersion`（32 位系统用 `System32`）。
 
 ## 构建、签名与更新包
 

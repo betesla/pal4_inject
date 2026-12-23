@@ -60,11 +60,35 @@ python tools/p4mod.py inspect ./my-mod.p4mod.zip
 不会生效。BGM 使用的虚拟文件名不适用这种按路径覆盖，音乐仍按原版播放。音频不做内容
 校验，损坏文件只会让对应声音缺失，不会自动回退。
 
+### 为无语音号的台词补充配音（文本查表）
+
+部分对白的语音参数为空（或不是单个数字），原版播放时没有声音。支持该接口的宿主会在 `giTalk` 回调里按台词文本查表：命中则把语音号换成表里的编号，再由 Miles 音频覆盖层从内容包取 `files/gamedata/PALSound/<语音号>.mp3`；结果逐句写入 `mods/dialogue_voice_lookup.log`（`hit` / `silent` / `miss` / `no_match` / `ambiguous`）。
+
+内容包把表放在 `files/gamedata/dialogue_voice/` 下任意 `.tsv` 文件，所有已启用 MOD 的表都会合并；新增配音包只需放入自己的表与 mp3，不必改宿主。表为制表符分隔，`#` 开头与空行为注释，每行五列：
+
+`语音号<TAB>文本hex<TAB>前一句hex<TAB>说话人hex<TAB>显示用文本（可省）`
+
+- 文本、前一句、说话人都按 GBK 字节写成十六进制；文本和说话人存放前去掉空白与 `<colour ...>`、`<dc0>` 等富文本标签。
+- 语音号 `0` 表示原文即静默，宿主不改写语音号、不播放。
+- 运行时文本形如 `说话人：台词`。宿主先按台词文本匹配；重复文本先按说话人区分，再按最近出现的「前一句」区分；仍无法区分时保持静默并记录 `no_match` / `ambiguous`。
+- 脚本里原本就是单个纯数字语音号的台词保留原版配音，不会被表覆盖；多值（如 `44681; 45692`）或其他非数字语音号视为无效并参与查表。
+- 该查表层由 0.3.23 加入。旧宿主没有这一层，表和 mp3 只是随包分发，不会发声；依赖它的配音包请在发布说明标明最低宿主版本 0.3.23。
+
 ### 媒体配额
 
 `*.cpk`、`gamedata/PALSound/` 下的 `.mp3` / `.wav` 和 `gamedata/video/*.bik` 共用 8 GiB 媒体配额，按 ZIP 展开后大小累计；其余文件合计仍限 512 MiB。压缩包文件本身不超过 8768 MiB。
 
 ## 原生和配置接口
+
+### 原生 MOD 的运行库与 ABI
+
+宿主、管理器和 `modhost.dll` 均静态链接 CRT，不要求玩家安装特定 VC++ 运行库；但原生 MOD 是独立 DLL，运行库依赖由作者负责。玩家的 `msvcp140.dll` 可能很旧（例如 2017 年的 14.1x），不要假设对方装过新版运行库。
+
+- 推荐整个 DLL 静态链接 CRT（CMake 设置 `CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"`，即 `/MT`）。SDK 示例默认采用静态 CRT；对外只暴露 `pal4_mod_register_v1` 的 C ABI，不跨 DLL 传递 C++ 对象。
+- 若必须动态链接 CRT（`/MD`）：
+  - MSVC 14.40（VS 2022 17.10）起 `std::mutex` 构造函数改为 `constexpr`，静态 mutex 直接零初始化并调用 `msvcp140.dll` 的 `_Mtx_lock`；旧运行库按旧布局解释会空指针崩溃。不要跨模块依赖这类新版 STL ABI：优先改用 Win32 `SRWLOCK`（`SRWLOCK_INIT` 静态初始化）或 `CRITICAL_SECTION`，或定义 `_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR` 恢复运行期构造（导入表会重新出现 `_Mtx_init_in_situ`）。
+  - 打包前用 `dumpbin /imports <你的.dll>` 检查：若导入 `MSVCP140.dll` 且能看到 `_Mtx_lock` 却看不到 `_Mtx_init_in_situ`，就是命中了上述新布局；只有玩家 `msvcp140.dll` 版本不低于 14.40.33807.0 时才安全。
+- 宿主加载原生 MOD 前会解析其导入表：依赖动态 CRT 且 `msvcp140.dll` 低于 14.40.33807.0 时不加载该 MOD，在 `mods/mod_host.log` 写 `mod_runtime_warning` / `mod_load_error`，并以 `message=install the latest Microsoft Visual C++ 2015-2022 Redistributable (x86)` 提示玩家更新运行库，避免首次对白崩溃。启动时 `host_runtime msvcp140=...` 可用来核对玩家环境，崩溃报告文本包含 `msvcp140_path` / `msvcp140_version`。
 
 ### 宽屏实现
 

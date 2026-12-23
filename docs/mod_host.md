@@ -2,9 +2,9 @@
 
 ## 安装
 
-以下说明适用于 v0.3.22。首次安装或完整迁移请从 [Gitee](https://gitee.com/betesla/pal4_inject/releases/tag/v0.3.22) 或 [GitHub](https://github.com/betesla/pal4_inject/releases/tag/v0.3.22) 发行页下载 `PAL4Mods_Setup_v0.3.22.exe`。已有兼容宿主、且从游戏目录使用受支持的 `PAL4.exe` 时，可以直接自动更新；自动更新不会创建首次安装的原始备份或卸载器，需要这些功能时使用安装器。
+以下说明适用于 v0.3.25。首次安装或完整迁移请从 [Gitee](https://gitee.com/betesla/pal4_inject/releases/tag/v0.3.25) 或 [GitHub](https://github.com/betesla/pal4_inject/releases/tag/v0.3.25) 发行页下载 `PAL4Mods_Setup_v0.3.25.exe`。已有兼容宿主、且从游戏目录使用受支持的 `PAL4.exe` 时，可以直接自动更新；自动更新不会创建首次安装的原始备份或卸载器，需要这些功能时使用安装器。
 
-1. 退出游戏，然后运行 `PAL4Mods_Setup_v0.3.22.exe`。检测到的 Steam、方块和 WeGame 会逐行显示，左侧单选平台，右侧是对应目录。长路径中间用 `...` 省略，悬停可看完整路径。也可点「选择目录…」手动指定。两种选择都按同一规则校验 `gamedata` 下的 12 个标准 CPK：标准 CPK 缺失、被修改或读取失败时，列出包名和原因，并提示回所选的 Steam、方块或 WeGame 修复；手选目录则提示回原购买平台修复。弹窗可选「返回修复」或「接受崩溃风险并继续安装」。修复后请重新检查再安装。安装器不修改 CPK；普通额外 CPK 单独列出，不触发风险确认。
+1. 退出游戏，然后运行 `PAL4Mods_Setup_v0.3.25.exe`。检测到的 Steam、方块和 WeGame 会逐行显示，左侧单选平台，右侧是对应目录。长路径中间用 `...` 省略，悬停可看完整路径。也可点「选择目录…」手动指定。两种选择都按同一规则校验 `gamedata` 下的 12 个标准 CPK：标准 CPK 缺失、被修改或读取失败时，列出包名和原因，并提示回所选的 Steam、方块或 WeGame 修复；手选目录则提示回原购买平台修复。弹窗可选「返回修复」或「接受崩溃风险并继续安装」。修复后请重新检查再安装。安装器不修改 CPK；普通额外 CPK 单独列出，不触发风险确认。
 2. 安装器检测到冲突的 `d3d9.dll` 或 `mods/modhost.dll` 时，须由玩家确认后才继续。从 [Gitee 独立发行](https://gitee.com/betesla/pal4_originalexe/releases/tag/rw-1.1)下载 RW 1.1 游戏程序，校验下载文件的 SHA-256，再部署为 `PAL4.exe`；即使目录已有同名文件也执行此流程。原始备份保存在 `mods/.pal4mods-setup/original`，请勿删除。
 3. 从安装后的游戏目录启动 `PAL4Mods.exe`。管理器只管理自身所在的游戏目录，不再提供目录、程序或检测到的游戏列表；安装目标在安装器中选择。管理器不会自行补装游戏程序。「官方目录」提供宽屏、手柄等独立 MOD；游戏内按 F8 打开 MOD 设置。
 4. 退出游戏后，从游戏目录运行 `Uninstall-PAL4Mods.exe` 卸载。保留存档和后来安装的 MOD。
@@ -59,7 +59,17 @@ ShiZi-OuO 维护的第三方「四人出战」仍可从当前官方目录选择�
 
 - 系统须安装提供安全 DLL 搜索选项的 Windows 更新（KB2533623 或后续包含该修复的更新）。
 - 本地装包、解压和更新建议安装 Windows PowerShell 5.1（WMF 5.1）及 .NET Framework 4.8；ZIP 属性检查至少需要 .NET Framework 4.7.2。
-- 从目录下载的原生 MOD 是独立 DLL，仍可能需要与其构建版本兼容的 x86 VC++/UCRT 运行库。这不是宿主自身的依赖。
+- 从目录下载的原生 MOD 是独立 DLL。管理器、CLI 和宿主自身静态链接 CRT，不依赖单独安装 VC++ 运行库；原生 MOD 仍可能依赖与其构建工具集兼容的 x86 VC++ 运行库：
+  - 依赖动态 CRT 的原生 MOD 需要 **Microsoft Visual C++ 2015–2022 Redistributable (x86)**。
+  - 用 VS 2022 17.10（MSVC 14.40）及以后工具集构建、且未定义 `_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR` 的原生 MOD，需要 `msvcp140.dll` 文件版本不低于 14.40.33807.0；旧版运行库（如 2017 年的 14.1x）在首次使用其 `std::mutex` 时会崩溃。
+  - 安装器在安装时会检测 x86 `msvcp140.dll` 版本；缺失或低于 14.40 时在界面提示，并提供下载或运行 Microsoft 官方 `vc_redist.x86.exe` 的入口（需用户确认，不自动下载/静默安装）。
+  - 宿主在加载原生 MOD 前会检查其是否依赖 `MSVCP140.dll` / `VCRUNTIME140.dll` 以及当前 `msvcp140.dll` 版本。版本不满足时会在 `mods/mod_host.log` 写入 `mod_runtime_warning` 与 `mod_load_error`，跳过该 MOD 并提示安装最新运行库，不会让游戏在第一次对白时崩溃。启动日志里的 `host_runtime msvcp140=...` 记录当前检测到的版本，崩溃报告文本包含 `msvcp140_path` / `msvcp140_version`。
+- 检查当前 32 位进程加载的运行库版本（64 位 Windows 上为 SysWOW64，32 位系统为 System32）：
+
+  ```powershell
+  (Get-Item "$env:WINDIR\SysWOW64\msvcp140.dll").VersionInfo.FileVersion
+  # 低于 14.40（如 2017 年的 14.11.xxxxx）时，请安装最新 Microsoft Visual C++ 2015–2022 Redistributable (x86)
+  ```
 - 安装器下载游戏程序和管理器在线下载依赖系统 WinHTTP、启用的 TLS 1.2 和受信任的服务器证书。已安装宿主可离线导入从其他设备取得的 MOD ZIP。
 
 ## 管理器设置
@@ -92,18 +102,18 @@ SDL 手柄支持热插拔，并包含镜头俯仰扩展与防翻转保护。探�
 
 ```powershell
 python sdk/tools/package_setup.py --build-directory ./build --destination ./out
-./scripts/package-mod-host.ps1 -BuildDirectory ./build -Destination ./out -Notes ./docs/release_notes_v0.3.22.md
+./scripts/package-mod-host.ps1 -BuildDirectory ./build -Destination ./out -Notes ./docs/release_notes_v0.3.25.md
 ./scripts/release.ps1 -PreparedPackageDirectory ./out -SkipGitHubRelease -SkipGiteeRelease
 ```
 
-最后一条命令只运行测试及本地发布校验，不上传。安装器中的六个宿主文件必须与自动更新包逐字节一致。对外提供 `out/PAL4Mods_Setup_v0.3.22.exe`，不能直接分发未嵌入宿主文件的 `build/Release/pal4_setup.exe`。旧版自动更新使用的宿主 ZIP 和清单仍由 `scripts/package-mod-host.ps1` 生成。
+最后一条命令只运行测试及本地发布校验，不上传。安装器中的六个宿主文件必须与自动更新包逐字节一致。对外提供 `out/PAL4Mods_Setup_v0.3.25.exe`，不能直接分发未嵌入宿主文件的 `build/Release/pal4_setup.exe`。旧版自动更新使用的宿主 ZIP 和清单仍由 `scripts/package-mod-host.ps1` 生成。
 
 手动验收：安装器的 `--detect` 输出平台目录；`--check <游戏目录>` 输出逐项 SHA-256 与状态，标准 CPK 异常返回 1。发生此类异常时，`--install <游戏目录>` 必须显式添加 `--accept-cpk-risk` 才会继续。该参数只确认 CPK 崩溃风险，独立于用于同意备份并替换冲突 DLL 的 `--replace-dll`。安装参数 `--tidy` 等价于「清爽目录」。`--uninstall <游戏目录>` 可从外部安装器同步卸载。
 
 端到端回归使用 Python 3.11+ 和可联网的 Windows，在临时目录复制原版 CPK，不修改源游戏。将下例的 `$game` 指向含 12 个原版 CPK 的游戏根目录：
 
 ```powershell
-python -X utf8 tests/installer_e2e.py --installer ./out/PAL4Mods_Setup_v0.3.22.exe --source $game
+python -X utf8 tests/installer_e2e.py --installer ./out/PAL4Mods_Setup_v0.3.25.exe --source $game
 ```
 
 官方 MOD 独立发布在 [MOD 仓库](https://gitee.com/betesla/pal4plus-mods/tree/host-v2)。需要作者 SDK 时可单独打包：`python sdk/tools/package_release.py --sdk-only --destination ./out-sdk --reference-root H:/PAL4/pal4_rewrite`。宿主 Release 不另附 SDK ZIP。
@@ -126,7 +136,7 @@ python -X utf8 tests/installer_e2e.py --installer ./out/PAL4Mods_Setup_v0.3.22.e
 
 | 产物 | 用途 |
 | --- | --- |
-| `PAL4Mods_Setup_v0.3.22.exe` | 正式安装器；首次安装或完整迁移 |
+| `PAL4Mods_Setup_v0.3.25.exe` | 正式安装器；首次安装或完整迁移 |
 | `PAL4Plus_Host_vX.Y.Z_win32.zip` | 宿主更新载荷，只含宿主管理器和工具，不含 `PAL4.exe`、MOD 或游戏资源 |
 | `host-update/update.json` | 自动更新用的 JSON 清单，不是第二个 ZIP |
 
